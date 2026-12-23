@@ -4211,4 +4211,185 @@ describe("OpenBotChannelsApi", () => {
         }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "aggregates server-side wrappedSummary across active and archived SQLite threads, messages, bots, models, and routines, and gates computerActivity to admins",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-wrapped-summary-" });
+        const dbPath = NodePath.join(baseDir, "statev2.sqlite");
+        const sqliteLayer = NodeSqliteClient.layer({ filename: dbPath });
+        const testLayer = apiAt(baseDir).pipe(Layer.provideMerge(sqliteLayer));
+
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const api = yield* OpenBotChannelsApi;
+          const channels = yield* OpenBotChannels;
+
+          yield* sql`
+            CREATE TABLE orchestration_v2_projection_threads (
+              thread_id TEXT PRIMARY KEY,
+              project_id TEXT NOT NULL,
+              title TEXT NOT NULL,
+              default_provider TEXT NOT NULL,
+              runtime_mode TEXT NOT NULL,
+              interaction_mode TEXT NOT NULL,
+              active_provider_thread_id TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              archived_at TEXT,
+              deleted_at TEXT,
+              payload_json TEXT NOT NULL
+            )
+          `;
+          yield* sql`
+            CREATE TABLE orchestration_v2_projection_messages (
+              message_id TEXT PRIMARY KEY,
+              thread_id TEXT NOT NULL,
+              run_id TEXT,
+              node_id TEXT,
+              role TEXT NOT NULL,
+              streaming INTEGER NOT NULL,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              payload_json TEXT NOT NULL
+            )
+          `;
+
+          const visibleBot = {
+            ...designBot,
+            id: "bot-wrapped-main",
+            name: "Main Bot",
+            projectId: ProjectId.make("proj-wrapped-main"),
+          };
+          const hiddenBot = {
+            ...designBot,
+            id: "bot-wrapped-hidden",
+            name: "Hidden Bot",
+            projectId: ProjectId.make("proj-wrapped-hidden"),
+            hiddenAt: "2026-12-01T00:00:00.000Z",
+          };
+          channels.bots.upsert(visibleBot);
+          channels.bots.upsert(hiddenBot);
+
+          const todayIso = DateTime.formatIso(DateTime.nowUnsafe());
+          const todayDay = todayIso.slice(0, 10);
+          const yesterdayDay = DateTime.formatIso(
+            DateTime.makeUnsafe(Date.parse(`${todayDay}T12:00:00Z`) - 86_400_000),
+          ).slice(0, 10);
+          const t1At = `${yesterdayDay}T14:15:00.000Z`;
+          const t2At = `${todayDay}T14:30:00.000Z`;
+          const t3At = `${todayDay}T14:45:00.000Z`;
+
+          // Active thread for visibleBot
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_threads
+              (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json)
+            VALUES
+              ('thr-active', ${visibleBot.projectId}, 'Active Chat', 'claudeAgent', 'full-access', 'default', NULL, ${t1At}, ${t1At}, NULL, NULL, '{"modelSelection":{"provider":"claudeAgent","model":"claude-sonnet-4-6"}}')
+          `;
+          // Archived thread for visibleBot (MUST be included!)
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_threads
+              (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json)
+            VALUES
+              ('thr-archived', ${visibleBot.projectId}, 'Archived Chat', 'codex', 'full-access', 'default', NULL, ${t2At}, ${t2At}, ${t2At}, NULL, '{"modelSelection":{"provider":"codex","model":"gpt-5.4"}}')
+          `;
+          // Deleted thread (MUST be excluded!)
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_threads
+              (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json)
+            VALUES
+              ('thr-deleted', ${visibleBot.projectId}, 'Deleted Chat', 'codex', 'full-access', 'default', NULL, ${t2At}, ${t2At}, NULL, ${t2At}, '{"modelSelection":{"provider":"codex","model":"gpt-5.4"}}')
+          `;
+          // Hidden bot thread (visible to admin, hidden from non-admin)
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_threads
+              (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json)
+            VALUES
+              ('thr-hidden', ${hiddenBot.projectId}, 'Secret Chat', 'claudeAgent', 'full-access', 'default', NULL, ${t3At}, ${t3At}, NULL, NULL, '{"modelSelection":{"provider":"claudeAgent","model":"claude-opus-4-6"}}')
+          `;
+
+          // Messages across both active and archived threads
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_messages
+              (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
+            VALUES
+              ('m-1', 'thr-active', NULL, NULL, 'user', 0, ${t1At}, ${t1At}, '{"text":"Hello Main Bot, please review the release checklist carefully."}'),
+              ('m-2', 'thr-active', NULL, NULL, 'assistant', 0, ${t1At}, ${t1At}, '{"text":"Everything looks ready to ship with all verification checks green."}'),
+              ('m-3', 'thr-archived', NULL, NULL, 'user', 0, ${t2At}, ${t2At}, '{"text":"Archive summary check."}'),
+              ('m-4', 'thr-archived', NULL, NULL, 'assistant', 0, ${t2At}, ${t2At}, '{"text":"Archived thread assistant response included in wrapped totals."}'),
+              ('m-5', 'thr-deleted', NULL, NULL, 'user', 0, ${t2At}, ${t2At}, '{"text":"Should never be counted."}'),
+              ('m-6', 'thr-hidden', NULL, NULL, 'user', 0, ${t3At}, ${t3At}, '{"text":"Secret message for admin only."}')
+          `;
+
+          channels.agentRoutines.create({
+            agentId: visibleBot.id,
+            name: "Daily Digest",
+            instruction: "Summarize updates",
+            timezone: "UTC",
+            active: true,
+            schedule: { kind: "daily", time: "09:00" },
+          });
+
+          const adminViewer = { id: "local", name: "Owner", admin: true };
+          const memberViewer = { id: "member-viewer", name: "Viewer", admin: false };
+
+          const adminWrapped = yield* api
+            .wrappedSummary({ timeZone: "UTC" })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(adminWrapped.totalThreads).toBe(3);
+          expect(adminWrapped.archivedThreads).toBe(1);
+          expect(adminWrapped.activeThreads).toBe(2);
+          expect(adminWrapped.totalUserMessages).toBe(3);
+          expect(adminWrapped.totalAssistantMessages).toBe(2);
+          expect(adminWrapped.totalMessages).toBe(5);
+          expect(adminWrapped.activeDays).toBe(2);
+          expect(adminWrapped.longestStreak).toBe(2);
+          expect(adminWrapped.busiestDay).toBe(todayDay);
+          expect(adminWrapped.peakHour).toBe(14);
+          expect(adminWrapped.hourlyActivity).toHaveLength(24);
+          expect(adminWrapped.calendar42Days).toHaveLength(42);
+          expect(adminWrapped.calendar42Days.at(-1)?.date).toBe(todayDay);
+          expect(adminWrapped.calendar42Days.at(-1)?.messages).toBe(3);
+          expect(adminWrapped.topBots[0]?.id).toBe(visibleBot.id);
+          expect(adminWrapped.topBots[0]?.archivedThreads).toBe(1);
+          expect(adminWrapped.topModels.map((m) => m.model)).toContain("claude-sonnet-4-6");
+          expect(adminWrapped.topModels.map((m) => m.model)).toContain("gpt-5.4");
+          expect(adminWrapped.routineCount).toBe(1);
+          expect(adminWrapped.estimatedTotalTokens).toBeGreaterThan(0);
+          expect(adminWrapped.estimatedCostUsd).toBeGreaterThan(0);
+
+          // Non-admin viewer does not see hidden bot's threads/messages.
+          const memberWrapped = yield* api
+            .wrappedSummary({ timeZone: "UTC" })
+            .pipe(Effect.provideService(ChannelViewer, memberViewer));
+          expect(memberWrapped.totalThreads).toBe(2);
+          expect(memberWrapped.archivedThreads).toBe(1);
+          expect(memberWrapped.totalMessages).toBe(4);
+          expect(memberWrapped.topBots.map((b) => b.id)).not.toContain(hiddenBot.id);
+
+          // computerActivity WS RPC: admin gets redacted report, non-admin is refused.
+          yield* channels.adminPolicies.appendAudit({
+            actor: visibleBot.id,
+            action: "computer.captureScreen",
+            target: visibleBot.id,
+            summary: "Screenshot taken with Bearer ghp_1234567890abcdefghijklmnop",
+            outcome: "succeeded",
+          });
+          const report = yield* api
+            .computerActivity({ agentId: visibleBot.id })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(report.recentActions).toHaveLength(1);
+          expect(report.recentActions[0]?.summary).not.toContain("ghp_1234567890abcdefghijklmnop");
+          expect(report.agentSummaries[0]?.agentId).toBe(visibleBot.id);
+
+          const memberActivityDenied = yield* api
+            .computerActivity({})
+            .pipe(Effect.provideService(ChannelViewer, memberViewer), Effect.flip);
+          expect(memberActivityDenied.reason).toBe("refused");
+        }).pipe(Effect.scoped, Effect.provide(testLayer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

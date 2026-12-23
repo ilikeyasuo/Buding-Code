@@ -29,7 +29,10 @@ import {
   type HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
+import * as Path from "effect/Path";
+import * as ServerConfig from "../config.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { collectComputerActivityReport } from "./BotExtensions.ts";
 import {
   OPENBOT_CLIENT_BROWSER_DISCONNECT_PATH,
   OPENBOT_CLIENT_BROWSER_POLL_PATH,
@@ -94,6 +97,16 @@ const ClientBrowserTokenBodySchema = Schema.Struct({
   label: Schema.optionalKey(TrimmedNonEmptyString),
 });
 const decodeClientBrowserTokenBody = Schema.decodeUnknownOption(ClientBrowserTokenBodySchema);
+
+export const OPENBOT_COMPUTER_ACTIVITY_PATH = "/api/openbot/computer-activity";
+const COMPUTER_ACTIVITY_POST_MAX_BYTES = 16 * 1024;
+
+const ComputerActivityPostBodySchema = Schema.Struct({
+  idleSeconds: Schema.Number,
+  memberId: Schema.optionalKey(TrimmedNonEmptyString),
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString),
+});
+const decodeComputerActivityPostBody = Schema.decodeUnknownOption(ComputerActivityPostBodySchema);
 
 const sets = [
   {
@@ -168,6 +181,10 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
       messaging,
       workflows,
       extensions,
+      computerUse,
+      clientComputer,
+      adminPolicies,
+      bots,
       mcpAccess,
       dashboardPages,
       googleApps,
@@ -179,6 +196,8 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
     const random = yield* SecureRandom.SecureRandom;
     const maybeBots = yield* Effect.serviceOption(OpenBotBots);
     const maybeAuth = yield* Effect.serviceOption(EnvironmentAuth.EnvironmentAuth);
+    const maybeConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+    const maybePath = yield* Effect.serviceOption(Path.Path);
     const windows = new Map<string, { since: number; count: number }>();
     const publishedPagePostWindows = new Map<string, { since: number; count: number }>();
 
@@ -428,6 +447,73 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
           },
         );
       }),
+    );
+
+    yield* router.add("GET", OPENBOT_COMPUTER_ACTIVITY_PATH, (request) =>
+      Effect.gen(function* () {
+        if (Option.isNone(maybeAuth) || !computerUse || !clientComputer) return answer(503);
+        const session = yield* maybeAuth.value.authenticateHttpRequest(request).pipe(Effect.option);
+        if (Option.isNone(session)) return answer(401);
+        if (!session.value.scopes.includes(AuthAccessWriteScope)) return answer(403);
+        const url = new URL(request.url, "http://localhost");
+        const agentIdParam = url.searchParams.get("agentId")?.trim();
+        const limitRaw = url.searchParams.get("limit");
+        const parsedLimit = limitRaw !== null ? Number.parseInt(limitRaw, 10) : undefined;
+        const limit =
+          parsedLimit !== undefined && Number.isFinite(parsedLimit) && parsedLimit > 0
+            ? Math.min(200, parsedLimit)
+            : undefined;
+        const capturesDir =
+          Option.isSome(maybeConfig) && Option.isSome(maybePath)
+            ? maybePath.value.join(maybeConfig.value.stateDir, "openbot-captures")
+            : null;
+        const report = yield* collectComputerActivityReport({
+          computerUseSnapshot: computerUse.snapshot(),
+          clientComputerSnapshot: clientComputer.snapshot(),
+          auditEntries: adminPolicies ? adminPolicies.listAudit({ limit: 200 }).entries : [],
+          bots: bots ? bots.all().map((bot) => ({ id: bot.id, name: bot.name })) : [],
+          capturesDir,
+          filter: {
+            ...(agentIdParam ? { agentId: agentIdParam } : {}),
+            ...(limit !== undefined ? { limit } : {}),
+          },
+        });
+        return HttpServerResponse.jsonUnsafe(report, {
+          status: 200,
+          headers: { "cache-control": "no-store" },
+        });
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("POST", OPENBOT_COMPUTER_ACTIVITY_PATH, (request) =>
+      Effect.gen(function* () {
+        if (Option.isNone(maybeAuth) || !computerUse) return answer(503);
+        const session = yield* maybeAuth.value.authenticateHttpRequest(request).pipe(Effect.option);
+        if (Option.isNone(session)) return answer(401);
+        if (!session.value.scopes.includes(AuthAccessWriteScope)) return answer(403);
+        const raw = yield* readJsonBody(request, COMPUTER_ACTIVITY_POST_MAX_BYTES);
+        if (!raw.ok) return answer(raw.status);
+        const decoded = decodeComputerActivityPostBody(raw.value);
+        if (
+          Option.isNone(decoded) ||
+          !Number.isFinite(decoded.value.idleSeconds) ||
+          decoded.value.idleSeconds < 0
+        ) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: "Invalid computer activity payload. Expected non-negative idleSeconds." },
+            { status: 400, headers: { "cache-control": "no-store" } },
+          );
+        }
+        const recorded = yield* computerUse.recordClientActivity({
+          memberId: decoded.value.memberId ?? session.value.subject,
+          sessionId: decoded.value.sessionId ?? session.value.sessionId,
+          idleSeconds: decoded.value.idleSeconds,
+        });
+        return HttpServerResponse.jsonUnsafe(recorded, {
+          status: 200,
+          headers: { "cache-control": "no-store" },
+        });
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
     );
 
     yield* router.add("GET", "/api/openbot/sites/:slug", (request) =>

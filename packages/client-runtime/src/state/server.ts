@@ -1887,6 +1887,18 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    openbotComputerActivity: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-computer-activity",
+      tag: WS_METHODS.openbotComputerActivity,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotWrappedSummary: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-wrapped-summary",
+      tag: WS_METHODS.openbotWrappedSummary,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     openbotExtensions: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-extensions",
       tag: WS_METHODS.openbotExtensions,

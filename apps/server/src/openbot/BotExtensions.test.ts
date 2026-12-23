@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Test fixtures use local Node HTTP/TCP servers.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -12,6 +13,7 @@ import {
   parsePluginUrl,
 } from "@t3tools/shared/openbotLinks";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -22,6 +24,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -48,6 +51,7 @@ import {
   resolveRemoteDesktopIceServers,
   resolveRemoteDesktopProxyBindHost,
   resolveRemoteDesktopViewerOrigin,
+  verifyOrgHostKeyHandover,
 } from "./BotExtensions.ts";
 
 const makeTestLayer = (prefix: string) => {
@@ -2392,5 +2396,504 @@ describe("OpenBot Extensions Platform", () => {
           ]);
         }),
       ).pipe(Effect.provide(makeTestLayer("t3-ext-relay-3step-"))),
+  );
+
+  it.effect(
+    "manages org Ed25519 host keypair (0o600), rotation with dual-signed handover, invites with caps/expiry, and member sessions",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-ext-org-sec-",
+          });
+
+          // Advance TestClock to a realistic epoch so ISO timestamps are realistic.
+          yield* TestClock.adjust(Duration.millis(Date.parse("2026-12-01T12:00:00.000Z")));
+
+          const ext = yield* makeBotExtensions(baseDir, () => {});
+          const org = yield* ext.createOrg({
+            name: "Security Labs",
+            edition: "team",
+            seatLimit: 4,
+            ownerEmail: "owner@seclabs.test",
+            ownerName: "Owner",
+            actorRole: "owner",
+          });
+
+          // 1. Ed25519 host keypair generated, stored with 0o600, public key exposed, private key never leaked.
+          expect(org.hostKeyPublicKey).toContain("BEGIN PUBLIC KEY");
+          expect(org.hostKeyFingerprint).toMatch(/^[a-f0-9]{64}$/u);
+          expect(org.hostKeyRotatedAt).toBeNull();
+
+          const hostKeysPath = path.join(baseDir, "openbot-extensions", "org-host-keys.json");
+          const orgsPath = path.join(baseDir, "openbot-extensions", "orgs.json");
+          const hostKeyStat = yield* Effect.promise(() => NodeFSP.stat(hostKeysPath));
+          expect(hostKeyStat.mode & 0o777).toBe(0o600);
+          const orgsJson = yield* fs.readFileString(orgsPath);
+          expect(orgsJson).not.toContain("PRIVATE KEY");
+          expect(JSON.stringify(ext.snapshot())).not.toContain("PRIVATE KEY");
+
+          // 2. Host key rotation requires org admin and produces cryptographically valid dual-signed handover.
+          const unauthRotate = yield* ext.rotateOrgHostKey({ orgId: org.id }).pipe(Effect.flip);
+          expect(unauthRotate.reason).toBe("refused");
+
+          const nonAdmin = yield* ext.addOrgMember({
+            orgId: org.id,
+            email: "member@seclabs.test",
+            displayName: "Regular Member",
+            role: "member",
+            actorRole: "owner",
+          });
+          const regularMember = nonAdmin.members.find((m) => m.email === "member@seclabs.test")!;
+          const memberRotateDenied = yield* ext
+            .rotateOrgHostKey({ orgId: org.id, actorMemberId: regularMember.id })
+            .pipe(Effect.flip);
+          expect(memberRotateDenied.reason).toBe("refused");
+
+          const rotated = yield* ext.action({
+            _tag: "rotateOrgHostKey",
+            orgId: org.id,
+            actorRole: "owner",
+          });
+          expect(rotated._tag).toBe("orgHostKeyRotated");
+          if (rotated._tag !== "orgHostKeyRotated") throw new Error("expected orgHostKeyRotated");
+          expect(rotated.hostKey.publicKey).not.toBe(org.hostKeyPublicKey);
+          expect(rotated.hostKey.fingerprint).not.toBe(org.hostKeyFingerprint);
+          expect(rotated.hostKey.rotationCount).toBe(1);
+          expect(rotated.hostKey.rotatedAt).not.toBeNull();
+          expect(rotated.handover.previousPublicKey).toBe(org.hostKeyPublicKey);
+          expect(rotated.handover.publicKey).toBe(rotated.hostKey.publicKey);
+          expect(verifyOrgHostKeyHandover(rotated.handover)).toBe(true);
+          expect(
+            verifyOrgHostKeyHandover({
+              ...rotated.handover,
+              hostId: "tampered-host",
+            }),
+          ).toBe(false);
+
+          // 3. Invite creation enforces admin role, rejects owner role, and persists securely (0o600).
+          const unauthInvite = yield* ext
+            .createOrgInvite({ orgId: org.id, role: "member" })
+            .pipe(Effect.flip);
+          expect(unauthInvite.reason).toBe("refused");
+
+          const ownerRoleInvite = yield* ext
+            .createOrgInvite({ orgId: org.id, role: "owner", actorRole: "owner" })
+            .pipe(Effect.flip);
+          expect(ownerRoleInvite.reason).toBe("refused");
+
+          const emailBoundInvite = yield* ext.action({
+            _tag: "createOrgInvite",
+            orgId: org.id,
+            role: "admin",
+            email: "alice@seclabs.test",
+            expiresInMs: 60_000,
+            maxUses: 1,
+            actorRole: "owner",
+          });
+          expect(emailBoundInvite._tag).toBe("orgInviteCreated");
+          if (emailBoundInvite._tag !== "orgInviteCreated") {
+            throw new Error("expected orgInviteCreated");
+          }
+          expect(emailBoundInvite.token.length).toBeGreaterThanOrEqual(32);
+
+          const securityPath = path.join(baseDir, "openbot-extensions", "org-security.json");
+          const securityStat = yield* Effect.promise(() => NodeFSP.stat(securityPath));
+          expect(securityStat.mode & 0o777).toBe(0o600);
+          const securityRaw = yield* fs.readFileString(securityPath);
+          expect(securityRaw).not.toContain(emailBoundInvite.token);
+          expect(JSON.stringify(ext.snapshot())).not.toContain(emailBoundInvite.token);
+
+          // Wrong email cannot redeem email-bound invite.
+          const wrongEmailRedeem = yield* ext
+            .redeemOrgInvite({
+              token: emailBoundInvite.token,
+              email: "wrong@seclabs.test",
+            })
+            .pipe(Effect.flip);
+          expect(wrongEmailRedeem.reason).toBe("refused");
+
+          // Correct email redeems invite, creates member + active session.
+          const redeemedAlice = yield* ext.action({
+            _tag: "redeemOrgInvite",
+            token: emailBoundInvite.token,
+            email: "alice@seclabs.test",
+            displayName: "Alice Admin",
+          });
+          expect(redeemedAlice._tag).toBe("orgInviteRedeemed");
+          if (redeemedAlice._tag !== "orgInviteRedeemed") {
+            throw new Error("expected orgInviteRedeemed");
+          }
+          expect(redeemedAlice.member.role).toBe("admin");
+          expect(redeemedAlice.session.memberEmail).toBe("alice@seclabs.test");
+          expect(JSON.stringify(ext.snapshot())).not.toContain(redeemedAlice.sessionToken);
+
+          // Single-use cap rejects second redemption.
+          const reuseBlocked = yield* ext
+            .redeemOrgInvite({
+              token: emailBoundInvite.token,
+              email: "alice@seclabs.test",
+            })
+            .pipe(Effect.flip);
+          expect(reuseBlocked.reason).toBe("refused");
+
+          // Multi-use invite respects cap, and revokeOrgInvite blocks remaining uses.
+          const multiInvite = yield* ext.createOrgInvite({
+            orgId: org.id,
+            role: "viewer",
+            maxUses: 2,
+            expiresInMs: 60_000,
+            actorRole: "owner",
+          });
+          const redeemedBob = yield* ext.redeemOrgInvite({
+            token: multiInvite.token,
+            email: "bob@seclabs.test",
+            displayName: "Bob Viewer",
+          });
+          expect(redeemedBob.member.role).toBe("viewer");
+
+          yield* ext.action({
+            _tag: "revokeOrgInvite",
+            orgId: org.id,
+            inviteId: multiInvite.invite.id,
+            actorRole: "owner",
+          });
+          const revokedInviteRedeem = yield* ext
+            .redeemOrgInvite({
+              token: multiInvite.token,
+              email: "carol@seclabs.test",
+            })
+            .pipe(Effect.flip);
+          expect(revokedInviteRedeem.reason).toBe("refused");
+
+          // Expiring invite fails after TestClock advances past expiresInMs.
+          const shortInvite = yield* ext.createOrgInvite({
+            orgId: org.id,
+            role: "member",
+            expiresInMs: 1_000,
+            actorRole: "owner",
+          });
+          yield* TestClock.adjust(Duration.millis(2_000));
+          const expiredRedeem = yield* ext
+            .redeemOrgInvite({
+              token: shortInvite.token,
+              email: "late@seclabs.test",
+            })
+            .pipe(Effect.flip);
+          expect(expiredRedeem.reason).toBe("refused");
+
+          // 4. Member session validation, listing, revocation, and persistence across reload.
+          const validatedAlice = ext.validateOrgMemberSession(redeemedAlice.sessionToken, org.id);
+          expect(validatedAlice).not.toBeNull();
+          expect(validatedAlice?.member.email).toBe("alice@seclabs.test");
+          expect(ext.validateOrgMemberSession("invalid-token", org.id)).toBeNull();
+
+          const memberListDenied = yield* ext
+            .listOrgMemberSessions({ orgId: org.id, actorMemberId: regularMember.id })
+            .pipe(Effect.flip);
+          expect(memberListDenied.reason).toBe("refused");
+
+          const listedSessions = yield* ext.action({
+            _tag: "listOrgMemberSessions",
+            orgId: org.id,
+            actorMemberId: redeemedAlice.member.id,
+          });
+          expect(listedSessions._tag).toBe("orgMemberSessions");
+          if (listedSessions._tag !== "orgMemberSessions") {
+            throw new Error("expected orgMemberSessions");
+          }
+          expect(listedSessions.sessions).toHaveLength(2);
+
+          // Revoking Bob's session invalidates his token while keeping Alice's valid.
+          yield* ext.action({
+            _tag: "revokeOrgMemberSession",
+            orgId: org.id,
+            sessionId: redeemedBob.session.id,
+            actorRole: "owner",
+          });
+          expect(ext.validateOrgMemberSession(redeemedBob.sessionToken, org.id)).toBeNull();
+          expect(ext.validateOrgMemberSession(redeemedAlice.sessionToken, org.id)).not.toBeNull();
+
+          // Reload from disk and verify host key rotation & session validation persisted.
+          const reloaded = yield* makeBotExtensions(baseDir, () => {});
+          const reloadedOrg = reloaded.snapshot().orgs.find((o) => o.id === org.id);
+          expect(reloadedOrg?.hostKeyPublicKey).toBe(rotated.hostKey.publicKey);
+          expect(reloadedOrg?.hostKeyFingerprint).toBe(rotated.hostKey.fingerprint);
+          expect(
+            reloaded.validateOrgMemberSession(redeemedAlice.sessionToken, org.id),
+          ).not.toBeNull();
+          expect(reloaded.validateOrgMemberSession(redeemedBob.sessionToken, org.id)).toBeNull();
+
+          // Disabling Alice automatically revokes her active session.
+          yield* reloaded.updateOrgMemberDisabled({
+            orgId: org.id,
+            memberId: redeemedAlice.member.id,
+            disabled: true,
+            actorRole: "owner",
+          });
+          expect(reloaded.validateOrgMemberSession(redeemedAlice.sessionToken, org.id)).toBeNull();
+        }).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            ...process.env,
+            T3CODE_RELAY_URL: "",
+          }),
+        ),
+      ).pipe(Effect.provide(makeTestLayer("t3-ext-org-sec-"))),
+  );
+
+  it.effect(
+    "serves authenticated admin-checked GET and POST /api/openbot/computer-activity with secret redaction",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-computer-activity-http-",
+          });
+          const capturesDir = path.join(baseDir, "userdata", "openbot-captures");
+          yield* fs.makeDirectory(capturesDir, { recursive: true });
+          yield* fs.writeFile(
+            path.join(capturesDir, "capture-001.png"),
+            new Uint8Array([137, 80, 78, 71]),
+          );
+
+          const recordedActivities: Array<{
+            memberId?: string;
+            sessionId?: string;
+            idleSeconds: number;
+          }> = [];
+          const ext = yield* makeBotExtensions(baseDir, () => {});
+          const { layerBotWebhookRoute } = yield* Effect.promise(() => import("./webhookRoute.ts"));
+          const { OpenBotChannels } = yield* Effect.promise(() => import("./OpenBotChannels.ts"));
+          const sessions: Record<
+            string,
+            { readonly subject: string; readonly scopes: readonly string[] }
+          > = {
+            "admin-tok": { subject: "desktop-bootstrap", scopes: [AuthAccessWriteScope] },
+            "member-tok": { subject: "member-1", scopes: [AuthOrchestrationReadScope] },
+          };
+          const fakeAuth = Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
+            authenticateHttpRequest: (req: {
+              readonly headers: Record<string, string | undefined>;
+            }) => {
+              const token = (req.headers["authorization"] ?? "").replace(/^Bearer\s+/iu, "");
+              const match = sessions[token];
+              if (!match) return Effect.fail("unauthorized" as never);
+              return Effect.succeed({
+                sessionId: "sess-http" as never,
+                subject: match.subject,
+                method: "bearer-access-token" as const,
+                scopes: match.scopes as never,
+              });
+            },
+          } as unknown as EnvironmentAuth.EnvironmentAuth["Service"]);
+
+          const fakeChannels = Layer.succeed(OpenBotChannels, {
+            extensions: ext,
+            safeMode: { isActive: () => false },
+            bots: {
+              all: () => [{ id: "bot-ops", name: "Ops Bot" }],
+            },
+            computerUse: {
+              snapshot: () => ({
+                enabled: true,
+                platform: "darwin",
+                supported: true,
+                status: "ready",
+                statusMessage: null,
+                permissions: [],
+                restartRequired: false,
+                waylandInputRefused: false,
+                cuaDriverAvailable: true,
+                cuaDriverPath: "/usr/local/bin/cua",
+                allowScreenCapture: true,
+                allowInputControl: true,
+                browserProfileAccess: false,
+                keepAwake: true,
+                emergencyStopped: false,
+                targetApp: "Terminal --token sk-secret1234567890abcdef",
+                idleSeconds: 12,
+                activeAgentSessions: [{ agentId: "bot-ops", lastCallAt: 1_765_000_000_000 }],
+                lastClientActivity: {
+                  memberId: "desktop-bootstrap",
+                  sessionId: "sess-http",
+                  idleSeconds: 12,
+                  recordedAt: "2026-12-20T10:00:00.000Z",
+                },
+                macAutomationRules: [],
+              }),
+              recordClientActivity: (input: {
+                memberId?: string;
+                sessionId?: string;
+                idleSeconds: number;
+              }) => {
+                recordedActivities.push(input);
+                return Effect.succeed({
+                  phones: true,
+                  idleSeconds: input.idleSeconds,
+                  recordedAt: "2026-12-20T10:00:05.000Z",
+                });
+              },
+            },
+            clientComputer: {
+              snapshot: () => ({
+                devices: [
+                  {
+                    id: "dev-1",
+                    name: "MacBook Pro",
+                    platform: "darwin",
+                    home: "/Users/alice",
+                    shell: "/bin/zsh",
+                    access: "ask",
+                    computerUse: true,
+                    memberId: "member-1",
+                    sessionId: "sess-1",
+                    status: "connected",
+                    connectedAt: "2026-12-20T09:00:00.000Z",
+                    lastSeenAt: "2026-12-20T10:00:00.000Z",
+                    displays: [{ id: "main", width: 2560, height: 1440, primary: true }],
+                  },
+                ],
+                sessions: [
+                  {
+                    tapId: "tap-1",
+                    serverId: "local",
+                    serverName: "Local Host",
+                    agentId: "bot-ops",
+                    agentName: "Ops Bot",
+                    agentColor: null,
+                    computerId: "dev-1",
+                    active: true,
+                    stopped: false,
+                    startedAt: "2026-12-20T09:30:00.000Z",
+                  },
+                ],
+                remoteComputerUseAvailable: true,
+                remoteComputerUseActive: true,
+              }),
+            },
+            adminPolicies: {
+              listAudit: () => ({
+                entries: [
+                  {
+                    id: "aud-1",
+                    at: "2026-12-20T09:55:00.000Z",
+                    actor: "bot-ops",
+                    action: "computer.captureScreen",
+                    target: "bot-ops",
+                    summary: "Captured window with Authorization: Bearer supersecretvalue12345",
+                    outcome: "succeeded",
+                  },
+                ],
+                total: 1,
+              }),
+            },
+          } as unknown as (typeof OpenBotChannels)["Service"]);
+
+          const testConfig = ServerConfig.layerTest(process.cwd(), baseDir).pipe(
+            Layer.provideMerge(NodeServices.layer),
+          );
+          const { handler, dispose } = HttpRouter.toWebHandler(
+            layerBotWebhookRoute.pipe(
+              Layer.provide(Layer.mergeAll(fakeAuth, fakeChannels, testConfig)),
+            ),
+            { disableLogger: true },
+          );
+          try {
+            const unauth = yield* Effect.promise(() =>
+              handler(new Request("http://t3.local/api/openbot/computer-activity")),
+            );
+            expect(unauth.status).toBe(401);
+
+            const nonAdminGet = yield* Effect.promise(() =>
+              handler(
+                new Request("http://t3.local/api/openbot/computer-activity", {
+                  headers: { authorization: "Bearer member-tok" },
+                }),
+              ),
+            );
+            expect(nonAdminGet.status).toBe(403);
+
+            const nonAdminPost = yield* Effect.promise(() =>
+              handler(
+                new Request("http://t3.local/api/openbot/computer-activity", {
+                  method: "POST",
+                  headers: {
+                    authorization: "Bearer member-tok",
+                    "content-type": "application/json",
+                  },
+                  body: JSON.stringify({ idleSeconds: 5 }),
+                }),
+              ),
+            );
+            expect(nonAdminPost.status).toBe(403);
+
+            const badPost = yield* Effect.promise(() =>
+              handler(
+                new Request("http://t3.local/api/openbot/computer-activity", {
+                  method: "POST",
+                  headers: {
+                    authorization: "Bearer admin-tok",
+                    "content-type": "application/json",
+                  },
+                  body: JSON.stringify({ idleSeconds: -1 }),
+                }),
+              ),
+            );
+            expect(badPost.status).toBe(400);
+
+            const goodPost = yield* Effect.promise(() =>
+              handler(
+                new Request("http://t3.local/api/openbot/computer-activity", {
+                  method: "POST",
+                  headers: {
+                    authorization: "Bearer admin-tok",
+                    "content-type": "application/json",
+                  },
+                  body: JSON.stringify({ idleSeconds: 15 }),
+                }),
+              ),
+            );
+            expect(goodPost.status).toBe(200);
+            expect(recordedActivities).toHaveLength(1);
+            expect(recordedActivities[0]?.idleSeconds).toBe(15);
+
+            const adminGet = yield* Effect.promise(() =>
+              handler(
+                new Request("http://t3.local/api/openbot/computer-activity", {
+                  headers: { authorization: "Bearer admin-tok" },
+                }),
+              ),
+            );
+            expect(adminGet.status).toBe(200);
+            const reportText = yield* Effect.promise(() => adminGet.text());
+            expect(reportText).not.toContain("sk-secret1234567890abcdef");
+            expect(reportText).not.toContain("supersecretvalue12345");
+            const report = JSON.parse(reportText) as {
+              readonly totals: {
+                readonly activeComputerUseSessions: number;
+                readonly connectedClientDevices: number;
+                readonly activeClientComputerSessions: number;
+                readonly recentActions: number;
+                readonly recentScreenshots: number;
+                readonly activeAgents: number;
+              };
+              readonly agentSummaries: ReadonlyArray<{ readonly agentId: string }>;
+            };
+            expect(report.totals.activeComputerUseSessions).toBe(1);
+            expect(report.totals.connectedClientDevices).toBe(1);
+            expect(report.totals.activeClientComputerSessions).toBe(1);
+            expect(report.totals.recentActions).toBe(1);
+            expect(report.totals.recentScreenshots).toBe(2);
+            expect(report.totals.activeAgents).toBe(1);
+            expect(report.agentSummaries[0]?.agentId).toBe("bot-ops");
+          } finally {
+            yield* Effect.promise(dispose);
+          }
+        }),
+      ).pipe(Effect.provide(makeTestLayer("t3-ext-computer-activity-http-"))),
   );
 });

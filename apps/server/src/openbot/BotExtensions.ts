@@ -36,6 +36,16 @@ import {
   OpenBotBackgroundProcess,
   type OpenBotBackgroundProcessStatus,
   OpenBotCatalogPlugin,
+  type OpenBotClientComputerSnapshot,
+  type OpenBotComputerActivityActionEntry,
+  type OpenBotComputerActivityAgentSummary,
+  type OpenBotComputerActivityClientDevice,
+  type OpenBotComputerActivityClientSession,
+  type OpenBotComputerActivityInput,
+  type OpenBotComputerActivityReport,
+  type OpenBotComputerActivityScreenshotMeta,
+  type OpenBotComputerActivitySession,
+  type OpenBotComputerUseSnapshot,
   type OpenBotExtensionsAction,
   type OpenBotExtensionsResult,
   type OpenBotExtensionsSnapshot,
@@ -47,8 +57,12 @@ import {
   type OpenBotNearSignRequestKind,
   type OpenBotNearWalletSnapshot,
   type OpenBotOrgEdition,
+  type OpenBotOrgHostKeyHandover,
+  type OpenBotOrgHostKeySummary,
+  type OpenBotOrgInvite,
   OpenBotOrganizationSummary,
   OpenBotOrgMember,
+  type OpenBotOrgMemberSession,
   OpenBotOrgQuotas,
   type OpenBotOrgRole,
   type OpenBotOrphanedBackgroundProcess,
@@ -62,8 +76,10 @@ import {
   type OpenBotRemoteDesktopSetupTarget,
   type OpenBotRemoteDesktopSnapshot,
   type OpenBotRemoteDesktopTestStatus,
+  type OpenBotServerAuditEntry,
   type McpServerConfig,
 } from "@t3tools/contracts";
+import { redactSecrets } from "@t3tools/openbot-vendor";
 import {
   NEAR_PASSKEY_WALLET_ORIGIN,
   NearMemberSigning,
@@ -1293,6 +1309,438 @@ const StoredOrgsSchema = Schema.fromJsonString(
 const decodeStoredOrgs = Schema.decodeUnknownSync(StoredOrgsSchema);
 const encodeStoredOrgs = Schema.encodeSync(StoredOrgsSchema);
 
+const StoredOrgHostKeyEntrySchema = Schema.Struct({
+  orgId: Schema.NonEmptyString,
+  publicKey: Schema.NonEmptyString,
+  privateKey: Schema.NonEmptyString,
+  fingerprint: Schema.NonEmptyString,
+  createdAt: Schema.String,
+  rotatedAt: Schema.NullOr(Schema.String),
+  rotationCount: Schema.Int,
+});
+type StoredOrgHostKeyEntry = typeof StoredOrgHostKeyEntrySchema.Type;
+
+const StoredOrgHostKeysFileSchema = Schema.fromJsonString(
+  Schema.Struct({
+    version: Schema.Literal(1),
+    keys: Schema.Array(StoredOrgHostKeyEntrySchema),
+  }),
+);
+const decodeStoredOrgHostKeys = Schema.decodeUnknownSync(StoredOrgHostKeysFileSchema);
+const encodeStoredOrgHostKeys = Schema.encodeSync(StoredOrgHostKeysFileSchema);
+
+const StoredOrgInviteEntrySchema = Schema.Struct({
+  id: Schema.NonEmptyString,
+  orgId: Schema.NonEmptyString,
+  tokenHash: Schema.NonEmptyString,
+  role: Schema.Literals(["owner", "admin", "member", "viewer"]),
+  email: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  expiresAt: Schema.String,
+  maxUses: Schema.NullOr(Schema.Int),
+  useCount: Schema.Int,
+  permanent: Schema.Boolean,
+  usedAt: Schema.NullOr(Schema.String),
+  revokedAt: Schema.NullOr(Schema.String),
+});
+type StoredOrgInviteEntry = typeof StoredOrgInviteEntrySchema.Type;
+
+const StoredOrgMemberSessionEntrySchema = Schema.Struct({
+  id: Schema.NonEmptyString,
+  orgId: Schema.NonEmptyString,
+  memberId: Schema.NonEmptyString,
+  tokenHash: Schema.NonEmptyString,
+  createdAt: Schema.String,
+  expiresAt: Schema.String,
+  lastSeenAt: Schema.String,
+  revokedAt: Schema.NullOr(Schema.String),
+});
+type StoredOrgMemberSessionEntry = typeof StoredOrgMemberSessionEntrySchema.Type;
+
+const StoredOrgSecurityFileSchema = Schema.fromJsonString(
+  Schema.Struct({
+    version: Schema.Literal(1),
+    invites: Schema.Array(StoredOrgInviteEntrySchema),
+    sessions: Schema.Array(StoredOrgMemberSessionEntrySchema),
+  }),
+);
+const decodeStoredOrgSecurity = Schema.decodeUnknownSync(StoredOrgSecurityFileSchema);
+const encodeStoredOrgSecurity = Schema.encodeSync(StoredOrgSecurityFileSchema);
+
+const ORG_INVITE_DEFAULT_TTL_MS = 24 * 60 * 60 * 1_000;
+const ORG_INVITE_MAX_TTL_MS = 365 * 24 * 60 * 60 * 1_000;
+const ORG_PERMANENT_INVITE_TTL_MS = 100 * 365 * 24 * 60 * 60 * 1_000;
+const ORG_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
+const ORG_MAX_ACTIVE_INVITES = 50;
+const ORG_MAX_PERMANENT_INVITES = 10;
+const ORG_MAX_SESSIONS_PER_MEMBER = 20;
+
+export function orgHostKeyFingerprint(publicKeyPem: string): string {
+  return NodeCrypto.createHash("sha256").update(publicKeyPem, "utf8").digest("hex");
+}
+
+export function orgHostKeyHandoverStatement(
+  handover: Pick<
+    OpenBotOrgHostKeyHandover,
+    "hostId" | "issuedAt" | "previousPublicKey" | "publicKey"
+  >,
+): string {
+  return JSON.stringify([
+    "openbot-host-key-handover-v1",
+    handover.hostId,
+    handover.issuedAt,
+    handover.previousPublicKey,
+    handover.publicKey,
+  ]);
+}
+
+export function verifyOrgHostKeyHandover(handover: OpenBotOrgHostKeyHandover): boolean {
+  try {
+    const message = Buffer.from(orgHostKeyHandoverStatement(handover), "utf8");
+    const prevSig = Buffer.from(handover.previousSignature, "base64url");
+    const nextSig = Buffer.from(handover.signature, "base64url");
+    const prevOk = NodeCrypto.verify(null, message, handover.previousPublicKey, prevSig);
+    const nextOk = NodeCrypto.verify(null, message, handover.publicKey, nextSig);
+    return prevOk && nextOk;
+  } catch {
+    return false;
+  }
+}
+
+const hashOrgSecretToken = (token: string): string =>
+  NodeCrypto.createHash("sha256").update(token, "utf8").digest("hex");
+
+const safeOrgHashEqual = (left: string, right: string): boolean => {
+  const a = Buffer.from(left, "utf8");
+  const b = Buffer.from(right, "utf8");
+  return a.length === b.length && NodeCrypto.timingSafeEqual(a, b);
+};
+
+const generateOrgEd25519KeyPair = (): {
+  readonly publicKey: string;
+  readonly privateKey: string;
+  readonly fingerprint: string;
+} => {
+  const { publicKey, privateKey } = NodeCrypto.generateKeyPairSync("ed25519", {
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  return { publicKey, privateKey, fingerprint: orgHostKeyFingerprint(publicKey) };
+};
+
+const writeSecretJsonFile0600 = Effect.fn("OpenBot.writeSecretJsonFile0600")(function* (
+  targetPath: string,
+  content: string,
+) {
+  const dir = NodePath.dirname(targetPath);
+  const tmpPath = `${targetPath}.${NodeCrypto.randomUUID()}.tmp`;
+  yield* Effect.tryPromise({
+    try: async () => {
+      await NodeFSP.mkdir(dir, { recursive: true, mode: 0o700 });
+      await NodeFSP.writeFile(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+      await NodeFSP.chmod(tmpPath, 0o600);
+      await NodeFSP.rename(tmpPath, targetPath);
+      await NodeFSP.chmod(targetPath, 0o600);
+    },
+    catch: (error) =>
+      refused(
+        `Could not securely persist ${NodePath.basename(targetPath)}: ${error instanceof Error ? error.message : String(error)}`,
+      ),
+  }).pipe(
+    Effect.tapError(() =>
+      Effect.tryPromise({
+        try: () => NodeFSP.rm(tmpPath, { force: true }),
+        catch: () => undefined,
+      }).pipe(Effect.ignore),
+    ),
+  );
+});
+
+export function redactComputerActivityText(text: string): string {
+  return redactSecrets(redactBackgroundCommand(text));
+}
+
+const COMPUTER_ACTIVITY_ACTION_PATTERN =
+  /(?:computer|client[-_.]?computer|screenshot|capture|screen|remote[-_.]?desktop|mouse|keyboard|type|click|window|browser|cua)/iu;
+
+export interface CollectComputerActivityInput {
+  readonly computerUseSnapshot: OpenBotComputerUseSnapshot;
+  readonly clientComputerSnapshot: OpenBotClientComputerSnapshot;
+  readonly auditEntries: readonly OpenBotServerAuditEntry[];
+  readonly bots: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  readonly capturesDir?: string | null;
+  readonly filter?: OpenBotComputerActivityInput;
+  readonly nowMs?: number;
+}
+
+export const collectComputerActivityReport = Effect.fn("OpenBot.collectComputerActivityReport")(
+  function* (input: CollectComputerActivityInput): Effect.fn.Return<OpenBotComputerActivityReport> {
+    const nowMs = input.nowMs ?? (yield* Clock.currentTimeMillis);
+    const generatedAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+    const limit = Math.max(1, Math.min(200, input.filter?.limit ?? 50));
+    const filterAgentId = input.filter?.agentId?.trim() || null;
+
+    const botNameById = new Map<string, string>([["code", "Code"]]);
+    for (const bot of input.bots) {
+      botNameById.set(bot.id, bot.name);
+    }
+    const resolveAgentName = (agentId: string): string =>
+      redactComputerActivityText(botNameById.get(agentId) ?? agentId);
+
+    const activeComputerUseSessions: OpenBotComputerActivitySession[] =
+      input.computerUseSnapshot.activeAgentSessions
+        .filter((session) => !filterAgentId || session.agentId === filterAgentId)
+        .map((session) => ({
+          agentId: session.agentId,
+          agentName: resolveAgentName(session.agentId),
+          lastCallAt: session.lastCallAt,
+          lastCallAtIso: DateTime.formatIso(DateTime.makeUnsafe(session.lastCallAt)),
+        }))
+        .toSorted((left, right) => right.lastCallAt - left.lastCallAt);
+
+    const clientComputerDevices: OpenBotComputerActivityClientDevice[] =
+      input.clientComputerSnapshot.devices.map((device) => ({
+        id: device.id,
+        name: redactComputerActivityText(device.name),
+        platform: device.platform,
+        status: device.status,
+        access: device.access,
+        computerUse: device.computerUse,
+        memberId: device.memberId,
+        sessionId: device.sessionId,
+        connectedAt: device.connectedAt,
+        lastSeenAt: device.lastSeenAt,
+        displayCount: device.displays?.length ?? 0,
+      }));
+
+    const clientComputerSessions: OpenBotComputerActivityClientSession[] =
+      input.clientComputerSnapshot.sessions
+        .filter((session) => !filterAgentId || session.agentId === filterAgentId)
+        .map((session) => ({
+          tapId: session.tapId,
+          serverId: session.serverId,
+          serverName: redactComputerActivityText(session.serverName),
+          agentId: session.agentId,
+          agentName: redactComputerActivityText(
+            session.agentName || resolveAgentName(session.agentId),
+          ),
+          computerId: session.computerId,
+          active: session.active,
+          stopped: session.stopped,
+          startedAt: session.startedAt,
+        }))
+        .toSorted((left, right) => right.startedAt.localeCompare(left.startedAt));
+
+    const inferAuditAgentId = (entry: OpenBotServerAuditEntry): string | null => {
+      if (botNameById.has(entry.target)) return entry.target;
+      if (botNameById.has(entry.actor)) return entry.actor;
+      const prefix = /^(?:agent|bot):([^\s/]+)/u.exec(entry.target);
+      if (prefix?.[1]) return prefix[1];
+      return null;
+    };
+
+    const recentActions: OpenBotComputerActivityActionEntry[] = [];
+    const recentScreenshots: OpenBotComputerActivityScreenshotMeta[] = [];
+
+    for (const entry of input.auditEntries) {
+      if (
+        !COMPUTER_ACTIVITY_ACTION_PATTERN.test(entry.action) &&
+        !COMPUTER_ACTIVITY_ACTION_PATTERN.test(entry.target) &&
+        !COMPUTER_ACTIVITY_ACTION_PATTERN.test(entry.summary)
+      ) {
+        continue;
+      }
+      const agentId = inferAuditAgentId(entry);
+      if (filterAgentId && agentId !== filterAgentId) continue;
+      const redactedEntry: OpenBotComputerActivityActionEntry = {
+        id: entry.id,
+        at: entry.at,
+        actor: redactComputerActivityText(entry.actor),
+        agentId,
+        action: redactComputerActivityText(entry.action),
+        target: redactComputerActivityText(entry.target),
+        summary: redactComputerActivityText(entry.summary),
+        outcome: entry.outcome,
+      };
+      recentActions.push(redactedEntry);
+      if (/(?:screenshot|captureScreen|capture)/iu.test(entry.action)) {
+        recentScreenshots.push({
+          id: `audit:${entry.id}`,
+          fileName: redactComputerActivityText(entry.target || "screenshot"),
+          mimeType: "image/png",
+          sizeBytes: 0,
+          createdAt: entry.at,
+          agentId,
+          source: "audit",
+        });
+      }
+    }
+
+    if (input.capturesDir) {
+      const dirEntries = yield* Effect.tryPromise({
+        try: () => NodeFSP.readdir(input.capturesDir!),
+        catch: () => [] as string[],
+      }).pipe(Effect.orElseSucceed(() => [] as string[]));
+      const captureFiles = yield* Effect.forEach(
+        dirEntries.filter((name) => /\.(?:png|jpe?g|webp)$/iu.test(name)),
+        (name) =>
+          Effect.tryPromise({
+            try: async (): Promise<OpenBotComputerActivityScreenshotMeta | null> => {
+              const full = NodePath.join(input.capturesDir!, name);
+              const stat = await NodeFSP.stat(full);
+              if (!stat.isFile()) return null;
+              const lower = name.toLowerCase();
+              const mimeType = lower.endsWith(".png")
+                ? "image/png"
+                : lower.endsWith(".webp")
+                  ? "image/webp"
+                  : "image/jpeg";
+              return {
+                id: `file:${name}`,
+                fileName: redactComputerActivityText(name),
+                mimeType,
+                sizeBytes: Math.max(0, Math.round(stat.size)),
+                createdAt: stat.mtime.toISOString(),
+                agentId: null,
+                source: "capture-file",
+              };
+            },
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null)),
+        { concurrency: 16 },
+      );
+      for (const meta of captureFiles) {
+        if (meta && !filterAgentId) {
+          recentScreenshots.push(meta);
+        }
+      }
+    }
+
+    const sortedActions = recentActions
+      .toSorted((left, right) => right.at.localeCompare(left.at))
+      .slice(0, limit);
+    const sortedScreenshots = recentScreenshots
+      .toSorted((left, right) => right.createdAt.localeCompare(left.createdAt))
+      .slice(0, limit);
+
+    const agentMap = new Map<
+      string,
+      {
+        agentId: string;
+        agentName: string;
+        activeComputerUse: boolean;
+        lastComputerUseAt: string | null;
+        activeClientComputerSessions: number;
+        totalClientComputerSessions: number;
+        recentActionCount: number;
+        recentScreenshotCount: number;
+        lastActivityAt: string | null;
+      }
+    >();
+
+    const touchAgent = (agentId: string, activityAt: string | null) => {
+      let item = agentMap.get(agentId);
+      if (!item) {
+        item = {
+          agentId,
+          agentName: resolveAgentName(agentId),
+          activeComputerUse: false,
+          lastComputerUseAt: null,
+          activeClientComputerSessions: 0,
+          totalClientComputerSessions: 0,
+          recentActionCount: 0,
+          recentScreenshotCount: 0,
+          lastActivityAt: null,
+        };
+        agentMap.set(agentId, item);
+      }
+      if (activityAt && (!item.lastActivityAt || activityAt > item.lastActivityAt)) {
+        item.lastActivityAt = activityAt;
+      }
+      return item;
+    };
+
+    for (const bot of input.bots) {
+      if (!filterAgentId || bot.id === filterAgentId) {
+        touchAgent(bot.id, null);
+      }
+    }
+    for (const session of activeComputerUseSessions) {
+      const item = touchAgent(session.agentId, session.lastCallAtIso);
+      item.activeComputerUse = true;
+      if (!item.lastComputerUseAt || session.lastCallAtIso > item.lastComputerUseAt) {
+        item.lastComputerUseAt = session.lastCallAtIso;
+      }
+    }
+    for (const session of clientComputerSessions) {
+      const item = touchAgent(session.agentId, session.startedAt);
+      item.totalClientComputerSessions += 1;
+      if (session.active && !session.stopped) {
+        item.activeClientComputerSessions += 1;
+      }
+    }
+    for (const entry of sortedActions) {
+      if (!entry.agentId) continue;
+      const item = touchAgent(entry.agentId, entry.at);
+      item.recentActionCount += 1;
+    }
+    for (const shot of sortedScreenshots) {
+      if (!shot.agentId) continue;
+      const item = touchAgent(shot.agentId, shot.createdAt);
+      item.recentScreenshotCount += 1;
+    }
+
+    const agentSummaries: OpenBotComputerActivityAgentSummary[] = [...agentMap.values()].toSorted(
+      (left, right) =>
+        Number(right.activeComputerUse) - Number(left.activeComputerUse) ||
+        right.activeClientComputerSessions - left.activeClientComputerSessions ||
+        right.recentActionCount - left.recentActionCount ||
+        (right.lastActivityAt ?? "").localeCompare(left.lastActivityAt ?? "") ||
+        left.agentName.localeCompare(right.agentName),
+    );
+
+    const activeAgents = agentSummaries.filter(
+      (agent) => agent.activeComputerUse || agent.activeClientComputerSessions > 0,
+    ).length;
+
+    return {
+      generatedAt,
+      hostComputerUse: {
+        enabled: input.computerUseSnapshot.enabled,
+        platform: input.computerUseSnapshot.platform,
+        supported: input.computerUseSnapshot.supported,
+        status: input.computerUseSnapshot.status,
+        emergencyStopped: input.computerUseSnapshot.emergencyStopped,
+        keepAwake: input.computerUseSnapshot.keepAwake,
+        targetApp:
+          input.computerUseSnapshot.targetApp !== null
+            ? redactComputerActivityText(input.computerUseSnapshot.targetApp)
+            : null,
+        idleSeconds: input.computerUseSnapshot.idleSeconds,
+        lastClientActivity: input.computerUseSnapshot.lastClientActivity
+          ? { ...input.computerUseSnapshot.lastClientActivity }
+          : null,
+      },
+      activeComputerUseSessions,
+      clientComputerDevices,
+      clientComputerSessions,
+      recentActions: sortedActions,
+      recentScreenshots: sortedScreenshots,
+      agentSummaries,
+      totals: {
+        activeComputerUseSessions: activeComputerUseSessions.length,
+        connectedClientDevices: clientComputerDevices.filter((d) => d.status === "connected")
+          .length,
+        activeClientComputerSessions: clientComputerSessions.filter((s) => s.active && !s.stopped)
+          .length,
+        recentActions: sortedActions.length,
+        recentScreenshots: sortedScreenshots.length,
+        activeAgents,
+      },
+    };
+  },
+);
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -1562,6 +2010,41 @@ export interface AddOrgMemberInput extends OrgActorContext {
   readonly displayName?: string;
   readonly role?: OpenBotOrgRole;
   readonly authToken?: string;
+}
+
+export interface RotateOrgHostKeyInput extends OrgActorContext {
+  readonly orgId: string;
+}
+
+export interface CreateOrgInviteInput extends OrgActorContext {
+  readonly orgId: string;
+  readonly role?: OpenBotOrgRole;
+  readonly email?: string | null;
+  readonly expiresInMs?: number;
+  readonly maxUses?: number | null;
+  readonly permanent?: boolean;
+}
+
+export interface RevokeOrgInviteInput extends OrgActorContext {
+  readonly orgId: string;
+  readonly inviteId: string;
+}
+
+export interface RedeemOrgInviteInput {
+  readonly orgId?: string;
+  readonly token: string;
+  readonly email: string;
+  readonly displayName?: string;
+}
+
+export interface ListOrgMemberSessionsInput extends OrgActorContext {
+  readonly orgId: string;
+  readonly memberId?: string;
+}
+
+export interface RevokeOrgMemberSessionInput extends OrgActorContext {
+  readonly orgId: string;
+  readonly sessionId: string;
 }
 
 export interface ReadSiteFileAccessOptions {
@@ -2254,6 +2737,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const remoteDesktopFile = path.join(extensionsDir, "remote-desktop.json");
   const remoteDesktopRuntimeDir = path.join(extensionsDir, "remote-desktop-runtime");
   const orgsFile = path.join(extensionsDir, "orgs.json");
+  const orgHostKeysFile = path.join(extensionsDir, "org-host-keys.json");
+  const orgSecurityFile = path.join(extensionsDir, "org-security.json");
 
   yield* fs.makeDirectory(extensionsDir, { recursive: true });
   yield* fs.makeDirectory(sitesDir, { recursive: true });
@@ -3650,6 +4135,38 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     }
   }
 
+  const orgHostKeys = new Map<string, StoredOrgHostKeyEntry>();
+  if (yield* fs.exists(orgHostKeysFile).pipe(Effect.orElseSucceed(() => false))) {
+    const raw = yield* fs.readFileString(orgHostKeysFile).pipe(Effect.orElseSucceed(() => ""));
+    if (raw) {
+      const parsed = yield* Effect.try({
+        try: () => decodeStoredOrgHostKeys(raw),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (parsed) {
+        for (const entry of parsed.keys) {
+          orgHostKeys.set(entry.orgId, entry);
+        }
+      }
+    }
+  }
+
+  let orgInvites: StoredOrgInviteEntry[] = [];
+  let orgMemberSessions: StoredOrgMemberSessionEntry[] = [];
+  if (yield* fs.exists(orgSecurityFile).pipe(Effect.orElseSucceed(() => false))) {
+    const raw = yield* fs.readFileString(orgSecurityFile).pipe(Effect.orElseSucceed(() => ""));
+    if (raw) {
+      const parsed = yield* Effect.try({
+        try: () => decodeStoredOrgSecurity(raw),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (parsed) {
+        orgInvites = [...parsed.invites];
+        orgMemberSessions = [...parsed.sessions];
+      }
+    }
+  }
+
   const processes = new Map<string, ManagedBackgroundProcess>();
 
   // ── Persistence helpers ───────────────────────────────────────────────────
@@ -3695,10 +4212,117 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     yield* fs
       .makeDirectory(extensionsDir, { recursive: true })
       .pipe(Effect.mapError(() => refused("Could not create extensions directory.")));
+    const publicOrgs = orgs.map((org) => {
+      const key = orgHostKeys.get(org.id);
+      return {
+        ...org,
+        quotas: { ...org.quotas },
+        members: org.members.map((member) => ({ ...member })),
+        hostKeyPublicKey: key?.publicKey ?? org.hostKeyPublicKey ?? null,
+        hostKeyFingerprint: key?.fingerprint ?? org.hostKeyFingerprint ?? null,
+        hostKeyRotatedAt: key?.rotatedAt ?? org.hostKeyRotatedAt ?? null,
+      };
+    });
     yield* fs
-      .writeFileString(orgsFile, encodeStoredOrgs({ orgs }))
+      .writeFileString(orgsFile, encodeStoredOrgs({ orgs: publicOrgs }))
       .pipe(Effect.mapError(() => refused("Could not save Organizations cache.")));
   });
+
+  const persistOrgHostKeys = Effect.fn("OpenBot.extensionsPersistOrgHostKeys")(function* () {
+    yield* writeSecretJsonFile0600(
+      orgHostKeysFile,
+      encodeStoredOrgHostKeys({ version: 1, keys: [...orgHostKeys.values()] }),
+    );
+  });
+
+  const persistOrgSecurity = Effect.fn("OpenBot.extensionsPersistOrgSecurity")(function* () {
+    yield* writeSecretJsonFile0600(
+      orgSecurityFile,
+      encodeStoredOrgSecurity({
+        version: 1,
+        invites: orgInvites,
+        sessions: orgMemberSessions,
+      }),
+    );
+  });
+
+  const publicOrgInvite = (entry: StoredOrgInviteEntry): OpenBotOrgInvite => ({
+    id: entry.id,
+    orgId: entry.orgId,
+    role: entry.role,
+    email: entry.email,
+    createdAt: entry.createdAt,
+    expiresAt: entry.expiresAt,
+    maxUses: entry.maxUses,
+    useCount: entry.useCount,
+    permanent: entry.permanent,
+    usedAt: entry.usedAt,
+    revokedAt: entry.revokedAt,
+  });
+
+  const publicOrgMemberSession = (
+    entry: StoredOrgMemberSessionEntry,
+    member: OpenBotOrgMember | undefined,
+  ): OpenBotOrgMemberSession => ({
+    id: entry.id,
+    orgId: entry.orgId,
+    memberId: entry.memberId,
+    memberEmail: member?.email ?? "",
+    memberDisplayName: member?.displayName ?? "",
+    memberRole: member?.role ?? "member",
+    createdAt: entry.createdAt,
+    expiresAt: entry.expiresAt,
+    lastSeenAt: entry.lastSeenAt,
+    revokedAt: entry.revokedAt,
+  });
+
+  const activeOrgSessionsFor = (orgId: string, nowMs: number): StoredOrgMemberSessionEntry[] =>
+    orgMemberSessions.filter(
+      (session) =>
+        session.orgId === orgId &&
+        session.revokedAt === null &&
+        Date.parse(session.expiresAt) > nowMs,
+    );
+
+  const publicOrgSummary = (org: OpenBotOrganizationSummary): OpenBotOrganizationSummary => {
+    const key = orgHostKeys.get(org.id);
+    const nowMs = clock.currentTimeMillisUnsafe();
+    return {
+      ...org,
+      quotas: { ...org.quotas },
+      members: org.members.map((member) => ({ ...member })),
+      hostKeyPublicKey: key?.publicKey ?? org.hostKeyPublicKey ?? null,
+      hostKeyFingerprint: key?.fingerprint ?? org.hostKeyFingerprint ?? null,
+      hostKeyRotatedAt: key?.rotatedAt ?? org.hostKeyRotatedAt ?? null,
+      invites: orgInvites
+        .filter((invite) => invite.orgId === org.id)
+        .map(publicOrgInvite)
+        .toSorted((left, right) => right.createdAt.localeCompare(left.createdAt)),
+      activeSessionCount: activeOrgSessionsFor(org.id, nowMs).length,
+    };
+  };
+
+  // Backfill Ed25519 host keypairs for any pre-existing orgs loaded from disk.
+  let generatedBackfillKey = false;
+  for (const org of orgs) {
+    if (!orgHostKeys.has(org.id)) {
+      const pair = generateOrgEd25519KeyPair();
+      orgHostKeys.set(org.id, {
+        orgId: org.id,
+        publicKey: pair.publicKey,
+        privateKey: pair.privateKey,
+        fingerprint: pair.fingerprint,
+        createdAt: yield* nowIso(),
+        rotatedAt: null,
+        rotationCount: 0,
+      });
+      generatedBackfillKey = true;
+    }
+  }
+  if (generatedBackfillKey) {
+    yield* persistOrgHostKeys();
+    yield* persistOrgs();
+  }
 
   // ── Snapshot helpers ──────────────────────────────────────────────────────
 
@@ -3839,11 +4463,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     nearWallet: nearWalletSnapshot(),
     remoteDesktop: remoteDesktopSnapshot(),
     processes: listProcesses(),
-    orgs: orgs.map((org) => ({
-      ...org,
-      quotas: { ...org.quotas },
-      members: org.members.map((member) => ({ ...member })),
-    })),
+    orgs: orgs.map(publicOrgSummary),
     relayUrl,
   });
 
@@ -6940,17 +7560,32 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
             if (decoded) synced.push(decoded);
           }
           orgs = synced;
+          let addedKey = false;
+          for (const org of orgs) {
+            if (!orgHostKeys.has(org.id)) {
+              const pair = generateOrgEd25519KeyPair();
+              orgHostKeys.set(org.id, {
+                orgId: org.id,
+                publicKey: pair.publicKey,
+                privateKey: pair.privateKey,
+                fingerprint: pair.fingerprint,
+                createdAt: yield* nowIso(),
+                rotatedAt: null,
+                rotationCount: 0,
+              });
+              addedKey = true;
+            }
+          }
+          if (addedKey) {
+            yield* persistOrgHostKeys();
+          }
           yield* persistOrgs();
           changed();
         }
       }
     }
     return {
-      orgs: orgs.map((org) => ({
-        ...org,
-        quotas: { ...org.quotas },
-        members: org.members.map((member) => ({ ...member })),
-      })),
+      orgs: orgs.map(publicOrgSummary),
       relayConnected,
     };
   });
@@ -7012,10 +7647,23 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         relayUrl,
       );
       if (remoteOrg) {
+        if (!orgHostKeys.has(remoteOrg.id)) {
+          const pair = generateOrgEd25519KeyPair();
+          orgHostKeys.set(remoteOrg.id, {
+            orgId: remoteOrg.id,
+            publicKey: pair.publicKey,
+            privateKey: pair.privateKey,
+            fingerprint: pair.fingerprint,
+            createdAt: yield* nowIso(),
+            rotatedAt: null,
+            rotationCount: 0,
+          });
+          yield* persistOrgHostKeys();
+        }
         orgs.push(remoteOrg);
         yield* persistOrgs();
         changed();
-        return remoteOrg;
+        return publicOrgSummary(remoteOrg);
       }
     }
 
@@ -7031,8 +7679,19 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       });
     }
 
+    const orgId = yield* nextId("org");
+    const pair = generateOrgEd25519KeyPair();
+    orgHostKeys.set(orgId, {
+      orgId,
+      publicKey: pair.publicKey,
+      privateKey: pair.privateKey,
+      fingerprint: pair.fingerprint,
+      createdAt: joinedAt,
+      rotatedAt: null,
+      rotationCount: 0,
+    });
     const created: OpenBotOrganizationSummary = {
-      id: yield* nextId("org"),
+      id: orgId,
       slug,
       name,
       edition,
@@ -7042,11 +7701,15 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       quotas: { ...quotas },
       relayUrl,
       members,
+      hostKeyPublicKey: pair.publicKey,
+      hostKeyFingerprint: pair.fingerprint,
+      hostKeyRotatedAt: null,
     };
     orgs.push(created);
+    yield* persistOrgHostKeys();
     yield* persistOrgs();
     changed();
-    return created;
+    return publicOrgSummary(created);
   });
 
   const updateOrgInternal = Effect.fn("OpenBot.extensionsUpdateOrg")(function* (
@@ -7104,9 +7767,10 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       quotas: { ...nextQuotas },
     };
     orgs[index] = updated;
+    orgs[index] = updated;
     yield* persistOrgs();
     changed();
-    return updated;
+    return publicOrgSummary(updated);
   });
 
   const updateOrgMemberRoleInternal = Effect.fn("OpenBot.extensionsUpdateOrgMemberRole")(
@@ -7180,6 +7844,24 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         members: nextMembers,
         memberCount: nextMembers.filter((m) => m.disabled !== true).length,
       };
+      if (input.disabled) {
+        const revokedAt = yield* nowIso();
+        let revokedAny = false;
+        orgMemberSessions = orgMemberSessions.map((session) => {
+          if (
+            session.orgId === existing.id &&
+            session.memberId === member.id &&
+            session.revokedAt === null
+          ) {
+            revokedAny = true;
+            return { ...session, revokedAt };
+          }
+          return session;
+        });
+        if (revokedAny) {
+          yield* persistOrgSecurity();
+        }
+      }
       yield* persistOrgs();
       changed();
       return updatedMember;
@@ -7248,6 +7930,24 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         members: nextMembers,
         memberCount: nextMembers.filter((m) => m.disabled !== true).length,
       };
+      if (input.disabled) {
+        const revokedAt = yield* nowIso();
+        let revokedAny = false;
+        orgMemberSessions = orgMemberSessions.map((session) => {
+          if (
+            session.orgId === existing.id &&
+            session.memberId === member.id &&
+            session.revokedAt === null
+          ) {
+            revokedAny = true;
+            return { ...session, revokedAt };
+          }
+          return session;
+        });
+        if (revokedAny) {
+          yield* persistOrgSecurity();
+        }
+      }
       yield* persistOrgs();
       changed();
       return updatedMember;
@@ -7360,9 +8060,10 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       memberCount: nextMembers.filter((m) => m.disabled !== true).length,
     };
     orgs[index] = updated;
+    orgs[index] = updated;
     yield* persistOrgs();
     changed();
-    return updated;
+    return publicOrgSummary(updated);
   });
 
   const removeOrgMemberInternal = Effect.fn("OpenBot.extensionsRemoveOrgMember")(function* (
@@ -7411,10 +8112,452 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       memberCount: nextMembers.filter((m) => m.disabled !== true).length,
     };
     orgs[index] = updated;
+    const revokedAt = yield* nowIso();
+    let revokedAny = false;
+    orgMemberSessions = orgMemberSessions.map((session) => {
+      if (
+        session.orgId === existing.id &&
+        session.memberId === memberId &&
+        session.revokedAt === null
+      ) {
+        revokedAny = true;
+        return { ...session, revokedAt };
+      }
+      return session;
+    });
+    if (revokedAny) {
+      yield* persistOrgSecurity();
+    }
     yield* persistOrgs();
     changed();
-    return updated;
+    return publicOrgSummary(updated);
   });
+
+  const ensureOrgHostKeyInternal = Effect.fn("OpenBot.extensionsEnsureOrgHostKey")(function* (
+    orgId: string,
+  ) {
+    const existingKey = orgHostKeys.get(orgId);
+    if (existingKey) return existingKey;
+    const pair = generateOrgEd25519KeyPair();
+    const created: StoredOrgHostKeyEntry = {
+      orgId,
+      publicKey: pair.publicKey,
+      privateKey: pair.privateKey,
+      fingerprint: pair.fingerprint,
+      createdAt: yield* nowIso(),
+      rotatedAt: null,
+      rotationCount: 0,
+    };
+    orgHostKeys.set(orgId, created);
+    yield* persistOrgHostKeys();
+    return created;
+  });
+
+  const rotateOrgHostKeyInternal = Effect.fn("OpenBot.extensionsRotateOrgHostKey")(function* (
+    input: RotateOrgHostKeyInput,
+  ) {
+    const index = orgs.findIndex((entry) => entry.id === input.orgId);
+    const existing = index >= 0 ? orgs[index] : undefined;
+    if (!existing) return yield* notFound(`Organization "${input.orgId}" was not found.`);
+    yield* requireOrgAdmin(existing, input);
+
+    const previous = yield* ensureOrgHostKeyInternal(existing.id);
+    const nextPair = generateOrgEd25519KeyPair();
+    const issuedAt = clock.currentTimeMillisUnsafe();
+    const rotatedAt = DateTime.formatIso(DateTime.makeUnsafe(issuedAt));
+    const statement = orgHostKeyHandoverStatement({
+      hostId: existing.id,
+      issuedAt,
+      previousPublicKey: previous.publicKey,
+      publicKey: nextPair.publicKey,
+    });
+    const message = Buffer.from(statement, "utf8");
+    const handover: OpenBotOrgHostKeyHandover = {
+      hostId: existing.id,
+      issuedAt,
+      previousPublicKey: previous.publicKey,
+      publicKey: nextPair.publicKey,
+      previousSignature: NodeCrypto.sign(null, message, previous.privateKey).toString("base64url"),
+      signature: NodeCrypto.sign(null, message, nextPair.privateKey).toString("base64url"),
+    };
+    const nextEntry: StoredOrgHostKeyEntry = {
+      orgId: existing.id,
+      publicKey: nextPair.publicKey,
+      privateKey: nextPair.privateKey,
+      fingerprint: nextPair.fingerprint,
+      createdAt: previous.createdAt,
+      rotatedAt,
+      rotationCount: previous.rotationCount + 1,
+    };
+    orgHostKeys.set(existing.id, nextEntry);
+    orgs[index] = {
+      ...existing,
+      hostKeyPublicKey: nextEntry.publicKey,
+      hostKeyFingerprint: nextEntry.fingerprint,
+      hostKeyRotatedAt: nextEntry.rotatedAt,
+    };
+    yield* persistOrgHostKeys().pipe(
+      Effect.tapError(() =>
+        Effect.sync(() => {
+          orgHostKeys.set(existing.id, previous);
+          orgs[index] = existing;
+        }),
+      ),
+    );
+    yield* persistOrgs();
+    changed();
+
+    const hostKey: OpenBotOrgHostKeySummary = {
+      publicKey: nextEntry.publicKey,
+      fingerprint: nextEntry.fingerprint,
+      createdAt: nextEntry.createdAt,
+      rotatedAt: nextEntry.rotatedAt,
+      rotationCount: nextEntry.rotationCount,
+    };
+    return { orgId: existing.id, hostKey, handover };
+  });
+
+  const createOrgInviteInternal = Effect.fn("OpenBot.extensionsCreateOrgInvite")(function* (
+    input: CreateOrgInviteInput,
+  ) {
+    const existing = orgs.find((entry) => entry.id === input.orgId);
+    if (!existing) return yield* notFound(`Organization "${input.orgId}" was not found.`);
+    yield* requireOrgAdmin(existing, input);
+
+    const role: OpenBotOrgRole = input.role ?? "member";
+    if (role === "owner") {
+      return yield* refused("Cannot create an organization invite with the owner role.");
+    }
+    const permanent = input.permanent === true;
+    const rawEmail = input.email?.trim() ?? "";
+    const email = rawEmail.length > 0 ? rawEmail.toLowerCase() : null;
+    if (email !== null && !email.includes("@")) {
+      return yield* refused("A valid email address is required when restricting an invite.");
+    }
+    if (permanent && email !== null) {
+      return yield* refused("Permanent organization invites cannot be bound to a single email.");
+    }
+
+    const maxUses: number | null =
+      input.maxUses !== undefined ? input.maxUses : permanent ? null : 1;
+    if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < 1)) {
+      return yield* refused("Invite maxUses must be a positive integer or null.");
+    }
+
+    const nowMs = clock.currentTimeMillisUnsafe();
+    const expiresInMs = permanent
+      ? ORG_PERMANENT_INVITE_TTL_MS
+      : (input.expiresInMs ?? ORG_INVITE_DEFAULT_TTL_MS);
+    if (
+      !Number.isFinite(expiresInMs) ||
+      expiresInMs <= 0 ||
+      (!permanent && expiresInMs > ORG_INVITE_MAX_TTL_MS)
+    ) {
+      return yield* refused(
+        `Invite expiresInMs must be between 1ms and ${ORG_INVITE_MAX_TTL_MS}ms.`,
+      );
+    }
+
+    const orgSpecificInvites = orgInvites.filter((invite) => invite.orgId === existing.id);
+    if (permanent) {
+      const activePermanent = orgSpecificInvites.filter(
+        (invite) => invite.permanent && invite.revokedAt === null,
+      ).length;
+      if (activePermanent >= ORG_MAX_PERMANENT_INVITES) {
+        return yield* refused(
+          `Organization "${existing.name}" has reached the maximum of ${ORG_MAX_PERMANENT_INVITES} permanent invites.`,
+        );
+      }
+    } else {
+      const activeStandard = orgSpecificInvites.filter(
+        (invite) =>
+          !invite.permanent &&
+          invite.revokedAt === null &&
+          invite.usedAt === null &&
+          Date.parse(invite.expiresAt) > nowMs,
+      ).length;
+      if (activeStandard >= ORG_MAX_ACTIVE_INVITES) {
+        return yield* refused(
+          `Organization "${existing.name}" has reached the maximum of ${ORG_MAX_ACTIVE_INVITES} active invites.`,
+        );
+      }
+    }
+
+    const token = NodeCrypto.randomBytes(32).toString("base64url");
+    const createdAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+    const expiresAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs + expiresInMs));
+    const stored: StoredOrgInviteEntry = {
+      id: yield* nextId("org_inv"),
+      orgId: existing.id,
+      tokenHash: hashOrgSecretToken(token),
+      role,
+      email,
+      createdAt,
+      expiresAt,
+      maxUses,
+      useCount: 0,
+      permanent,
+      usedAt: null,
+      revokedAt: null,
+    };
+    orgInvites.push(stored);
+    yield* persistOrgSecurity();
+    changed();
+    return { invite: publicOrgInvite(stored), token };
+  });
+
+  const revokeOrgInviteInternal = Effect.fn("OpenBot.extensionsRevokeOrgInvite")(function* (
+    input: RevokeOrgInviteInput,
+  ) {
+    const existing = orgs.find((entry) => entry.id === input.orgId);
+    if (!existing) return yield* notFound(`Organization "${input.orgId}" was not found.`);
+    yield* requireOrgAdmin(existing, input);
+
+    const inviteIndex = orgInvites.findIndex(
+      (invite) => invite.orgId === existing.id && invite.id === input.inviteId,
+    );
+    const invite = inviteIndex >= 0 ? orgInvites[inviteIndex] : undefined;
+    if (!invite) {
+      return yield* notFound(
+        `Invite "${input.inviteId}" was not found in organization "${existing.id}".`,
+      );
+    }
+    if (invite.revokedAt === null) {
+      orgInvites[inviteIndex] = { ...invite, revokedAt: yield* nowIso() };
+      yield* persistOrgSecurity();
+      changed();
+    }
+  });
+
+  const issueMemberSession = Effect.fn("OpenBot.extensionsIssueMemberSession")(function* (
+    orgId: string,
+    member: OpenBotOrgMember,
+  ) {
+    const nowMs = clock.currentTimeMillisUnsafe();
+    const createdAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+    const expiresAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs + ORG_SESSION_TTL_MS));
+
+    // Prune expired sessions for this member and cap active sessions per member.
+    const memberActive = orgMemberSessions
+      .filter(
+        (session) =>
+          session.orgId === orgId &&
+          session.memberId === member.id &&
+          session.revokedAt === null &&
+          Date.parse(session.expiresAt) > nowMs,
+      )
+      .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
+    const excess = memberActive.length - ORG_MAX_SESSIONS_PER_MEMBER + 1;
+    if (excess > 0) {
+      const evictedIds = new Set(memberActive.slice(0, excess).map((session) => session.id));
+      orgMemberSessions = orgMemberSessions.filter((session) => !evictedIds.has(session.id));
+    }
+
+    const sessionToken = NodeCrypto.randomBytes(32).toString("base64url");
+    const stored: StoredOrgMemberSessionEntry = {
+      id: yield* nextId("org_sess"),
+      orgId,
+      memberId: member.id,
+      tokenHash: hashOrgSecretToken(sessionToken),
+      createdAt,
+      expiresAt,
+      lastSeenAt: createdAt,
+      revokedAt: null,
+    };
+    orgMemberSessions.push(stored);
+    return { session: publicOrgMemberSession(stored, member), sessionToken };
+  });
+
+  const redeemOrgInviteInternal = Effect.fn("OpenBot.extensionsRedeemOrgInvite")(function* (
+    input: RedeemOrgInviteInput,
+  ) {
+    const token = input.token.trim();
+    if (!token) return yield* refused("An invite token is required.");
+    const email = input.email.trim().toLowerCase();
+    if (!email || !email.includes("@")) {
+      return yield* refused("A valid email address is required to redeem an invite.");
+    }
+    const nowMs = clock.currentTimeMillisUnsafe();
+    const tokenHash = hashOrgSecretToken(token);
+    const inviteIndex = orgInvites.findIndex(
+      (candidate) =>
+        (input.orgId === undefined || candidate.orgId === input.orgId) &&
+        safeOrgHashEqual(candidate.tokenHash, tokenHash),
+    );
+    const invite = inviteIndex >= 0 ? orgInvites[inviteIndex] : undefined;
+    if (!invite) {
+      return yield* refused("Organization invite token is invalid.");
+    }
+    if (invite.revokedAt !== null) {
+      return yield* refused("Organization invite has been revoked.");
+    }
+    if (Date.parse(invite.expiresAt) <= nowMs) {
+      return yield* refused("Organization invite has expired.");
+    }
+    if (invite.maxUses !== null && invite.useCount >= invite.maxUses) {
+      return yield* refused("Organization invite has reached its maximum number of uses.");
+    }
+    if (invite.email !== null && invite.email !== email) {
+      return yield* refused("Organization invite is restricted to a different email address.");
+    }
+
+    const orgIndex = orgs.findIndex((entry) => entry.id === invite.orgId);
+    const existingOrg = orgIndex >= 0 ? orgs[orgIndex] : undefined;
+    if (!existingOrg) {
+      return yield* notFound(`Organization "${invite.orgId}" was not found.`);
+    }
+
+    const displayName = input.displayName?.trim() || email;
+    const nowString = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+    const existingMemberIndex = existingOrg.members.findIndex(
+      (member) => member.email.toLowerCase() === email,
+    );
+    let member: OpenBotOrgMember;
+    let nextMembers: OpenBotOrgMember[];
+    if (existingMemberIndex >= 0) {
+      const existingMember = existingOrg.members[existingMemberIndex]!;
+      if (existingMember.disabled === true) {
+        return yield* refused("This organization member account is disabled.");
+      }
+      member = {
+        ...existingMember,
+        ...(input.displayName?.trim() ? { displayName } : {}),
+      };
+      nextMembers = existingOrg.members.map((entry, idx) =>
+        idx === existingMemberIndex ? member : entry,
+      );
+    } else {
+      if (activeMemberCount(existingOrg) >= existingOrg.seatLimit) {
+        return yield* refused(
+          `Organization "${existingOrg.name}" has reached its seat limit (${existingOrg.seatLimit}).`,
+        );
+      }
+      member = {
+        id: yield* nextId("member"),
+        email,
+        displayName,
+        role: invite.role,
+        joinedAt: nowString,
+      };
+      nextMembers = [...existingOrg.members, member];
+    }
+
+    const nextUseCount = invite.useCount + 1;
+    const exhausted = invite.maxUses !== null && nextUseCount >= invite.maxUses;
+    orgInvites[inviteIndex] = {
+      ...invite,
+      useCount: nextUseCount,
+      usedAt: exhausted ? nowString : invite.usedAt,
+    };
+
+    orgs[orgIndex] = {
+      ...existingOrg,
+      members: nextMembers,
+      memberCount: nextMembers.filter((m) => m.disabled !== true).length,
+    };
+
+    const issued = yield* issueMemberSession(existingOrg.id, member);
+    yield* persistOrgs();
+    yield* persistOrgSecurity();
+    changed();
+    return {
+      orgId: existingOrg.id,
+      member,
+      session: issued.session,
+      sessionToken: issued.sessionToken,
+    };
+  });
+
+  const listOrgMemberSessionsInternal = Effect.fn("OpenBot.extensionsListOrgMemberSessions")(
+    function* (input: ListOrgMemberSessionsInput) {
+      const existing = orgs.find((entry) => entry.id === input.orgId);
+      if (!existing) return yield* notFound(`Organization "${input.orgId}" was not found.`);
+      yield* requireOrgAdmin(existing, input);
+
+      const nowMs = clock.currentTimeMillisUnsafe();
+      const memberById = new Map(existing.members.map((member) => [member.id, member] as const));
+      const sessions = orgMemberSessions
+        .filter(
+          (session) =>
+            session.orgId === existing.id &&
+            session.revokedAt === null &&
+            Date.parse(session.expiresAt) > nowMs &&
+            (input.memberId === undefined || session.memberId === input.memberId),
+        )
+        .map((session) => publicOrgMemberSession(session, memberById.get(session.memberId)))
+        .toSorted((left, right) => right.createdAt.localeCompare(left.createdAt));
+      return { orgId: existing.id, sessions };
+    },
+  );
+
+  const revokeOrgMemberSessionInternal = Effect.fn("OpenBot.extensionsRevokeOrgMemberSession")(
+    function* (input: RevokeOrgMemberSessionInput) {
+      const existing = orgs.find((entry) => entry.id === input.orgId);
+      if (!existing) return yield* notFound(`Organization "${input.orgId}" was not found.`);
+
+      const sessionIndex = orgMemberSessions.findIndex(
+        (session) => session.orgId === existing.id && session.id === input.sessionId,
+      );
+      const targetSession = sessionIndex >= 0 ? orgMemberSessions[sessionIndex] : undefined;
+      if (!targetSession) {
+        yield* requireOrgAdmin(existing, input);
+        return yield* notFound(
+          `Session "${input.sessionId}" was not found in organization "${existing.id}".`,
+        );
+      }
+
+      const selfRevoke =
+        input.actorMemberId !== undefined &&
+        input.actorMemberId.trim() === targetSession.memberId &&
+        existing.members.some(
+          (member) => member.id === targetSession.memberId && member.disabled !== true,
+        );
+      if (!selfRevoke) {
+        yield* requireOrgAdmin(existing, input);
+      }
+
+      if (targetSession.revokedAt === null) {
+        orgMemberSessions[sessionIndex] = { ...targetSession, revokedAt: yield* nowIso() };
+        yield* persistOrgSecurity();
+        changed();
+      }
+    },
+  );
+
+  const validateOrgMemberSession = (
+    token: string,
+    orgId?: string,
+  ): {
+    readonly orgId: string;
+    readonly member: OpenBotOrgMember;
+    readonly session: OpenBotOrgMemberSession;
+  } | null => {
+    const trimmed = token.trim();
+    if (!trimmed) return null;
+    const nowMs = clock.currentTimeMillisUnsafe();
+    const tokenHash = hashOrgSecretToken(trimmed);
+    const sessionIndex = orgMemberSessions.findIndex(
+      (candidate) =>
+        (orgId === undefined || candidate.orgId === orgId) &&
+        candidate.revokedAt === null &&
+        Date.parse(candidate.expiresAt) > nowMs &&
+        safeOrgHashEqual(candidate.tokenHash, tokenHash),
+    );
+    if (sessionIndex < 0) return null;
+    const stored = orgMemberSessions[sessionIndex]!;
+    const org = orgs.find((entry) => entry.id === stored.orgId);
+    if (!org) return null;
+    const member = org.members.find((entry) => entry.id === stored.memberId && !entry.disabled);
+    if (!member) return null;
+    const updatedLastSeen = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+    const nextStored: StoredOrgMemberSessionEntry = { ...stored, lastSeenAt: updatedLastSeen };
+    orgMemberSessions[sessionIndex] = nextStored;
+    return {
+      orgId: org.id,
+      member: { ...member },
+      session: publicOrgMemberSession(nextStored, member),
+    };
+  };
 
   // ── Shutdown finalizers ───────────────────────────────────────────────────
 
@@ -7507,6 +8650,18 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     authToken?: string,
     actor?: OrgActorContext,
   ) => lock.withPermit(removeOrgMemberInternal(orgId, memberId, authToken, actor));
+  const rotateOrgHostKey = (input: RotateOrgHostKeyInput) =>
+    lock.withPermit(rotateOrgHostKeyInternal(input));
+  const createOrgInvite = (input: CreateOrgInviteInput) =>
+    lock.withPermit(createOrgInviteInternal(input));
+  const revokeOrgInvite = (input: RevokeOrgInviteInput) =>
+    lock.withPermit(revokeOrgInviteInternal(input));
+  const redeemOrgInvite = (input: RedeemOrgInviteInput) =>
+    lock.withPermit(redeemOrgInviteInternal(input));
+  const listOrgMemberSessions = (input: ListOrgMemberSessionsInput) =>
+    lock.withPermit(listOrgMemberSessionsInternal(input));
+  const revokeOrgMemberSession = (input: RevokeOrgMemberSessionInput) =>
+    lock.withPermit(revokeOrgMemberSessionInternal(input));
 
   const action = Effect.fn("OpenBot.extensionsAction")(function* (
     input: OpenBotExtensionsAction,
@@ -7889,6 +9044,63 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         });
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }
+      case "rotateOrgHostKey": {
+        const res = yield* rotateOrgHostKey({
+          orgId: input.orgId,
+          ...(input.actorRole !== undefined ? { actorRole: input.actorRole } : {}),
+          ...(input.actorMemberId !== undefined ? { actorMemberId: input.actorMemberId } : {}),
+        });
+        return { _tag: "orgHostKeyRotated" as const, ...res, snapshot: snapshot() };
+      }
+      case "createOrgInvite": {
+        const res = yield* createOrgInvite({
+          orgId: input.orgId,
+          ...(input.role !== undefined ? { role: input.role } : {}),
+          ...(input.email !== undefined ? { email: input.email } : {}),
+          ...(input.expiresInMs !== undefined ? { expiresInMs: input.expiresInMs } : {}),
+          ...(input.maxUses !== undefined ? { maxUses: input.maxUses } : {}),
+          ...(input.permanent !== undefined ? { permanent: input.permanent } : {}),
+          ...(input.actorRole !== undefined ? { actorRole: input.actorRole } : {}),
+          ...(input.actorMemberId !== undefined ? { actorMemberId: input.actorMemberId } : {}),
+        });
+        return { _tag: "orgInviteCreated" as const, ...res, snapshot: snapshot() };
+      }
+      case "revokeOrgInvite": {
+        yield* revokeOrgInvite({
+          orgId: input.orgId,
+          inviteId: input.inviteId,
+          ...(input.actorRole !== undefined ? { actorRole: input.actorRole } : {}),
+          ...(input.actorMemberId !== undefined ? { actorMemberId: input.actorMemberId } : {}),
+        });
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "redeemOrgInvite": {
+        const res = yield* redeemOrgInvite({
+          ...(input.orgId !== undefined ? { orgId: input.orgId } : {}),
+          token: input.token,
+          email: input.email,
+          ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
+        });
+        return { _tag: "orgInviteRedeemed" as const, ...res, snapshot: snapshot() };
+      }
+      case "listOrgMemberSessions": {
+        const res = yield* listOrgMemberSessions({
+          orgId: input.orgId,
+          ...(input.memberId !== undefined ? { memberId: input.memberId } : {}),
+          ...(input.actorRole !== undefined ? { actorRole: input.actorRole } : {}),
+          ...(input.actorMemberId !== undefined ? { actorMemberId: input.actorMemberId } : {}),
+        });
+        return { _tag: "orgMemberSessions" as const, ...res };
+      }
+      case "revokeOrgMemberSession": {
+        yield* revokeOrgMemberSession({
+          orgId: input.orgId,
+          sessionId: input.sessionId,
+          ...(input.actorRole !== undefined ? { actorRole: input.actorRole } : {}),
+          ...(input.actorMemberId !== undefined ? { actorMemberId: input.actorMemberId } : {}),
+        });
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
     }
   });
 
@@ -7965,5 +9177,12 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     updateOrgMemberRole,
     updateOrgMemberDisabled,
     removeOrgMember,
+    rotateOrgHostKey,
+    createOrgInvite,
+    revokeOrgInvite,
+    redeemOrgInvite,
+    listOrgMemberSessions,
+    revokeOrgMemberSession,
+    validateOrgMemberSession,
   };
 });
