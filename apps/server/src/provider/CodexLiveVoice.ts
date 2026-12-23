@@ -52,7 +52,7 @@ const HEARD_LINE_LIMIT = 20;
 const USER_LINE_WAIT_MS = 2_000;
 const MATCH_SETTLE_MS = 500;
 
-const UNAUTHORIZED = /\bstatus 401\b|\b401 Unauthorized\b|\b401\b/;
+const UNAUTHORIZED = /\bstatus 401\b|\b401 Unauthorized\b/i;
 const CALL_NOT_FOUND =
   /\bstatus 404\b[\s\S]*(?:\/realtime\/calls\b|\brealtime websocket handshake\b)/;
 const FORBIDDEN = /^(?=[\s\S]*\brealtime\b)[\s\S]*(?:\bstatus 403\b|\b403 Forbidden\b)/;
@@ -480,14 +480,23 @@ const relay = Effect.fn("CodexLiveVoice.relay")(function* (
     return pending.length > 0 ? Fiber.interruptAll(pending) : Effect.void;
   };
 
-  const sayAnswer = (reply: {
-    readonly success: boolean;
-    readonly text: string;
-    readonly turnId?: string;
-  }): Effect.Effect<void> => {
+  const scope = yield* Effect.scope;
+
+  const forkSayAnswer = (
+    reply: {
+      readonly success: boolean;
+      readonly text: string;
+      readonly turnId?: string;
+    },
+    options?: { readonly dropNarration?: boolean },
+  ): Effect.Effect<void> => {
+    if (reply.success && !reply.text.trim()) return Effect.void;
     if (reply.turnId && answeredTurns.has(reply.turnId)) return Effect.void;
     if (reply.turnId) answeredTurns.add(reply.turnId);
-    return dropPendingNarration().pipe(Effect.andThen(say(buildSpokenLine(reply), true)));
+    const speak = say(buildSpokenLine(reply), true);
+    const effect =
+      options?.dropNarration === false ? speak : dropPendingNarration().pipe(Effect.andThen(speak));
+    return Effect.forkIn(effect, scope).pipe(Effect.asVoid);
   };
 
   const handleHandoff = Effect.fn("CodexLiveVoice.handoff")(function* (
@@ -570,7 +579,7 @@ const relay = Effect.fn("CodexLiveVoice.relay")(function* (
       failed: !reply.success,
     };
 
-    yield* sayAnswer(reply);
+    yield* forkSayAnswer(reply);
   });
 
   yield* client.handleServerNotification("thread/realtime/sdp", (message) =>
@@ -624,7 +633,6 @@ const relay = Effect.fn("CodexLiveVoice.relay")(function* (
       : Effect.void;
   });
 
-  const scope = yield* Effect.scope;
   yield* client.handleServerNotification("thread/realtime/itemAdded", (message) => {
     if (message.threadId !== threadId || !active) return Effect.void;
     const item = isRecord(message.item) ? message.item : null;
@@ -697,7 +705,10 @@ const relay = Effect.fn("CodexLiveVoice.relay")(function* (
   if (input.reports) {
     yield* input.reports.pipe(
       Stream.runForEach((report) =>
-        sayAnswer({ success: true, text: report.text, turnId: report.reportId }),
+        forkSayAnswer(
+          { success: true, text: report.text, turnId: report.reportId },
+          { dropNarration: false },
+        ),
       ),
       Effect.forkScoped,
     );

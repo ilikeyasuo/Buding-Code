@@ -145,7 +145,7 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
   const getStatus = () => {
     const domain = domains.domain.get();
     const url = domain
-      ? webhookDomainUrl(domain, "")
+      ? webhookDomainUrl(domain, "").replace(/\/+$/u, "")
       : origin
         ? `${origin}${WebhookProtocol.WEBHOOK_EVENTS_PATH}`
         : null;
@@ -162,7 +162,7 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
     const events = yield* open.pipe(
       Effect.mapError(() => refused("The signing key store is unavailable.")),
     );
-    yield* events.syncRoutes({ all: true }).pipe(
+    const synced = yield* events.syncRoutes({ all: true }).pipe(
       Effect.mapError(
         (error) =>
           new OpenBotChannelError({
@@ -171,6 +171,12 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
           }),
       ),
     );
+    if (!synced) {
+      return yield* new OpenBotChannelError({
+        reason: "failed",
+        message: "The public webhook route is not ready. Check the host connection and try again.",
+      });
+    }
     return getStatus();
   });
   return {

@@ -281,8 +281,13 @@ export class ChannelRoutines {
     return this.#store.list(this.#requireChannel(channelId));
   }
 
-  listRuns(channelId: string, routineId: string, limit = 50): ChannelRoutineRun[] {
-    return this.#store.listRuns(this.#requireChannel(channelId), routineId, limit);
+  listRuns(
+    channelId: string,
+    routineId: string,
+    limit = 50,
+    withSkipped = true,
+  ): ChannelRoutineRun[] {
+    return this.#store.listRuns(this.#requireChannel(channelId), routineId, limit, withSkipped);
   }
 
   create(input: CreateChannelRoutineInput): ChannelRoutine {

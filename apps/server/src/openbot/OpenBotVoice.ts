@@ -140,10 +140,26 @@ const make = Effect.gen(function* () {
     );
     if (previous) yield* Deferred.succeed(previous.stop, undefined);
 
+    const callScope = yield* Effect.scope;
     const notices = yield* Queue.unbounded<string>();
     const pending = new Set<string>();
+    const startedByAsk = new Set<string>();
     const spokenItemIds = new Set<string>();
     const shownNarrations = new Map<string, Set<string>>();
+
+    const initialSnapshot = yield* provider.snapshot.getSnapshot.pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    let signInNeeded = initialSnapshot?.auth.status === "unauthenticated";
+    yield* provider.snapshot.streamChanges.pipe(
+      Stream.runForEach((snap) =>
+        Effect.sync(() => {
+          signInNeeded = snap.auth.status === "unauthenticated";
+        }),
+      ),
+      Effect.ignore,
+      Effect.forkIn(callScope),
+    );
 
     const ask = Effect.fn("OpenBotVoice.ask")(
       function* (text: string, liveVoice: NonNullable<OrchestrationMessageContext["liveVoice"]>) {
@@ -164,6 +180,7 @@ const make = Effect.gen(function* () {
         });
         const turnId = sent.run.id;
         pending.add(turnId);
+        startedByAsk.add(turnId);
         shownNarrations.set(turnId, new Set());
         if (sent.run.status === "queued") {
           yield* Queue.offer(
@@ -171,29 +188,70 @@ const make = Effect.gen(function* () {
             "Your request is in the queue. The agent is still working on an earlier request. You hear the answer when the agent finishes.",
           );
         }
-        const result = yield* turns.wait({ threadId, turnId }).pipe(
+        // Wait for the agent turn asynchronously so long handoffs do not block the asking semaphore.
+        yield* turns.wait({ threadId, turnId }).pipe(
           Effect.ensuring(
             Effect.sync(() => {
               pending.delete(turnId);
               shownNarrations.delete(turnId);
             }),
           ),
+          Effect.flatMap((result) => {
+            if (active.get(owner) !== entry) return Effect.void;
+            const answer = result.messages.findLast(
+              (message) =>
+                !message.streaming &&
+                message.phase !== "commentary" &&
+                message.phase !== "partial_answer" &&
+                message.text.trim(),
+            );
+            const spoken =
+              result.status === "completed" && answer
+                ? answer.text
+                : "The agent did not finish an answer.";
+            return Effect.sync(() => {
+              sayReport(bot.id, turnId, spoken);
+            });
+          }),
+          Effect.catch(() =>
+            Effect.sync(() => {
+              if (active.get(owner) === entry) {
+                sayReport(bot.id, turnId, "The agent did not finish an answer.");
+              }
+            }),
+          ),
+          Effect.forkIn(callScope),
         );
-        const answer = result.messages.findLast(
-          (message) =>
-            !message.streaming &&
-            message.phase !== "commentary" &&
-            message.phase !== "partial_answer" &&
-            message.text.trim(),
-        );
-        return result.status === "completed" && answer
-          ? { success: true, text: answer.text, turnId }
-          : { success: false, text: "The agent did not finish an answer.", turnId };
+        return { success: true, text: "", turnId };
       },
       Effect.orElseSucceed(() => ({
         success: false,
         text: "Could not send the request to the agent.",
       })),
+    );
+
+    // Speak completed answers from turns on this thread that were not started by `ask` (e.g. routines/reports).
+    yield* threads.streamDomainEvents.pipe(
+      Stream.filter((event) => event.type === "turn-item.updated"),
+      Stream.filter((event) => event.threadId === threadId),
+      Stream.map((event) => event.payload),
+      Stream.filter((item) => item.type === "assistant_message"),
+      Stream.filter(
+        (item) =>
+          !item.streaming &&
+          item.phase !== "commentary" &&
+          item.phase !== "partial_answer" &&
+          item.runId != null &&
+          !startedByAsk.has(item.runId) &&
+          item.text.trim().length > 0,
+      ),
+      Stream.runForEach((item) =>
+        Effect.sync(() => {
+          if (item.runId) sayReport(bot.id, item.runId, item.text);
+        }),
+      ),
+      Effect.ignore,
+      Effect.forkIn(callScope),
     );
 
     const progress = threads.streamDomainEvents.pipe(
@@ -261,7 +319,7 @@ const make = Effect.gen(function* () {
         redact: redactSecrets,
         redactForAgent: redactSecrets,
         otherAccounts: () => hasOtherAccounts,
-        signInRequired: () => true,
+        signInRequired: () => signInNeeded,
       })
       .pipe(Stream.interruptWhen(Deferred.await(stop)));
   });

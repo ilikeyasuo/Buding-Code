@@ -3,12 +3,14 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {
+  globalIdleCompaction,
   OPENBOT_AVATAR_HUES,
   OPENBOT_LOCAL_MEMBER_ID,
   OPENBOT_MEMORY_REVIEW_INTERVALS,
   OPENBOT_SKILL_LEARNING_MODES,
   OPENBOT_TRANSFER_PART_BYTES,
   OpenBotBotError,
+  ProviderInstanceId,
   suggestMcpServerName,
   type McpServerConfig,
   type McpServerTransport,
@@ -65,6 +67,9 @@ import type { OpenBotChannels } from "./OpenBotChannels.ts";
 const MANIFEST_NAME = "openbot-transfer.json";
 const LEGACY_MANIFEST_NAME = "openbot-instance.json";
 const SERVER_PREFERENCES_NAME = "server-preferences.json";
+const PERSISTED_SERVER_PREFERENCES_FILE = "openbot-server-preferences.json";
+const MAX_MODEL_VISIBILITY_PROVIDERS = 64;
+const MAX_MODEL_VISIBILITY_MODELS = 2_000;
 const SHARED_FOLDER = "shared";
 const LIBRARY_FOLDER = "library";
 const FORMAT_NAME = "openbot-instance-transfer";
@@ -1774,10 +1779,13 @@ const parseServerPreferencesFile = (
       "modelVisibility",
       "googleAppsUsage",
     ] as const;
+    const nestedExtras = isRecord(parsed.extraPreferences) ? parsed.extraPreferences : null;
     const extraPreferences: Record<string, unknown> = {};
     for (const key of extraKeys) {
       if (key in parsed && parsed[key] !== undefined) {
         extraPreferences[key] = parsed[key];
+      } else if (nestedExtras && key in nestedExtras && nestedExtras[key] !== undefined) {
+        extraPreferences[key] = nestedExtras[key];
       }
     }
 
@@ -1871,6 +1879,42 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
   const uploadsById = new Map<string, PendingUpload>();
   const previewsByToken = new Map<string, PendingPreview>();
   const stagingDir = path.join(config.stateDir, "openbot-transfer-staging");
+  const persistedServerPrefsPath = path.join(config.stateDir, PERSISTED_SERVER_PREFERENCES_FILE);
+
+  const cleanupOrphanedStaging = Effect.fn("OpenBot.transferCleanupOrphanedStaging")(function* () {
+    const entries = yield* fs
+      .readDirectory(stagingDir)
+      .pipe(Effect.orElseSucceed(() => [] as string[]));
+    for (const entry of entries) {
+      yield* fs
+        .remove(path.join(stagingDir, entry), { recursive: true, force: true })
+        .pipe(Effect.ignore);
+    }
+  });
+  yield* cleanupOrphanedStaging();
+
+  const readPersistedServerPrefs = Effect.fn("OpenBot.transferReadPersistedServerPrefs")(
+    function* () {
+      const raw = yield* fs
+        .readFileString(persistedServerPrefsPath)
+        .pipe(Effect.orElseSucceed(() => ""));
+      if (!raw.trim()) return {} as Record<string, unknown>;
+      const parsed = yield* Effect.try({
+        try: () => parseJsonUnknown(raw),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      return isRecord(parsed) ? { ...parsed } : ({} as Record<string, unknown>);
+    },
+  );
+
+  const writePersistedServerPrefs = Effect.fn("OpenBot.transferWritePersistedServerPrefs")(
+    function* (prefs: Readonly<Record<string, unknown>>) {
+      yield* fs.makeDirectory(config.stateDir, { recursive: true }).pipe(Effect.ignore);
+      yield* fs
+        .writeFileString(persistedServerPrefsPath, `${encodeJsonUnknown(prefs)}\n`)
+        .pipe(Effect.ignore);
+    },
+  );
 
   const ensureStagingDir = Effect.fn("OpenBot.transferEnsureStagingDir")(function* () {
     yield* fs
@@ -2543,10 +2587,14 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
     const exportedMcpServers: Array<Record<string, unknown>> = [];
     let openbotSkillLearning: ExportedServerPreferences["openbotSkillLearning"];
     let openbotMemoryReviewInterval: ExportedServerPreferences["openbotMemoryReviewInterval"];
+    let currentSettingsSnapshot: Effect.Success<
+      ServerSettingsService["Service"]["getSettings"]
+    > | null = null;
     if (Option.isSome(serverSettingsOption)) {
       const currentSettings = yield* serverSettingsOption.value.getSettings.pipe(
         Effect.orElseSucceed(() => null),
       );
+      currentSettingsSnapshot = currentSettings;
       if (currentSettings) {
         openbotSkillLearning = currentSettings.openbotSkillLearning;
         openbotMemoryReviewInterval = currentSettings.openbotMemoryReviewInterval;
@@ -2658,10 +2706,82 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         : null;
 
     let serverPreferencesFile: string | null = null;
-    let inlineServerPrefs: ExportedServerPreferences | null = null;
+    let inlineServerPrefs: Record<string, unknown> | null = null;
     if (input.includeServerPreferences === true) {
       const policies = channels.adminPolicies.policies();
-      const serverPrefs: ExportedServerPreferences = {
+      const storedPrefs = yield* readPersistedServerPrefs();
+      const cacheExpiryCompaction =
+        currentSettingsSnapshot !== null
+          ? globalIdleCompaction(currentSettingsSnapshot) === "beforeCacheExpires"
+          : typeof storedPrefs.cacheExpiryCompaction === "boolean"
+            ? storedPrefs.cacheExpiryCompaction
+            : false;
+      const backgroundCompaction =
+        currentSettingsSnapshot !== null
+          ? currentSettingsSnapshot.backgroundCompactionEnabled
+          : channels.agentExtras.backgroundCompactionControl.get().enabled;
+      const promptSuggestions =
+        currentSettingsSnapshot !== null
+          ? currentSettingsSnapshot.promptSuggestionsEnabled
+          : channels.agentExtras.promptSuggestionsControl.get().enabled;
+      const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+      const claudeInstanceConfig =
+        currentSettingsSnapshot?.providerInstances?.[claudeInstanceId]?.config;
+      const rawAutoCompact =
+        isRecord(claudeInstanceConfig) && typeof claudeInstanceConfig.autoCompactWindow === "string"
+          ? Number.parseInt(claudeInstanceConfig.autoCompactWindow.trim(), 10)
+          : Number.NaN;
+      const claudeCompactWindow =
+        Number.isFinite(rawAutoCompact) && rawAutoCompact > 0
+          ? rawAutoCompact
+          : typeof storedPrefs.claudeCompactWindow === "number"
+            ? storedPrefs.claudeCompactWindow
+            : null;
+      const modelVisibility: Array<{ readonly provider: string; readonly hidden: string[] }> = [];
+      const providerPrefs = currentSettingsSnapshot?.providerModelPreferences;
+      if (providerPrefs && isRecord(providerPrefs)) {
+        for (const [provider, pref] of Object.entries(providerPrefs)) {
+          if (isRecord(pref) && Array.isArray(pref.hiddenModels) && pref.hiddenModels.length > 0) {
+            modelVisibility.push({
+              provider,
+              hidden: pref.hiddenModels.filter((m): m is string => typeof m === "string"),
+            });
+          }
+        }
+      } else if (Array.isArray(storedPrefs.modelVisibility)) {
+        for (const entry of storedPrefs.modelVisibility) {
+          if (
+            isRecord(entry) &&
+            typeof entry.provider === "string" &&
+            Array.isArray(entry.hidden)
+          ) {
+            modelVisibility.push({
+              provider: entry.provider,
+              hidden: entry.hidden.filter((m): m is string => typeof m === "string"),
+            });
+          }
+        }
+      }
+      const rawMachineAlerts = isRecord(storedPrefs.machineAlerts)
+        ? { ...storedPrefs.machineAlerts, responsibleMemberId: null }
+        : undefined;
+      const googleAppsUsageSnap = channels.googleApps.usage();
+      const googleAppsUsage = isRecord(storedPrefs.googleAppsUsage)
+        ? {
+            ...storedPrefs.googleAppsUsage,
+            limitCredits: googleAppsUsageSnap.limitCredits,
+          }
+        : {
+            month: googleAppsUsageSnap.month,
+            paidCredits: googleAppsUsageSnap.paidCredits,
+            limitCredits: googleAppsUsageSnap.limitCredits,
+            stopped: googleAppsUsageSnap.stopped,
+          };
+      const ownerNotificationLevel =
+        policies.notificationDefaults.mode === "muted"
+          ? "none"
+          : policies.notificationDefaults.mode;
+      const serverPrefsPayload: Record<string, unknown> = {
         ...(openbotSkillLearning !== undefined
           ? { openbotSkillLearning, skillLearning: { mode: openbotSkillLearning } }
           : {}),
@@ -2678,22 +2798,48 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         ...(policies.sharedInstructions
           ? { sharedInstructions: { text: policies.sharedInstructions } }
           : {}),
+        ...(storedPrefs.busyMessageMode !== undefined
+          ? { busyMessageMode: storedPrefs.busyMessageMode }
+          : {}),
+        ...(storedPrefs.agentDefaults !== undefined
+          ? { agentDefaults: storedPrefs.agentDefaults }
+          : {}),
         ...(policies.agentMemoryLimit != null
           ? { memoryLimit: { limit: policies.agentMemoryLimit } }
           : {}),
+        ...(storedPrefs.promptCacheTtl !== undefined
+          ? { promptCacheTtl: storedPrefs.promptCacheTtl }
+          : {}),
+        ...(viewer.admin ? { ownerNotificationLevel } : {}),
         browsingMemory: { enabled: policies.browsingMemoryEnabled },
+        ...(typeof storedPrefs.claudeUserSetup === "boolean"
+          ? { claudeUserSetup: storedPrefs.claudeUserSetup }
+          : {}),
+        cacheExpiryCompaction,
+        backgroundCompaction,
+        promptSuggestions,
+        ...(storedPrefs.mediaApprovalCredits !== undefined
+          ? { mediaApprovalCredits: storedPrefs.mediaApprovalCredits }
+          : {}),
+        claudeCompactWindow,
+        ...(storedPrefs.contextCompactionSizes !== undefined
+          ? { contextCompactionSizes: storedPrefs.contextCompactionSizes }
+          : {}),
+        ...(rawMachineAlerts !== undefined ? { machineAlerts: rawMachineAlerts } : {}),
+        modelVisibility,
         turnLimits: {
           maxTurnsPerRun: policies.maxTurnsPerRun,
           maxAgents: policies.maxAgents,
           agentTaskLimit: policies.agentTaskLimit,
         },
+        googleAppsUsage,
         sidebarFolders: sidebarSnapshot.sidebarFolders,
         sidebarOrder: sidebarSnapshot.sidebarOrder,
       };
-      inlineServerPrefs = serverPrefs;
+      inlineServerPrefs = serverPrefsPayload;
       serverPreferencesFile = SERVER_PREFERENCES_NAME;
       archiveEntries[SERVER_PREFERENCES_NAME] = new TextEncoder().encode(
-        encodeJsonUnknown(serverPrefs),
+        encodeJsonUnknown(serverPrefsPayload),
       );
     }
 
@@ -4250,29 +4396,147 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         (isSafeRelPath(prefsPath) ? parseServerPreferencesFile(files[prefsPath]) : null);
       if (serverPrefs) {
         let anyApplied = false;
-        if (
-          Option.isSome(serverSettingsOption) &&
-          (serverPrefs.openbotSkillLearning !== undefined ||
-            serverPrefs.openbotMemoryReviewInterval !== undefined)
-        ) {
-          const patch = {
-            ...(serverPrefs.openbotSkillLearning !== undefined
-              ? { openbotSkillLearning: serverPrefs.openbotSkillLearning }
-              : {}),
-            ...(serverPrefs.openbotMemoryReviewInterval !== undefined
-              ? { openbotMemoryReviewInterval: serverPrefs.openbotMemoryReviewInterval }
-              : {}),
-          };
-          const updated = yield* serverSettingsOption.value.updateSettings(patch).pipe(
-            Effect.as(true),
-            Effect.orElseSucceed(() => false),
-          );
+        let skippedPrefs = 0;
+        const extras = serverPrefs.extraPreferences ?? {};
+        const nextStoredPrefs = yield* readPersistedServerPrefs();
+        let storedPrefsDirty = false;
+        const settingsPatch: Record<string, unknown> = {};
+
+        if (serverPrefs.openbotSkillLearning !== undefined) {
+          settingsPatch.openbotSkillLearning = serverPrefs.openbotSkillLearning;
+        }
+        if (serverPrefs.openbotMemoryReviewInterval !== undefined) {
+          settingsPatch.openbotMemoryReviewInterval = serverPrefs.openbotMemoryReviewInterval;
+        }
+        if ("cacheExpiryCompaction" in extras) {
+          if (typeof extras.cacheExpiryCompaction === "boolean") {
+            settingsPatch.idleCompaction = extras.cacheExpiryCompaction
+              ? "beforeCacheExpires"
+              : "off";
+            nextStoredPrefs.cacheExpiryCompaction = extras.cacheExpiryCompaction;
+            storedPrefsDirty = true;
+          } else {
+            skippedPrefs += 1;
+          }
+        }
+        if ("backgroundCompaction" in extras) {
+          if (typeof extras.backgroundCompaction === "boolean") {
+            settingsPatch.backgroundCompactionEnabled = extras.backgroundCompaction;
+            yield* channels.agentExtras.backgroundCompactionControl
+              .set(extras.backgroundCompaction)
+              .pipe(Effect.ignore);
+            anyApplied = true;
+          } else {
+            skippedPrefs += 1;
+          }
+        }
+        if ("promptSuggestions" in extras) {
+          if (typeof extras.promptSuggestions === "boolean") {
+            settingsPatch.promptSuggestionsEnabled = extras.promptSuggestions;
+            yield* channels.agentExtras.promptSuggestionsControl
+              .set(extras.promptSuggestions)
+              .pipe(Effect.ignore);
+            anyApplied = true;
+          } else {
+            skippedPrefs += 1;
+          }
+        }
+        if ("modelVisibility" in extras) {
+          const rawVis = extras.modelVisibility;
+          if (
+            Array.isArray(rawVis) &&
+            rawVis.length <= MAX_MODEL_VISIBILITY_PROVIDERS &&
+            rawVis.every(
+              (entry) =>
+                isRecord(entry) &&
+                typeof entry.provider === "string" &&
+                entry.provider.length > 0 &&
+                entry.provider.length <= 128 &&
+                Array.isArray(entry.hidden) &&
+                entry.hidden.length <= MAX_MODEL_VISIBILITY_MODELS &&
+                entry.hidden.every((m) => typeof m === "string" && m.length <= 256),
+            )
+          ) {
+            const parsedVis = rawVis as Array<{
+              readonly provider: string;
+              readonly hidden: string[];
+            }>;
+            nextStoredPrefs.modelVisibility = parsedVis;
+            storedPrefsDirty = true;
+            if (Option.isSome(serverSettingsOption)) {
+              const current = yield* serverSettingsOption.value.getSettings.pipe(
+                Effect.orElseSucceed(() => null),
+              );
+              const existingPrefs = current?.providerModelPreferences ?? {};
+              const mergedPrefs: Record<
+                string,
+                { readonly hiddenModels: string[]; readonly modelOrder: string[] }
+              > = {};
+              for (const [key, val] of Object.entries(existingPrefs)) {
+                mergedPrefs[key] = {
+                  hiddenModels: [...val.hiddenModels],
+                  modelOrder: [...val.modelOrder],
+                };
+              }
+              for (const entry of parsedVis) {
+                const instanceId = ProviderInstanceId.make(entry.provider);
+                mergedPrefs[instanceId] = {
+                  hiddenModels: [...entry.hidden],
+                  modelOrder: mergedPrefs[instanceId]?.modelOrder ?? [],
+                };
+              }
+              settingsPatch.providerModelPreferences = mergedPrefs;
+            }
+          } else {
+            skippedPrefs += 1;
+          }
+        }
+        if ("claudeCompactWindow" in extras && extras.claudeCompactWindow !== null) {
+          if (
+            typeof extras.claudeCompactWindow === "number" &&
+            Number.isInteger(extras.claudeCompactWindow) &&
+            extras.claudeCompactWindow > 0
+          ) {
+            nextStoredPrefs.claudeCompactWindow = extras.claudeCompactWindow;
+            storedPrefsDirty = true;
+            if (Option.isSome(serverSettingsOption)) {
+              const current = yield* serverSettingsOption.value.getSettings.pipe(
+                Effect.orElseSucceed(() => null),
+              );
+              const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+              const claudeEntry = current?.providerInstances?.[claudeInstanceId];
+              if (claudeEntry && isRecord(claudeEntry.config)) {
+                settingsPatch.providerInstances = {
+                  ...current.providerInstances,
+                  [claudeInstanceId]: {
+                    ...claudeEntry,
+                    config: {
+                      ...claudeEntry.config,
+                      autoCompactWindow: String(extras.claudeCompactWindow),
+                    },
+                  },
+                };
+              }
+            }
+          } else {
+            skippedPrefs += 1;
+          }
+        }
+
+        if (Option.isSome(serverSettingsOption) && Object.keys(settingsPatch).length > 0) {
+          const updated = yield* serverSettingsOption.value
+            .updateSettings(settingsPatch as never)
+            .pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
           if (updated) {
             anyApplied = true;
           } else {
             warnings.push("Could not restore OpenBot server preferences.");
           }
         }
+
         const policyPatch: Record<string, unknown> = {};
         if (serverPrefs.timezone !== undefined) policyPatch.timezone = serverPrefs.timezone;
         if (serverPrefs.personality !== undefined) {
@@ -4307,6 +4571,18 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             policyPatch.agentTaskLimit = serverPrefs.turnLimits.agentTaskLimit;
           }
         }
+        if (viewer.admin && "ownerNotificationLevel" in extras) {
+          const level = extras.ownerNotificationLevel;
+          if (level === "all" || level === "mentions" || level === "muted" || level === "none") {
+            const currentPolicy = channels.adminPolicies.policies();
+            policyPatch.notificationDefaults = {
+              ...currentPolicy.notificationDefaults,
+              mode: level === "none" ? "muted" : level,
+            };
+          } else if (level !== null) {
+            skippedPrefs += 1;
+          }
+        }
         if (Object.keys(policyPatch).length > 0) {
           const updatedPolicy = yield* channels.adminPolicies
             .updatePolicies(policyPatch as never)
@@ -4318,6 +4594,101 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             anyApplied = true;
           }
         }
+
+        if (serverPrefs.busyMessageMode !== undefined) {
+          const mode =
+            typeof serverPrefs.busyMessageMode === "string"
+              ? serverPrefs.busyMessageMode
+              : serverPrefs.busyMessageMode.mode;
+          nextStoredPrefs.busyMessageMode = { mode };
+          storedPrefsDirty = true;
+        }
+        if ("agentDefaults" in extras) {
+          if (isRecord(extras.agentDefaults)) {
+            nextStoredPrefs.agentDefaults = extras.agentDefaults;
+            storedPrefsDirty = true;
+          } else {
+            skippedPrefs += 1;
+          }
+        }
+        if ("promptCacheTtl" in extras) {
+          if (extras.promptCacheTtl === "5m" || extras.promptCacheTtl === "1h") {
+            nextStoredPrefs.promptCacheTtl = extras.promptCacheTtl;
+            storedPrefsDirty = true;
+          } else {
+            skippedPrefs += 1;
+          }
+        }
+        if ("claudeUserSetup" in extras) {
+          if (typeof extras.claudeUserSetup === "boolean") {
+            nextStoredPrefs.claudeUserSetup = extras.claudeUserSetup;
+            storedPrefsDirty = true;
+          } else {
+            skippedPrefs += 1;
+          }
+        }
+        if ("mediaApprovalCredits" in extras) {
+          if (
+            typeof extras.mediaApprovalCredits === "number" ||
+            isRecord(extras.mediaApprovalCredits)
+          ) {
+            nextStoredPrefs.mediaApprovalCredits = extras.mediaApprovalCredits;
+            storedPrefsDirty = true;
+          } else {
+            skippedPrefs += 1;
+          }
+        }
+        if ("contextCompactionSizes" in extras) {
+          if (Array.isArray(extras.contextCompactionSizes)) {
+            nextStoredPrefs.contextCompactionSizes = extras.contextCompactionSizes;
+            storedPrefsDirty = true;
+          } else {
+            skippedPrefs += 1;
+          }
+        }
+        if ("machineAlerts" in extras) {
+          if (isRecord(extras.machineAlerts)) {
+            // Never transfer responsibleMemberId across hosts (member ids are instance-local).
+            nextStoredPrefs.machineAlerts = {
+              ...extras.machineAlerts,
+              responsibleMemberId: null,
+            };
+            storedPrefsDirty = true;
+          } else {
+            skippedPrefs += 1;
+          }
+        }
+        if ("googleAppsUsage" in extras) {
+          if (isRecord(extras.googleAppsUsage)) {
+            nextStoredPrefs.googleAppsUsage = extras.googleAppsUsage;
+            storedPrefsDirty = true;
+            const limitCredits = extras.googleAppsUsage.limitCredits;
+            if (
+              limitCredits === null ||
+              (typeof limitCredits === "number" &&
+                Number.isFinite(limitCredits) &&
+                limitCredits >= 0)
+            ) {
+              yield* channels.googleApps
+                .action({
+                  _tag: "setLimit",
+                  limitCredits: limitCredits === null ? null : Math.floor(limitCredits),
+                })
+                .pipe(Effect.ignore);
+              anyApplied = true;
+            }
+          } else {
+            skippedPrefs += 1;
+          }
+        }
+        if (storedPrefsDirty) {
+          yield* writePersistedServerPrefs(nextStoredPrefs);
+          anyApplied = true;
+        }
+        if (skippedPrefs > 0) {
+          warnings.push(`Skipped ${skippedPrefs} invalid server preference(s).`);
+        }
+
         if (
           !restoredSidebar &&
           serverPrefs.sidebarFolders &&
@@ -4430,6 +4801,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         body: HttpBody.uint8Array(built.bytes, "application/zip"),
       }).pipe(
         Effect.timeout(REMOTE_COPY_TIMEOUT_MS),
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
         Effect.provide(FetchHttpClient.layer),
         Effect.mapError((error) =>
           failed(

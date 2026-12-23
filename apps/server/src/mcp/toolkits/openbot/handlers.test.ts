@@ -24,7 +24,6 @@ import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
 import { channelBrowserAllowed, OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import {
   actor,
-  channelsAt,
   designBot,
   fakeThreads,
   listen,
@@ -36,7 +35,13 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import * as ServerBrowser from "../../../preview/ServerBrowser.ts";
+import * as ServerConfig from "../../../config.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
+import { McpClientOAuth } from "../../McpClientOAuth.ts";
+import { ProviderInstanceRegistry } from "../../../provider/ProviderInstanceRegistry.ts";
+import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
+import { TextGeneration } from "../../../textGeneration/TextGeneration.ts";
+import { layer as openBotChannelsLayer } from "../../../openbot/OpenBotChannels.ts";
 import { botLayer, callBotRoutineOutcome, callChannelTool } from "./handlers.ts";
 import { OpenBotAdminToolkit, OpenBotBotToolkit, OpenBotToolkit } from "./tools.ts";
 
@@ -91,11 +96,64 @@ const withChannels = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-tools-" });
-    return yield* effect.pipe(
+    const isolatedChannels = openBotChannelsLayer.pipe(
+      Layer.provide(Layer.mock(TextGeneration)({})),
+      Layer.provide(
+        Layer.mock(McpClientOAuth)({
+          accessToken: () => Effect.undefined,
+          holdsToken: () => Effect.succeed(false),
+        }),
+      ),
+      Layer.provide(Layer.mock(ProviderInstanceRegistry)({ listInstances: Effect.succeed([]) })),
+      Layer.provide(
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+          streamChanges: Stream.empty,
+        }),
+      ),
+      Layer.provideMerge(
+        Layer.effect(
+          ServerSettingsService,
+          Effect.gen(function* () {
+            const base = yield* ServerSettingsService;
+            const changes = yield* PubSub.unbounded<Effect.Success<typeof base.getSettings>>();
+            yield* base.updateSettings({
+              projectSettingsOverrides: {
+                [ProjectId.make(designBot.projectId)]: {
+                  defaultModelSelection: {
+                    instanceId: ProviderInstanceId.make("claudeAgent"),
+                    model: "claude-haiku-5-5",
+                  },
+                  defaultRuntimeMode: "full-access",
+                },
+              },
+            });
+            return ServerSettingsService.of({
+              ...base,
+              updateSettings: (patch) =>
+                base
+                  .updateSettings(patch)
+                  .pipe(Effect.tap((next) => PubSub.publish(changes, next))),
+              streamChanges: Stream.fromPubSub(changes),
+              subscribeChanges: PubSub.subscribe(changes).pipe(Effect.map(Stream.fromSubscription)),
+            });
+          }),
+        ).pipe(Layer.provide(ServerSettingsService.layerTest())),
+      ),
+      // Keep `cwd` inside the isolated temp dir so `BotLibrary` never scans the live monorepo.
+      Layer.provideMerge(ServerConfig.layerTest(baseDir, baseDir)),
+      Layer.provideMerge(NodeServices.layer),
+    );
+    return yield* Effect.gen(function* () {
+      const channels = yield* OpenBotChannels;
+      // Avoid launching real Playwright Chromium when unit tests create Home Screen widgets.
+      channels.widgets.bindCapture(null);
+      return yield* effect;
+    }).pipe(
       Effect.scoped,
       Effect.provide(
         Layer.merge(
-          channelsAt(baseDir),
+          isolatedChannels,
           Layer.mock(ThreadManagement.ThreadManagementService)({
             getThreadShell: (id) =>
               Effect.succeed({
@@ -1415,8 +1473,9 @@ echo '{"wakeAgent": false}'
             itemId: cardItem.id,
             last4: "4242",
           });
-          expect(JSON.stringify(cardRes)).not.toContain("4242424242424242");
-          expect(JSON.stringify(cardRes)).not.toContain("987");
+          const serializedCardRes = JSON.stringify(cardRes).replaceAll(cardItem.id, "<itemId>");
+          expect(serializedCardRes).not.toContain("4242424242424242");
+          expect(serializedCardRes).not.toContain("987");
           expect(evaluatedExpressions[1]).toContain("4242424242424242");
           expect(evaluatedExpressions).toHaveLength(2);
 
@@ -1672,7 +1731,10 @@ echo '{"wakeAgent": false}'
             (yield* runCode("dashboard_page", { action: "remove", pageId: botPageId })).isFailure,
           ).toBe(true);
           expect(
-            yield* runCode("dashboard_page", { action: "remove", pageId: codePageId }),
+            yield* runWithOwnerApproval(
+              channels,
+              runCode("dashboard_page", { action: "remove", pageId: codePageId }),
+            ),
           ).toMatchObject({ isFailure: false, result: { pageId: codePageId, removed: true } });
 
           // Home Screen widgets: both Bot and Code threads create, list, and remove custom widgets.

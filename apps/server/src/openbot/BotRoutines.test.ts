@@ -13,6 +13,8 @@ import {
   holdRoutinesOverRestart,
   takeRoutineHold,
   writeRoutineHold,
+  type RoutinePowerEvents,
+  type RoutineProviderFailureNotice,
 } from "./BotRoutines.ts";
 
 describe("BotRoutines & MailboxStore.routineRunTurns", () => {
@@ -175,6 +177,143 @@ describe("BotRoutines & MailboxStore.routineRunTurns", () => {
             turnIds: ["turn-followup", "turn-root"],
             waiting: false,
           });
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "wires RoutineWake power events, providerResumed/forgetAgent retries, and 3-failure system chat notices",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-routines-wake-" });
+          const database = yield* Effect.acquireRelease(
+            Effect.sync(() => new OpenBotDatabase(stateDir)),
+            (opened) => Effect.sync(() => opened.close()),
+          );
+          yield* database.initialize();
+          const mailbox = new MailboxStore(database);
+
+          const listeners: Record<"suspend" | "resume", Array<() => void>> = {
+            suspend: [],
+            resume: [],
+          };
+          const powerEvents: RoutinePowerEvents = {
+            on: (event, fn) => {
+              listeners[event].push(fn);
+            },
+            off: (event, fn) => {
+              const idx = listeners[event].indexOf(fn);
+              if (idx >= 0) listeners[event].splice(idx, 1);
+            },
+          };
+
+          const scheduled: string[] = [];
+          const notices: RoutineProviderFailureNotice[] = [];
+          const warnings: string[] = [];
+          let suspendedCount = 0;
+          let resumedCount = 0;
+
+          const routines = new BotRoutines(database, {
+            mailbox,
+            waitChats: () => Effect.succeed({ threadId: undefined, available: new Set() }),
+            known: () => true,
+            limited: () => false,
+            schedule: (botId) => {
+              scheduled.push(botId);
+            },
+            canCheck: () => false,
+            check: () => Effect.succeed(false),
+            startCheck: () => Effect.void,
+            messagesChanged: () => {},
+            changed: () => {},
+            powerEvents,
+            isOnline: () => true,
+            wakeOnlineReads: 1,
+            onSuspendRoutines: () => {
+              suspendedCount += 1;
+            },
+            onResumeRoutines: () => {
+              resumedCount += 1;
+            },
+            onSystemChatNotice: (_botId, notice) => {
+              notices.push(notice);
+            },
+            onProviderFailureWarning: (_botId, _run, message) => {
+              warnings.push(message);
+            },
+          });
+
+          // 1. Power suspend/resume hooks drive RoutineWake and suspend/resume state
+          for (const fn of listeners.suspend) fn();
+          expect(routines.suspended).toBe(true);
+          expect(suspendedCount).toBe(1);
+          for (const fn of listeners.resume) fn();
+          expect(routines.suspended).toBe(false);
+          expect(resumedCount).toBe(1);
+
+          // 2. providerResumed cancels retry timers and reschedules waiting bots; forgetAgent clears a bot's retries
+          routines.startRetry.schedule("del-1", "bot-a", "codex");
+          routines.startRetry.schedule("del-2", "bot-b", "claude");
+          expect(routines.startRetry.waiting("del-1", "codex")).toBe(true);
+          routines.providerResumed("codex");
+          expect(routines.startRetry.waiting("del-1", "codex")).toBe(false);
+          expect(scheduled).toContain("bot-a");
+          expect(routines.startRetry.waiting("del-2", "claude")).toBe(true);
+          routines.forgetAgent("bot-b");
+          expect(routines.startRetry.agentWaits("bot-b")).toBe(false);
+
+          // 3. Three consecutive scheduled provider failures emit the system failure chat notice
+          const baseTime = DateTime.toDateUtc(DateTime.makeUnsafe("2026-12-20T08:00:00.000Z"));
+          const created = routines.create(
+            {
+              agentId: "bot-a",
+              name: "Nightly check",
+              instruction: "Inspect logs",
+              active: true,
+              timezone: "UTC",
+              schedule: { kind: "daily", time: "09:00" },
+            },
+            baseTime,
+          );
+          for (let attempt = 1; attempt <= 3; attempt += 1) {
+            const current = routines.get("bot-a", created.id)!;
+            const dueTime = DateTime.toDateUtc(DateTime.makeUnsafe(current.trigger.nextRunAt));
+            const run = routines.recordDue(current, dueTime, null)!;
+            const receipt = yield* mailbox.enqueue({
+              sender: {
+                kind: "routine",
+                routineId: created.id,
+                runId: run.id,
+                routineName: created.name,
+                scheduledFor: run.scheduledFor,
+              },
+              recipientAgentIds: ["bot-a"],
+              text: created.instruction,
+              idempotencyKey: `fail-notice-${attempt}`,
+            });
+            const deliveryId = receipt.deliveries[0]!.id;
+            routines.attachDelivery(run.id, deliveryId);
+            mailbox.setStatus(deliveryId, "failed", {
+              turnId: `turn-fail-${attempt}`,
+              error: "upstream 503",
+            });
+            routines.reconcile("bot-a");
+          }
+          expect(notices).toHaveLength(1);
+          expect(notices[0]).toMatchObject({
+            author: "system",
+            source: "system",
+            status: "completed",
+            itemType: "turnFailureNotice",
+          });
+          expect(notices[0]!.text).toContain("Nightly check");
+          expect(warnings).toHaveLength(1);
+
+          routines.dispose();
+          expect(listeners.suspend).toHaveLength(0);
+          expect(listeners.resume).toHaveLength(0);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
