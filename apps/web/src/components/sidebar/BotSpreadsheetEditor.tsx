@@ -1,13 +1,39 @@
+import {
+  type DisplayList,
+  type GridMeta,
+  initWasm,
+  isWasmAvailable,
+  openWorkbook,
+  paintDisplayList,
+  type SheetInfo,
+  type WorkbookHandle,
+} from "@betteroffice/xlsx";
+import {
+  type CellAddr as CanvasCellAddr,
+  type CellRange,
+  cellAtPoint,
+  cellRect,
+  extendTo,
+  hyperlinkAtCell,
+  normalizeRange,
+  parseHyperlinkLocation,
+  rangeRect,
+  type Selection as CanvasSelection,
+  safeExternalHyperlink,
+  selectionAt,
+  selectionKeyReducer,
+} from "@betteroffice/xlsx/headless";
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  OpenBotSpreadsheetCellEdit,
-  OpenBotSpreadsheetFile,
+import {
+  OPENBOT_LIBRARY_LIMITS,
+  type EnvironmentId,
+  type OpenBotSpreadsheetCellEdit,
+  type OpenBotSpreadsheetFile,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
@@ -20,16 +46,19 @@ import {
   FileSpreadsheetIcon,
   FolderOpenIcon,
   FunctionSquareIcon,
+  Grid3X3Icon,
   PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   Rows3Icon,
   SaveIcon,
+  Table2Icon,
   Trash2Icon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
+import { observeResize } from "../../lib/observeResize";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
@@ -47,6 +76,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 
 interface LoadedSheetState {
@@ -68,6 +98,318 @@ const MAX_CONTRACT_COLS = 200;
 const PAGE_ROWS = 50;
 const PAGE_COLS = 20;
 const MAX_EDITS_PER_BATCH = 500;
+const COL_HEADER_HEIGHT = 26;
+const MIN_ROW_HEADER_WIDTH = 46;
+const EXTRA_SCROLL_PADDING = 240;
+const HEADER_BG = "#f8f9fa";
+const HEADER_ACTIVE_BG = "#d3e3fd";
+const HEADER_BORDER = "#e1e3e6";
+const HEADER_TEXT = "#5f6368";
+const HEADER_ACTIVE_TEXT = "#0b57d0";
+const ACCENT_BLUE = "#1a73e8";
+const SELECTION_TINT = "rgba(26, 115, 232, 0.1)";
+const DEFAULT_GRIDLINE_RAW = "#d4d4d4";
+const SOFT_GRIDLINE = "#e6e8ec";
+const HEADER_FONT =
+  '500 12px -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", sans-serif';
+const HEADER_ACTIVE_FONT =
+  '600 12px -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", sans-serif';
+
+function decodeBase64ToBytes(base64: string): Uint8Array | null {
+  try {
+    const binary = globalThis.atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+async function openStyledWorkbookHandle(bytes: Uint8Array): Promise<WorkbookHandle | null> {
+  if (!isWasmAvailable()) return null;
+  try {
+    await initWasm();
+    return openWorkbook(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function renderWorkbookFrameSafe(
+  handle: WorkbookHandle,
+  sheetIndex: number,
+  viewport: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  },
+): { readonly sheetInfo: SheetInfo; readonly displayList: DisplayList } | null {
+  try {
+    handle.setActiveSheet(sheetIndex);
+    const sheetInfo = handle.sheetInfo();
+    const displayList = handle.displayList(viewport);
+    return { sheetInfo, displayList };
+  } catch {
+    return null;
+  }
+}
+
+function readWorkbookMediaSafe(handle: WorkbookHandle, assetId: string): Uint8Array | null {
+  try {
+    return handle.mediaBytes(assetId);
+  } catch {
+    return null;
+  }
+}
+
+function disposeWorkbookHandleSafe(handle: WorkbookHandle | null): void {
+  if (!handle) return;
+  try {
+    const disposable = handle as WorkbookHandle & { free?: () => void; dispose?: () => void };
+    if (typeof disposable.dispose === "function") disposable.dispose();
+    else if (typeof disposable.free === "function") disposable.free();
+  } catch {
+    // Ignore disposal errors on already-freed WASM handles.
+  }
+}
+
+function softenGridlines(frame: DisplayList): DisplayList {
+  let changed = false;
+  const commands = frame.commands.map((command) => {
+    if (
+      command.op === "line" &&
+      command.width === 1 &&
+      command.color.toLowerCase() === DEFAULT_GRIDLINE_RAW
+    ) {
+      changed = true;
+      return { ...command, color: SOFT_GRIDLINE };
+    }
+    return command;
+  });
+  return changed ? { ...frame, commands } : frame;
+}
+
+function rowHeaderWidthFor(grid: GridMeta | undefined): number {
+  if (!grid || grid.rowOffsets.length <= 1) return MIN_ROW_HEADER_WIDTH;
+  const count = grid.rowOffsets.length - 1;
+  const maxRow = (grid.rowIndices ? grid.rowIndices[count - 1] : grid.startRow + count - 1) ?? 0;
+  const digits = String(maxRow + 1).length;
+  return Math.max(MIN_ROW_HEADER_WIDTH, digits * 8 + 18);
+}
+
+function cellTextFromDisplayList(
+  displayList: DisplayList | null,
+  row: number,
+  col: number,
+): string {
+  const grid = displayList?.grid;
+  if (!displayList || !grid) return "";
+  const rect = cellRect(grid, row, col);
+  if (!rect) return "";
+  const parts: string[] = [];
+  for (const command of displayList.commands) {
+    if (command.op !== "text" || command.ghost || command.chart) continue;
+    const clip = command.clip;
+    if (clip) {
+      if (Math.abs(clip.x - rect.x) <= 2 && Math.abs(clip.y - rect.y) <= 2) {
+        parts.push(command.text);
+      }
+    } else if (
+      command.x >= rect.x - 1 &&
+      command.x <= rect.x + rect.w + 1 &&
+      command.y >= rect.y - 1 &&
+      command.y <= rect.y + rect.h + 1
+    ) {
+      parts.push(command.text);
+    }
+  }
+  return parts.join("");
+}
+
+function selectionTsvFromDisplayList(displayList: DisplayList | null, range: CellRange): string {
+  if (!displayList) return "";
+  const rows: string[] = [];
+  const maxRows = Math.min(range.bottom, range.top + 200);
+  const maxCols = Math.min(range.right, range.left + 100);
+  for (let row = range.top; row <= maxRows; row += 1) {
+    const cells: string[] = [];
+    for (let col = range.left; col <= maxCols; col += 1) {
+      cells.push(cellTextFromDisplayList(displayList, row, col));
+    }
+    rows.push(cells.join("\t"));
+  }
+  return rows.join("\n");
+}
+
+function paintCanvasHeadersAndSelection(
+  ctx: CanvasRenderingContext2D,
+  displayList: DisplayList,
+  selection: CanvasSelection,
+  headerW: number,
+  headerH: number,
+  stageW: number,
+  stageH: number,
+  dpr: number,
+): void {
+  const grid = displayList.grid;
+  const range = normalizeRange(selection);
+  const cellW = Math.max(0, stageW - headerW);
+  const cellH = Math.max(0, stageH - headerH);
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+
+  if (grid && cellW > 0 && cellH > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(headerW, headerH, cellW, cellH);
+    ctx.clip();
+
+    const multi = range.top !== range.bottom || range.left !== range.right;
+    const selectedRect = rangeRect(grid, range);
+    if (selectedRect) {
+      if (multi) {
+        ctx.fillStyle = SELECTION_TINT;
+        ctx.fillRect(
+          headerW + selectedRect.x,
+          headerH + selectedRect.y,
+          selectedRect.w,
+          selectedRect.h,
+        );
+      }
+      ctx.strokeStyle = ACCENT_BLUE;
+      ctx.lineWidth = multi ? 1.5 : 2;
+      const inset = multi ? 0.75 : 1;
+      ctx.strokeRect(
+        headerW + selectedRect.x + inset,
+        headerH + selectedRect.y + inset,
+        Math.max(1, selectedRect.w - inset * 2),
+        Math.max(1, selectedRect.h - inset * 2),
+      );
+    }
+    if (multi) {
+      const focusRect = cellRect(grid, selection.focus.row, selection.focus.col);
+      if (focusRect) {
+        ctx.strokeStyle = ACCENT_BLUE;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(
+          headerW + focusRect.x + 1,
+          headerH + focusRect.y + 1,
+          Math.max(1, focusRect.w - 2),
+          Math.max(1, focusRect.h - 2),
+        );
+      }
+    }
+    ctx.restore();
+  }
+
+  ctx.fillStyle = HEADER_BG;
+  ctx.fillRect(headerW, 0, cellW, headerH);
+  ctx.fillRect(0, headerH, headerW, cellH);
+
+  if (grid) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(headerW, 0, cellW, headerH);
+    ctx.clip();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const colCount = grid.colOffsets.length - 1;
+    for (let index = 0; index < colCount; index += 1) {
+      const left = headerW + (grid.colOffsets[index] ?? 0);
+      const right = headerW + (grid.colOffsets[index + 1] ?? 0);
+      const width = right - left;
+      if (width <= 0) continue;
+      const col = grid.colIndices?.[index] ?? grid.startCol + index;
+      const active = col >= range.left && col <= range.right;
+      if (active) {
+        ctx.fillStyle = HEADER_ACTIVE_BG;
+        ctx.fillRect(left, 0, width, headerH);
+      }
+      ctx.strokeStyle = HEADER_BORDER;
+      ctx.lineWidth = 1;
+      const lineX = Math.floor(right) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(lineX, 0);
+      ctx.lineTo(lineX, headerH);
+      ctx.stroke();
+      if (width >= 14) {
+        ctx.fillStyle = active ? HEADER_ACTIVE_TEXT : HEADER_TEXT;
+        ctx.font = active ? HEADER_ACTIVE_FONT : HEADER_FONT;
+        ctx.fillText(
+          columnLetters(col),
+          left + width / 2,
+          headerH / 2 + 0.5,
+          Math.max(4, width - 4),
+        );
+      }
+    }
+    ctx.restore();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, headerH, headerW, cellH);
+    ctx.clip();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const rowCount = grid.rowOffsets.length - 1;
+    for (let index = 0; index < rowCount; index += 1) {
+      const top = headerH + (grid.rowOffsets[index] ?? 0);
+      const bottom = headerH + (grid.rowOffsets[index + 1] ?? 0);
+      const height = bottom - top;
+      if (height <= 0) continue;
+      const row = grid.rowIndices?.[index] ?? grid.startRow + index;
+      const active = row >= range.top && row <= range.bottom;
+      if (active) {
+        ctx.fillStyle = HEADER_ACTIVE_BG;
+        ctx.fillRect(0, top, headerW, height);
+      }
+      ctx.strokeStyle = HEADER_BORDER;
+      ctx.lineWidth = 1;
+      const lineY = Math.floor(bottom) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(0, lineY);
+      ctx.lineTo(headerW, lineY);
+      ctx.stroke();
+      if (height >= 12) {
+        ctx.fillStyle = active ? HEADER_ACTIVE_TEXT : HEADER_TEXT;
+        ctx.font = active ? HEADER_ACTIVE_FONT : HEADER_FONT;
+        ctx.fillText(
+          String(row + 1),
+          headerW / 2,
+          top + height / 2 + 0.5,
+          Math.max(4, headerW - 6),
+        );
+      }
+    }
+    ctx.restore();
+  }
+
+  ctx.strokeStyle = HEADER_BORDER;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(headerW, headerH - 0.5);
+  ctx.lineTo(stageW, headerH - 0.5);
+  ctx.moveTo(headerW - 0.5, headerH);
+  ctx.lineTo(headerW - 0.5, stageH);
+  ctx.stroke();
+
+  ctx.fillStyle = HEADER_BG;
+  ctx.fillRect(0, 0, headerW, headerH);
+  ctx.strokeStyle = HEADER_BORDER;
+  ctx.beginPath();
+  ctx.moveTo(0, headerH - 0.5);
+  ctx.lineTo(headerW, headerH - 0.5);
+  ctx.moveTo(headerW - 0.5, 0);
+  ctx.lineTo(headerW - 0.5, headerH);
+  ctx.stroke();
+
+  ctx.restore();
+}
 
 function columnLetters(index: number): string {
   let n = index + 1;
@@ -172,6 +514,383 @@ async function copyRangeToClipboard(text: string): Promise<boolean> {
   }
 }
 
+function BetterOfficeStyledCanvas({
+  bytes,
+  activeSheetName,
+  selection,
+  onSelect,
+  onSwitchSheet,
+  onEditCell,
+  onCopyRange,
+  onFallback,
+  canEdit,
+}: {
+  readonly bytes: Uint8Array;
+  readonly activeSheetName: string;
+  readonly selection: CellSelection | null;
+  readonly onSelect: (next: CellSelection) => void;
+  readonly onSwitchSheet: (sheetName: string) => void;
+  readonly onEditCell: (addr: CellAddr) => void;
+  readonly onCopyRange: (tsv: string, rangeLabel: string) => void;
+  readonly onFallback: () => void;
+  readonly canEdit: boolean;
+}) {
+  const ownerWindow = useOwnerWindow();
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const handleRef = useRef<WorkbookHandle | null>(null);
+  const imageCacheRef = useRef(new Map<string, ImageBitmap | "loading" | null>());
+  const draggingRef = useRef(false);
+  const [sheetInfo, setSheetInfo] = useState<SheetInfo | null>(null);
+  const [frame, setFrame] = useState<DisplayList | null>(null);
+  const [stageSize, setStageSize] = useState({ width: 720, height: 384 });
+  const [scrollPos, setScrollPos] = useState({ x: 0, y: 0 });
+  const [hoverLink, setHoverLink] = useState(false);
+  const [loadedImageCount, setLoadedImageCount] = useState(0);
+  const rowHeaderWidthRef = useRef(MIN_ROW_HEADER_WIDTH);
+
+  const canvasSelection: CanvasSelection = selection
+    ? {
+        anchor: { row: selection.anchor.row, col: selection.anchor.col },
+        focus: { row: selection.focus.row, col: selection.focus.col },
+      }
+    : selectionAt({ row: 0, col: 0 });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open the raw XLSX workbook in the @betteroffice/xlsx WASM engine and dispose the handle on change or unmount.
+  useEffect(() => {
+    let cancelled = false;
+    void openStyledWorkbookHandle(bytes).then((opened) => {
+      if (cancelled) {
+        disposeWorkbookHandleSafe(opened);
+        return;
+      }
+      if (!opened) {
+        onFallback();
+        return;
+      }
+      disposeWorkbookHandleSafe(handleRef.current);
+      for (const entry of imageCacheRef.current.values()) {
+        if (entry && entry !== "loading") entry.close();
+      }
+      imageCacheRef.current.clear();
+      handleRef.current = opened;
+      const info = opened.sheetInfo();
+      setSheetInfo(info);
+      setScrollPos({ x: info.initialScrollX, y: info.initialScrollY });
+      if (scrollerRef.current) {
+        scrollerRef.current.scrollLeft = info.initialScrollX;
+        scrollerRef.current.scrollTop = info.initialScrollY;
+      }
+    });
+    return () => {
+      cancelled = true;
+      for (const entry of imageCacheRef.current.values()) {
+        if (entry && entry !== "loading") entry.close();
+      }
+      imageCacheRef.current.clear();
+      disposeWorkbookHandleSafe(handleRef.current);
+      handleRef.current = null;
+    };
+  }, [bytes, onFallback]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Observe viewport container dimensions for HiDPI Canvas2D sizing.
+  useEffect(() => {
+    const element = scrollerRef.current;
+    if (!element) return;
+    const measure = () => {
+      const rect = element.getBoundingClientRect();
+      const width = Math.max(240, Math.floor(element.clientWidth || rect.width));
+      const height = Math.max(240, Math.floor(element.clientHeight || rect.height));
+      setStageSize((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height },
+      );
+    };
+    measure();
+    return observeResize(element, measure);
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Render the visible viewport DisplayList from the @betteroffice/xlsx engine whenever sheet, size, or scroll changes.
+  useEffect(() => {
+    const handle = handleRef.current;
+    if (!handle || !sheetInfo) return;
+    const sheetIndex = Math.max(0, sheetInfo.sheetNames.indexOf(activeSheetName));
+    const headerW = rowHeaderWidthRef.current;
+    const cellW = Math.max(1, Math.ceil(stageSize.width - headerW));
+    const cellH = Math.max(1, Math.ceil(stageSize.height - COL_HEADER_HEIGHT));
+    const rendered = renderWorkbookFrameSafe(handle, sheetIndex, {
+      x: Math.max(0, Math.round(scrollPos.x)),
+      y: Math.max(0, Math.round(scrollPos.y)),
+      width: cellW,
+      height: cellH,
+    });
+    if (!rendered) {
+      onFallback();
+      return;
+    }
+    rowHeaderWidthRef.current = rowHeaderWidthFor(rendered.displayList.grid);
+    setFrame(rendered.displayList);
+  }, [
+    activeSheetName,
+    sheetInfo,
+    stageSize.width,
+    stageSize.height,
+    scrollPos.x,
+    scrollPos.y,
+    onFallback,
+  ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Paint the DisplayList and styled headers/selection onto the Canvas2D backing store.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !frame || loadedImageCount < 0) return;
+    const { width, height } = stageSize;
+    if (width <= 0 || height <= 0) return;
+    const dpr = Math.max(1, ownerWindow.devicePixelRatio || 1);
+    const backingW = Math.max(1, Math.round(width * dpr));
+    const backingH = Math.max(1, Math.round(height * dpr));
+    if (canvas.width !== backingW || canvas.height !== backingH) {
+      canvas.width = backingW;
+      canvas.height = backingH;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const headerW = rowHeaderWidthFor(frame.grid);
+    const headerH = COL_HEADER_HEIGHT;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, backingW, backingH);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(Math.round(headerW * dpr), Math.round(headerH * dpr), backingW, backingH);
+    ctx.clip();
+    paintDisplayList(
+      ctx,
+      softenGridlines(frame),
+      dpr,
+      { x: Math.round(headerW * dpr), y: Math.round(headerH * dpr) },
+      {
+        resolveImage: (assetId) => {
+          const cached = imageCacheRef.current.get(assetId);
+          if (cached && cached !== "loading") return cached;
+          if (cached === undefined && handleRef.current) {
+            const handle = handleRef.current;
+            imageCacheRef.current.set(assetId, "loading");
+            const media = readWorkbookMediaSafe(handle, assetId);
+            if (!media) {
+              imageCacheRef.current.set(assetId, null);
+              return null;
+            }
+            const copy = new Uint8Array(media.byteLength);
+            copy.set(media);
+            void createImageBitmap(new Blob([copy])).then(
+              (bitmap) => {
+                if (handleRef.current !== handle) {
+                  bitmap.close();
+                  return;
+                }
+                imageCacheRef.current.set(assetId, bitmap);
+                setLoadedImageCount((count) => count + 1);
+              },
+              () => {
+                if (handleRef.current === handle) {
+                  imageCacheRef.current.set(assetId, null);
+                }
+              },
+            );
+          }
+          return null;
+        },
+      },
+    );
+    ctx.restore();
+
+    paintCanvasHeadersAndSelection(
+      ctx,
+      frame,
+      canvasSelection,
+      headerW,
+      headerH,
+      width,
+      height,
+      dpr,
+    );
+  }, [frame, canvasSelection, stageSize, ownerWindow, loadedImageCount]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release pointer drag selection when pointer lifts anywhere in ownerWindow.
+  useEffect(() => {
+    const stopDrag = () => {
+      draggingRef.current = false;
+    };
+    ownerWindow.addEventListener("pointerup", stopDrag);
+    ownerWindow.addEventListener("pointercancel", stopDrag);
+    return () => {
+      ownerWindow.removeEventListener("pointerup", stopDrag);
+      ownerWindow.removeEventListener("pointercancel", stopDrag);
+    };
+  }, [ownerWindow]);
+
+  const pointerToCell = (
+    event: React.PointerEvent<HTMLCanvasElement> | React.MouseEvent<HTMLCanvasElement>,
+  ): CanvasCellAddr | null => {
+    const canvas = canvasRef.current;
+    const grid = frame?.grid;
+    if (!canvas || !grid) return null;
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const headerW = rowHeaderWidthFor(grid);
+    if (x < headerW || y < COL_HEADER_HEIGHT) return null;
+    return cellAtPoint(grid, x - headerW, y - COL_HEADER_HEIGHT);
+  };
+
+  const openCanvasHyperlink = (addr: CanvasCellAddr): boolean => {
+    if (!frame) return false;
+    const link = hyperlinkAtCell(frame, addr.row, addr.col);
+    if (!link) return false;
+    const external = safeExternalHyperlink(link);
+    if (external) {
+      ownerWindow.open(external, "_blank", "noopener,noreferrer");
+      return true;
+    }
+    if (link.location) {
+      const target = parseHyperlinkLocation(link.location, activeSheetName);
+      if (!target) return false;
+      if (target.sheetName !== activeSheetName) {
+        onSwitchSheet(target.sheetName);
+      }
+      onSelect({
+        anchor: { row: target.row, col: target.col },
+        focus: { row: target.row, col: target.col },
+      });
+      return true;
+    }
+    return false;
+  };
+
+  const totalWidth = Math.max(
+    stageSize.width,
+    (sheetInfo?.contentWidth ?? stageSize.width) +
+      rowHeaderWidthFor(frame?.grid) +
+      EXTRA_SCROLL_PADDING,
+  );
+  const totalHeight = Math.max(
+    stageSize.height,
+    (sheetInfo?.contentHeight ?? stageSize.height) + COL_HEADER_HEIGHT + EXTRA_SCROLL_PADDING,
+  );
+
+  return (
+    <div
+      ref={scrollerRef}
+      tabIndex={0}
+      role="grid"
+      aria-label={activeSheetName}
+      className="relative h-96 overflow-auto rounded-lg border bg-white outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      onScroll={(event) => {
+        setScrollPos({
+          x: event.currentTarget.scrollLeft,
+          y: event.currentTarget.scrollTop,
+        });
+      }}
+      onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {
+          event.preventDefault();
+          const range = normalizeRange(canvasSelection);
+          const tsv = selectionTsvFromDisplayList(frame, range);
+          onCopyRange(tsv, selectionAddressLabel(canvasSelection));
+          return;
+        }
+        if (event.key === "Enter" || event.key === "F2") {
+          event.preventDefault();
+          const focus = canvasSelection.focus;
+          if (!openCanvasHyperlink(focus) && canEdit) {
+            onEditCell({ row: focus.row, col: focus.col });
+          }
+          return;
+        }
+        const rowsPerPage = Math.max(1, Math.floor((stageSize.height - COL_HEADER_HEIGHT) / 20));
+        const reduced = selectionKeyReducer(
+          canvasSelection,
+          {
+            key: event.key,
+            shiftKey: event.shiftKey,
+            ctrlKey: event.ctrlKey,
+            metaKey: event.metaKey,
+            altKey: event.altKey,
+          },
+          { rows: 1_048_576, cols: 16_384, rowsPerPage },
+        );
+        if (reduced.type === "move") {
+          event.preventDefault();
+          onSelect({
+            anchor: { row: reduced.selection.anchor.row, col: reduced.selection.anchor.col },
+            focus: { row: reduced.selection.focus.row, col: reduced.selection.focus.col },
+          });
+        } else if (reduced.type === "startEdit" && canEdit) {
+          event.preventDefault();
+          onEditCell({ row: canvasSelection.focus.row, col: canvasSelection.focus.col });
+        }
+      }}
+    >
+      <div className="relative" style={{ width: totalWidth, height: totalHeight }}>
+        <canvas
+          ref={canvasRef}
+          className={
+            hoverLink ? "sticky top-0 left-0 block cursor-pointer" : "sticky top-0 left-0 block"
+          }
+          style={{ width: stageSize.width, height: stageSize.height }}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            const hit = pointerToCell(event);
+            if (!hit) return;
+            scrollerRef.current?.focus({ preventScroll: true });
+            if (event.shiftKey) {
+              const extended = extendTo(canvasSelection, hit);
+              onSelect({
+                anchor: { row: extended.anchor.row, col: extended.anchor.col },
+                focus: { row: extended.focus.row, col: extended.focus.col },
+              });
+            } else {
+              onSelect({
+                anchor: { row: hit.row, col: hit.col },
+                focus: { row: hit.row, col: hit.col },
+              });
+              draggingRef.current = true;
+            }
+          }}
+          onPointerMove={(event) => {
+            const hit = pointerToCell(event);
+            if (draggingRef.current && hit) {
+              const extended = extendTo(canvasSelection, hit);
+              onSelect({
+                anchor: { row: extended.anchor.row, col: extended.anchor.col },
+                focus: { row: extended.focus.row, col: extended.focus.col },
+              });
+              return;
+            }
+            const hasLink =
+              hit && frame ? hyperlinkAtCell(frame, hit.row, hit.col) !== null : false;
+            if (hasLink !== hoverLink) setHoverLink(hasLink);
+          }}
+          onClick={(event) => {
+            const hit = pointerToCell(event);
+            if (hit && (event.metaKey || event.ctrlKey)) {
+              openCanvasHyperlink(hit);
+            }
+          }}
+          onDoubleClick={(event) => {
+            const hit = pointerToCell(event);
+            if (!hit) return;
+            if (!openCanvasHyperlink(hit) && canEdit) {
+              onEditCell({ row: hit.row, col: hit.col });
+            }
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function BotSpreadsheetEditorPanel({
   environmentId,
   initialFile = null,
@@ -186,14 +905,21 @@ export function BotSpreadsheetEditorPanel({
   const gt = useGT();
   const messages = useMessages();
   const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const libraryResult = useAtomValue(
+    serverEnvironment.openbotLibrary({ environmentId, input: {} }),
+  );
   const canManage = useAtomValue(
     serverEnvironment.openbotSpreadsheetAction.permissionAtom(environmentId),
   );
   const runAction = useAtomCommand(serverEnvironment.openbotSpreadsheetAction, {
     reportFailure: false,
   });
+  const runLibraryAction = useAtomCommand(serverEnvironment.openbotLibraryAction, {
+    reportFailure: false,
+  });
 
   const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
+  const libraryEntries = AsyncResult.getOrElse(libraryResult, () => null)?.entries ?? [];
 
   const [sourceKind, setSourceKind] = useState<"shared" | "workspace">(
     initialFile?.kind ?? "shared",
@@ -203,6 +929,9 @@ export function BotSpreadsheetEditorPanel({
   );
   const [filePath, setFilePath] = useState<string>(initialFile?.path ?? "");
   const [loaded, setLoaded] = useState<LoadedSheetState | null>(null);
+  const [styledBytes, setStyledBytes] = useState<Uint8Array | null>(null);
+  const [viewMode, setViewMode] = useState<"styled" | "grid">("styled");
+  const [styledFailed, setStyledFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selection, setSelection] = useState<CellSelection | null>(null);
@@ -254,6 +983,40 @@ export function BotSpreadsheetEditorPanel({
     );
   };
 
+  const loadStyledWorkbookBytes = async (file: OpenBotSpreadsheetFile) => {
+    const targetOwner = file.kind === "workspace" ? file.agentId : "shared";
+    const normalizedPath = file.path.replaceAll("\\", "/").replace(/^\/+/u, "");
+    const matched = libraryEntries.find(
+      (entry) =>
+        entry.ownerId === targetOwner &&
+        entry.relativePath.replaceAll("\\", "/").replace(/^\/+/u, "") === normalizedPath,
+    );
+    if (!matched) {
+      setStyledBytes(null);
+      return;
+    }
+    const previewRes = await runLibraryAction({
+      environmentId,
+      input: {
+        _tag: "preview",
+        fileId: matched.id,
+        maxBytes: OPENBOT_LIBRARY_LIMITS.maxPreviewBytes,
+      },
+    });
+    if (
+      previewRes._tag === "Success" &&
+      previewRes.value._tag === "preview" &&
+      previewRes.value.preview.encoding === "base64" &&
+      !previewRes.value.preview.truncated
+    ) {
+      const bytes = decodeBase64ToBytes(previewRes.value.preview.content);
+      setStyledBytes(bytes);
+      setStyledFailed(bytes === null);
+      return;
+    }
+    setStyledBytes(null);
+  };
+
   const loadSheet = async (
     file: OpenBotSpreadsheetFile,
     sheet?: string,
@@ -301,6 +1064,7 @@ export function BotSpreadsheetEditorPanel({
       setRowPage(0);
       setColPage(0);
       setSelection({ anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
+      void loadStyledWorkbookBytes(file);
       return;
     }
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -360,11 +1124,54 @@ export function BotSpreadsheetEditorPanel({
     };
   }, [environmentId, gt, initialFile, messages, runAction]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch raw XLSX bytes for @betteroffice/xlsx styled canvas rendering when a workbook is open and indexed in the File Library.
+  useEffect(() => {
+    if (!loaded || styledBytes !== null) return;
+    const targetOwner = loaded.file.kind === "workspace" ? loaded.file.agentId : "shared";
+    const normalizedPath = loaded.file.path.replaceAll("\\", "/").replace(/^\/+/u, "");
+    const matched = libraryEntries.find(
+      (entry) =>
+        entry.ownerId === targetOwner &&
+        entry.relativePath.replaceAll("\\", "/").replace(/^\/+/u, "") === normalizedPath,
+    );
+    if (!matched) return;
+    let cancelled = false;
+    void runLibraryAction({
+      environmentId,
+      input: {
+        _tag: "preview",
+        fileId: matched.id,
+        maxBytes: OPENBOT_LIBRARY_LIMITS.maxPreviewBytes,
+      },
+    }).then((previewRes) => {
+      if (cancelled) return;
+      if (
+        previewRes._tag === "Success" &&
+        previewRes.value._tag === "preview" &&
+        previewRes.value.preview.encoding === "base64" &&
+        !previewRes.value.preview.truncated
+      ) {
+        const bytes = decodeBase64ToBytes(previewRes.value.preview.content);
+        if (bytes) {
+          setStyledBytes(bytes);
+          setStyledFailed(false);
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [environmentId, libraryEntries, loaded, runLibraryAction, styledBytes]);
+
+  const canRenderStyledCanvas = styledBytes !== null && !styledFailed;
+  const showingStyledCanvas = canRenderStyledCanvas && viewMode === "styled" && dirtyCount === 0;
   const handleOpenPath = async () => {
     const trimmed = filePath.trim();
     if (!trimmed) return;
     if (sourceKind === "workspace" && !effectiveAgentId) return;
     if (!(await confirmDiscardDirty())) return;
+    setStyledBytes(null);
+    setStyledFailed(false);
     if (sourceKind === "workspace") {
       await loadSheet({ kind: "workspace", agentId: effectiveAgentId, path: trimmed });
       return;
@@ -902,6 +1709,28 @@ export function BotSpreadsheetEditorPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {canRenderStyledCanvas ? (
+                <ToggleGroup
+                  aria-label={gt`Spreadsheet view mode`}
+                  size="sm"
+                  value={[showingStyledCanvas ? "styled" : "grid"]}
+                  onValueChange={(next) => {
+                    const value = next[0];
+                    if (value === "styled" || value === "grid") {
+                      setViewMode(value);
+                    }
+                  }}
+                >
+                  <Toggle value="styled" disabled={dirtyCount > 0}>
+                    <Table2Icon className="size-3" aria-hidden />
+                    <T>Styled</T>
+                  </Toggle>
+                  <Toggle value="grid">
+                    <Grid3X3Icon className="size-3" aria-hidden />
+                    <T>Grid</T>
+                  </Toggle>
+                </ToggleGroup>
+              ) : null}
               {selectedRange ? (
                 <Button
                   size="xs"
@@ -1040,388 +1869,421 @@ export function BotSpreadsheetEditorPanel({
             </div>
           ) : null}
 
-          <div
-            ref={gridContainerRef}
-            tabIndex={0}
-            role="grid"
-            aria-label={loaded.sheet}
-            className="max-h-96 overflow-auto rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            onKeyDown={(event) => {
-              if (editingCell) return;
-              if (
-                event.target instanceof HTMLElement &&
-                event.target.closest("input,textarea,button")
-              ) {
-                return;
-              }
-              if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {
-                event.preventDefault();
-                void copySelectedRangeTsv();
-                return;
-              }
-              if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-                if (dirtyList.length > 0 && canManage && !busy) {
-                  event.preventDefault();
-                  void handleSaveCells();
-                }
-                return;
-              }
-              if (event.key === "ArrowUp") {
-                event.preventDefault();
-                moveFocusBy(-1, 0, event.shiftKey);
-                return;
-              }
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                moveFocusBy(1, 0, event.shiftKey);
-                return;
-              }
-              if (event.key === "ArrowLeft") {
-                event.preventDefault();
-                moveFocusBy(0, -1, event.shiftKey);
-                return;
-              }
-              if (event.key === "ArrowRight") {
-                event.preventDefault();
-                moveFocusBy(0, 1, event.shiftKey);
-                return;
-              }
-              if (event.key === "Tab") {
-                event.preventDefault();
-                moveFocusBy(0, event.shiftKey ? -1 : 1, false);
-                return;
-              }
-              if (event.key === "Home") {
-                event.preventDefault();
-                if (selectedCell) {
-                  moveFocusBy(0, -selectedCell.col, event.shiftKey);
-                }
-                return;
-              }
-              if (event.key === "End") {
-                event.preventDefault();
-                if (selectedCell) {
-                  moveFocusBy(0, loadedColumnCount - 1 - selectedCell.col, event.shiftKey);
-                }
-                return;
-              }
-              if (event.key === "PageUp") {
-                event.preventDefault();
-                moveFocusBy(-PAGE_ROWS, 0, event.shiftKey);
-                return;
-              }
-              if (event.key === "PageDown") {
-                event.preventDefault();
-                moveFocusBy(PAGE_ROWS, 0, event.shiftKey);
-                return;
-              }
-              if (event.key === "Enter" || event.key === "F2") {
-                event.preventDefault();
-                if (selectedCell) {
-                  if (canManage) {
-                    beginInlineEdit(selectedCell);
-                  } else if (selectedHyperlink) {
-                    ownerWindow.open(selectedHyperlink.url, "_blank", "noopener,noreferrer");
+          {showingStyledCanvas && styledBytes ? (
+            <BetterOfficeStyledCanvas
+              bytes={styledBytes}
+              activeSheetName={loaded.sheet}
+              selection={selection}
+              onSelect={(next) => {
+                setSelection(next);
+                ensureCellOnVisiblePage(next.focus);
+              }}
+              onSwitchSheet={(sheetName) => void handleSwitchSheet(sheetName)}
+              onEditCell={(addr) => {
+                setViewMode("grid");
+                beginInlineEdit(addr);
+              }}
+              onCopyRange={(tsv, rangeLabel) => {
+                void copyRangeToClipboard(tsv).then((ok) => {
+                  if (ok) {
+                    toastManager.add({
+                      type: "info",
+                      title: gt`Copied ${{ range: rangeLabel }}`,
+                    });
                   }
+                });
+              }}
+              onFallback={() => {
+                setStyledFailed(true);
+                setViewMode("grid");
+              }}
+              canEdit={canManage && !busy}
+            />
+          ) : (
+            <div
+              ref={gridContainerRef}
+              tabIndex={0}
+              role="grid"
+              aria-label={loaded.sheet}
+              className="max-h-96 overflow-auto rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              onKeyDown={(event) => {
+                if (editingCell) return;
+                if (
+                  event.target instanceof HTMLElement &&
+                  event.target.closest("input,textarea,button")
+                ) {
+                  return;
                 }
-                return;
-              }
-              if (event.key === "Escape") {
-                if (selectedCell) {
-                  setSelection({ anchor: selectedCell, focus: selectedCell });
+                if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {
+                  event.preventDefault();
+                  void copySelectedRangeTsv();
+                  return;
                 }
-                return;
-              }
-              if ((event.key === "Delete" || event.key === "Backspace") && canManage && !busy) {
-                event.preventDefault();
-                clearSelectedRange();
-                return;
-              }
-              if (
-                canManage &&
-                !busy &&
-                selectedCell &&
-                !event.ctrlKey &&
-                !event.metaKey &&
-                !event.altKey &&
-                event.key.length === 1
-              ) {
-                event.preventDefault();
-                beginInlineEdit(selectedCell, event.key);
-              }
-            }}
-          >
-            <table className="w-full border-collapse text-xs select-none">
-              <thead className="sticky top-0 z-10 bg-muted/80">
-                <tr>
-                  <th className="w-10 border-e border-b border-border p-0 text-center font-mono text-2xs text-muted-foreground">
-                    <button
-                      type="button"
-                      aria-label={gt`Select all cells`}
-                      onClick={() => {
-                        if (loadedRowCount > 0 && loadedColumnCount > 0) {
-                          setEditingCell(null);
-                          setSelection({
-                            anchor: { row: 0, col: 0 },
-                            focus: { row: loadedRowCount - 1, col: loadedColumnCount - 1 },
-                          });
-                          gridContainerRef.current?.focus({ preventScroll: true });
-                        }
-                      }}
-                      className="block size-full px-2 py-1 hover:bg-accent"
-                    >
-                      #
-                    </button>
-                  </th>
-                  {columnDescriptors.map((col) => {
-                    const colInRange =
-                      selectedRange !== null &&
-                      col.index >= selectedRange.left &&
-                      col.index <= selectedRange.right;
-                    return (
-                      <th
-                        key={col.letter}
-                        className={`min-w-28 border-e border-b border-border px-2 py-1 text-start font-mono text-2xs ${
-                          colInRange ? "bg-primary/15 text-foreground" : "text-muted-foreground"
-                        }`}
+                if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+                  if (dirtyList.length > 0 && canManage && !busy) {
+                    event.preventDefault();
+                    void handleSaveCells();
+                  }
+                  return;
+                }
+                if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  moveFocusBy(-1, 0, event.shiftKey);
+                  return;
+                }
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  moveFocusBy(1, 0, event.shiftKey);
+                  return;
+                }
+                if (event.key === "ArrowLeft") {
+                  event.preventDefault();
+                  moveFocusBy(0, -1, event.shiftKey);
+                  return;
+                }
+                if (event.key === "ArrowRight") {
+                  event.preventDefault();
+                  moveFocusBy(0, 1, event.shiftKey);
+                  return;
+                }
+                if (event.key === "Tab") {
+                  event.preventDefault();
+                  moveFocusBy(0, event.shiftKey ? -1 : 1, false);
+                  return;
+                }
+                if (event.key === "Home") {
+                  event.preventDefault();
+                  if (selectedCell) {
+                    moveFocusBy(0, -selectedCell.col, event.shiftKey);
+                  }
+                  return;
+                }
+                if (event.key === "End") {
+                  event.preventDefault();
+                  if (selectedCell) {
+                    moveFocusBy(0, loadedColumnCount - 1 - selectedCell.col, event.shiftKey);
+                  }
+                  return;
+                }
+                if (event.key === "PageUp") {
+                  event.preventDefault();
+                  moveFocusBy(-PAGE_ROWS, 0, event.shiftKey);
+                  return;
+                }
+                if (event.key === "PageDown") {
+                  event.preventDefault();
+                  moveFocusBy(PAGE_ROWS, 0, event.shiftKey);
+                  return;
+                }
+                if (event.key === "Enter" || event.key === "F2") {
+                  event.preventDefault();
+                  if (selectedCell) {
+                    if (canManage) {
+                      beginInlineEdit(selectedCell);
+                    } else if (selectedHyperlink) {
+                      ownerWindow.open(selectedHyperlink.url, "_blank", "noopener,noreferrer");
+                    }
+                  }
+                  return;
+                }
+                if (event.key === "Escape") {
+                  if (selectedCell) {
+                    setSelection({ anchor: selectedCell, focus: selectedCell });
+                  }
+                  return;
+                }
+                if ((event.key === "Delete" || event.key === "Backspace") && canManage && !busy) {
+                  event.preventDefault();
+                  clearSelectedRange();
+                  return;
+                }
+                if (
+                  canManage &&
+                  !busy &&
+                  selectedCell &&
+                  !event.ctrlKey &&
+                  !event.metaKey &&
+                  !event.altKey &&
+                  event.key.length === 1
+                ) {
+                  event.preventDefault();
+                  beginInlineEdit(selectedCell, event.key);
+                }
+              }}
+            >
+              <table className="w-full border-collapse text-xs select-none">
+                <thead className="sticky top-0 z-10 bg-muted/80">
+                  <tr>
+                    <th className="w-10 border-e border-b border-border p-0 text-center font-mono text-2xs text-muted-foreground">
+                      <button
+                        type="button"
+                        aria-label={gt`Select all cells`}
+                        onClick={() => {
+                          if (loadedRowCount > 0 && loadedColumnCount > 0) {
+                            setEditingCell(null);
+                            setSelection({
+                              anchor: { row: 0, col: 0 },
+                              focus: { row: loadedRowCount - 1, col: loadedColumnCount - 1 },
+                            });
+                            gridContainerRef.current?.focus({ preventScroll: true });
+                          }
+                        }}
+                        className="block size-full px-2 py-1 hover:bg-accent"
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <button
-                            type="button"
-                            aria-label={gt`Select column ${{ col: col.letter }}`}
-                            onClick={() => {
-                              if (loadedRowCount > 0) {
-                                setEditingCell(null);
-                                setSelection({
-                                  anchor: { row: 0, col: col.index },
-                                  focus: { row: loadedRowCount - 1, col: col.index },
-                                });
-                                gridContainerRef.current?.focus({ preventScroll: true });
-                              }
-                            }}
-                            className="flex-1 text-left font-mono hover:underline"
-                          >
-                            {col.letter}
-                          </button>
-                          {canManage ? (
-                            <div className="flex items-center gap-0.5">
-                              <Button
-                                size="icon-micro"
-                                variant="ghost"
-                                disabled={busy}
-                                aria-label={gt`Insert column before ${{ col: col.letter }}`}
-                                onClick={() => void handleInsertColumn(col.index)}
-                              >
-                                <PlusIcon className="size-2.5" aria-hidden />
-                              </Button>
-                              {loaded.columnCount > 1 ? (
+                        #
+                      </button>
+                    </th>
+                    {columnDescriptors.map((col) => {
+                      const colInRange =
+                        selectedRange !== null &&
+                        col.index >= selectedRange.left &&
+                        col.index <= selectedRange.right;
+                      return (
+                        <th
+                          key={col.letter}
+                          className={`min-w-28 border-e border-b border-border px-2 py-1 text-start font-mono text-2xs ${
+                            colInRange ? "bg-primary/15 text-foreground" : "text-muted-foreground"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <button
+                              type="button"
+                              aria-label={gt`Select column ${{ col: col.letter }}`}
+                              onClick={() => {
+                                if (loadedRowCount > 0) {
+                                  setEditingCell(null);
+                                  setSelection({
+                                    anchor: { row: 0, col: col.index },
+                                    focus: { row: loadedRowCount - 1, col: col.index },
+                                  });
+                                  gridContainerRef.current?.focus({ preventScroll: true });
+                                }
+                              }}
+                              className="flex-1 text-left font-mono hover:underline"
+                            >
+                              {col.letter}
+                            </button>
+                            {canManage ? (
+                              <div className="flex items-center gap-0.5">
                                 <Button
                                   size="icon-micro"
                                   variant="ghost"
                                   disabled={busy}
-                                  aria-label={gt`Delete column ${{ col: col.letter }}`}
-                                  onClick={() => void handleDeleteColumn(col.index)}
+                                  aria-label={gt`Insert column before ${{ col: col.letter }}`}
+                                  onClick={() => void handleInsertColumn(col.index)}
                                 >
-                                  <Trash2Icon className="size-2.5" aria-hidden />
+                                  <PlusIcon className="size-2.5" aria-hidden />
                                 </Button>
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </div>
-                      </th>
-                    );
-                  })}
-                  {canManage ? (
-                    <th className="w-10 border-b border-border px-1 py-1 text-center text-2xs text-muted-foreground" />
-                  ) : null}
-                </tr>
-              </thead>
-              <tbody>
-                {rowDescriptors.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={columnDescriptors.length + (canManage ? 2 : 1)}
-                      className="p-4 text-center text-muted-foreground"
-                    >
-                      <T>This sheet is empty. Click Add row to insert data.</T>
-                    </td>
+                                {loaded.columnCount > 1 ? (
+                                  <Button
+                                    size="icon-micro"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    aria-label={gt`Delete column ${{ col: col.letter }}`}
+                                    onClick={() => void handleDeleteColumn(col.index)}
+                                  >
+                                    <Trash2Icon className="size-2.5" aria-hidden />
+                                  </Button>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </div>
+                        </th>
+                      );
+                    })}
+                    {canManage ? (
+                      <th className="w-10 border-b border-border px-1 py-1 text-center text-2xs text-muted-foreground" />
+                    ) : null}
                   </tr>
-                ) : (
-                  rowDescriptors.map(({ index: rowIndex, rowKey }) => {
-                    const rowInRange =
-                      selectedRange !== null &&
-                      rowIndex >= selectedRange.top &&
-                      rowIndex <= selectedRange.bottom;
-                    return (
-                      <tr key={rowKey} className="hover:bg-muted/20">
-                        <td
-                          className={`border-e border-b border-border p-0 text-center font-mono text-2xs ${
-                            rowInRange
-                              ? "bg-primary/15 text-foreground"
-                              : "bg-muted/30 text-muted-foreground"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            aria-label={gt`Select row ${{ row: rowIndex + 1 }}`}
-                            onClick={() => {
-                              setEditingCell(null);
-                              setSelection({
-                                anchor: { row: rowIndex, col: 0 },
-                                focus: { row: rowIndex, col: Math.max(0, loadedColumnCount - 1) },
-                              });
-                              gridContainerRef.current?.focus({ preventScroll: true });
-                            }}
-                            className="block size-full px-2 py-1 hover:bg-accent"
+                </thead>
+                <tbody>
+                  {rowDescriptors.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={columnDescriptors.length + (canManage ? 2 : 1)}
+                        className="p-4 text-center text-muted-foreground"
+                      >
+                        <T>This sheet is empty. Click Add row to insert data.</T>
+                      </td>
+                    </tr>
+                  ) : (
+                    rowDescriptors.map(({ index: rowIndex, rowKey }) => {
+                      const rowInRange =
+                        selectedRange !== null &&
+                        rowIndex >= selectedRange.top &&
+                        rowIndex <= selectedRange.bottom;
+                      return (
+                        <tr key={rowKey} className="hover:bg-muted/20">
+                          <td
+                            className={`border-e border-b border-border p-0 text-center font-mono text-2xs ${
+                              rowInRange
+                                ? "bg-primary/15 text-foreground"
+                                : "bg-muted/30 text-muted-foreground"
+                            }`}
                           >
-                            {rowIndex + 1}
-                          </button>
-                        </td>
-                        {columnDescriptors.map(({ index: colIndex, letter }) => {
-                          const isFocused =
-                            selectedCell?.row === rowIndex && selectedCell?.col === colIndex;
-                          const isInRange =
-                            selectedRange !== null &&
-                            rowIndex >= selectedRange.top &&
-                            rowIndex <= selectedRange.bottom &&
-                            colIndex >= selectedRange.left &&
-                            colIndex <= selectedRange.right;
-                          const isEditing =
-                            editingCell?.row === rowIndex && editingCell?.col === colIndex;
-                          const isDirty = dirtyEdits[editMapKey(rowIndex, colIndex)] !== undefined;
-                          const hasFormula =
-                            loaded.formulas[cellAddressKey(rowIndex, colIndex)] !== undefined;
-                          const cellText = displayCellValue(rowIndex, colIndex);
-                          const cellRawInput = displayCellInput(rowIndex, colIndex);
-                          const cellLink = !isEditing
-                            ? parseCellHyperlink(cellText, cellRawInput)
-                            : null;
-                          return (
-                            <td
-                              key={`${rowKey}:${letter}`}
-                              role="gridcell"
-                              aria-selected={isInRange}
-                              onPointerDown={(event) => {
-                                if (event.button !== 0 || isEditing) return;
-                                if (editingCell) {
-                                  setEditingCell(null);
-                                  setEditRestore(null);
-                                }
-                                const addr: CellAddr = { row: rowIndex, col: colIndex };
-                                if (event.shiftKey && selection) {
-                                  setSelection({ anchor: selection.anchor, focus: addr });
-                                } else {
-                                  setSelection({ anchor: addr, focus: addr });
-                                  draggingSelectionRef.current = true;
-                                }
+                            <button
+                              type="button"
+                              aria-label={gt`Select row ${{ row: rowIndex + 1 }}`}
+                              onClick={() => {
+                                setEditingCell(null);
+                                setSelection({
+                                  anchor: { row: rowIndex, col: 0 },
+                                  focus: { row: rowIndex, col: Math.max(0, loadedColumnCount - 1) },
+                                });
                                 gridContainerRef.current?.focus({ preventScroll: true });
                               }}
-                              onPointerEnter={() => {
-                                if (!draggingSelectionRef.current) return;
-                                setSelection((prev) =>
-                                  prev
-                                    ? {
-                                        anchor: prev.anchor,
-                                        focus: { row: rowIndex, col: colIndex },
-                                      }
-                                    : {
-                                        anchor: { row: rowIndex, col: colIndex },
-                                        focus: { row: rowIndex, col: colIndex },
-                                      },
-                                );
-                              }}
-                              onDoubleClick={() => {
-                                if (canManage && !busy) {
-                                  beginInlineEdit({ row: rowIndex, col: colIndex });
-                                } else if (cellLink) {
-                                  ownerWindow.open(cellLink.url, "_blank", "noopener,noreferrer");
-                                }
-                              }}
-                              className={`border-e border-b border-border p-0 ${
-                                isFocused
-                                  ? "ring-2 ring-inset ring-primary"
-                                  : isInRange
-                                    ? "bg-primary/10"
-                                    : ""
-                              } ${isDirty ? "bg-warning/10" : hasFormula && !isInRange ? "bg-info/5" : ""}`}
+                              className="block size-full px-2 py-1 hover:bg-accent"
                             >
-                              {isEditing ? (
-                                <input
-                                  type="text"
-                                  autoFocus
-                                  readOnly={!canManage || busy}
-                                  aria-label={gt`Cell ${{ cell: cellAddressKey(rowIndex, colIndex) }}`}
-                                  value={cellRawInput}
-                                  onChange={(event) =>
-                                    setCellDraft(rowIndex, colIndex, event.target.value)
-                                  }
-                                  onBlur={() => commitInlineEdit()}
-                                  onKeyDown={(event) => {
-                                    if (event.key === "Enter") {
-                                      event.preventDefault();
-                                      commitInlineEdit({
-                                        rowDelta: event.shiftKey ? -1 : 1,
-                                        colDelta: 0,
-                                      });
-                                    } else if (event.key === "Tab") {
-                                      event.preventDefault();
-                                      commitInlineEdit({
-                                        rowDelta: 0,
-                                        colDelta: event.shiftKey ? -1 : 1,
-                                      });
-                                    } else if (event.key === "Escape") {
-                                      event.preventDefault();
-                                      event.stopPropagation();
-                                      cancelInlineEdit();
-                                    }
-                                  }}
-                                  className="w-full bg-background px-2 py-1 text-xs text-foreground outline-none select-text"
-                                />
-                              ) : cellLink ? (
-                                <div className="flex min-h-6 items-center gap-1 px-2 py-1 text-xs">
-                                  <a
-                                    href={cellLink.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    onClick={(event) => event.stopPropagation()}
-                                    onPointerDown={(event) => event.stopPropagation()}
-                                    className="min-w-0 truncate text-primary underline decoration-primary/50 hover:decoration-primary"
-                                  >
-                                    {cellLink.label}
-                                  </a>
-                                  <ExternalLinkIcon
-                                    className="size-2.5 shrink-0 text-primary/70"
-                                    aria-hidden
-                                  />
-                                </div>
-                              ) : (
-                                <div className="min-h-6 truncate px-2 py-1 text-xs text-foreground">
-                                  {cellText}
-                                </div>
-                              )}
-                            </td>
-                          );
-                        })}
-                        {canManage ? (
-                          <td className="border-b border-border px-1 py-0.5 text-center">
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              disabled={busy}
-                              aria-label={gt`Delete row ${{ row: rowIndex + 1 }}`}
-                              onClick={() => void handleDeleteRow(rowIndex)}
-                            >
-                              <Trash2Icon className="size-3" />
-                            </Button>
+                              {rowIndex + 1}
+                            </button>
                           </td>
-                        ) : null}
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                          {columnDescriptors.map(({ index: colIndex, letter }) => {
+                            const isFocused =
+                              selectedCell?.row === rowIndex && selectedCell?.col === colIndex;
+                            const isInRange =
+                              selectedRange !== null &&
+                              rowIndex >= selectedRange.top &&
+                              rowIndex <= selectedRange.bottom &&
+                              colIndex >= selectedRange.left &&
+                              colIndex <= selectedRange.right;
+                            const isEditing =
+                              editingCell?.row === rowIndex && editingCell?.col === colIndex;
+                            const isDirty =
+                              dirtyEdits[editMapKey(rowIndex, colIndex)] !== undefined;
+                            const hasFormula =
+                              loaded.formulas[cellAddressKey(rowIndex, colIndex)] !== undefined;
+                            const cellText = displayCellValue(rowIndex, colIndex);
+                            const cellRawInput = displayCellInput(rowIndex, colIndex);
+                            const cellLink = !isEditing
+                              ? parseCellHyperlink(cellText, cellRawInput)
+                              : null;
+                            return (
+                              <td
+                                key={`${rowKey}:${letter}`}
+                                role="gridcell"
+                                aria-selected={isInRange}
+                                onPointerDown={(event) => {
+                                  if (event.button !== 0 || isEditing) return;
+                                  if (editingCell) {
+                                    setEditingCell(null);
+                                    setEditRestore(null);
+                                  }
+                                  const addr: CellAddr = { row: rowIndex, col: colIndex };
+                                  if (event.shiftKey && selection) {
+                                    setSelection({ anchor: selection.anchor, focus: addr });
+                                  } else {
+                                    setSelection({ anchor: addr, focus: addr });
+                                    draggingSelectionRef.current = true;
+                                  }
+                                  gridContainerRef.current?.focus({ preventScroll: true });
+                                }}
+                                onPointerEnter={() => {
+                                  if (!draggingSelectionRef.current) return;
+                                  setSelection((prev) =>
+                                    prev
+                                      ? {
+                                          anchor: prev.anchor,
+                                          focus: { row: rowIndex, col: colIndex },
+                                        }
+                                      : {
+                                          anchor: { row: rowIndex, col: colIndex },
+                                          focus: { row: rowIndex, col: colIndex },
+                                        },
+                                  );
+                                }}
+                                onDoubleClick={() => {
+                                  if (canManage && !busy) {
+                                    beginInlineEdit({ row: rowIndex, col: colIndex });
+                                  } else if (cellLink) {
+                                    ownerWindow.open(cellLink.url, "_blank", "noopener,noreferrer");
+                                  }
+                                }}
+                                className={`border-e border-b border-border p-0 ${
+                                  isFocused
+                                    ? "ring-2 ring-inset ring-primary"
+                                    : isInRange
+                                      ? "bg-primary/10"
+                                      : ""
+                                } ${isDirty ? "bg-warning/10" : hasFormula && !isInRange ? "bg-info/5" : ""}`}
+                              >
+                                {isEditing ? (
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    readOnly={!canManage || busy}
+                                    aria-label={gt`Cell ${{ cell: cellAddressKey(rowIndex, colIndex) }}`}
+                                    value={cellRawInput}
+                                    onChange={(event) =>
+                                      setCellDraft(rowIndex, colIndex, event.target.value)
+                                    }
+                                    onBlur={() => commitInlineEdit()}
+                                    onKeyDown={(event) => {
+                                      if (event.key === "Enter") {
+                                        event.preventDefault();
+                                        commitInlineEdit({
+                                          rowDelta: event.shiftKey ? -1 : 1,
+                                          colDelta: 0,
+                                        });
+                                      } else if (event.key === "Tab") {
+                                        event.preventDefault();
+                                        commitInlineEdit({
+                                          rowDelta: 0,
+                                          colDelta: event.shiftKey ? -1 : 1,
+                                        });
+                                      } else if (event.key === "Escape") {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        cancelInlineEdit();
+                                      }
+                                    }}
+                                    className="w-full bg-background px-2 py-1 text-xs text-foreground outline-none select-text"
+                                  />
+                                ) : cellLink ? (
+                                  <div className="flex min-h-6 items-center gap-1 px-2 py-1 text-xs">
+                                    <a
+                                      href={cellLink.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={(event) => event.stopPropagation()}
+                                      onPointerDown={(event) => event.stopPropagation()}
+                                      className="min-w-0 truncate text-primary underline decoration-primary/50 hover:decoration-primary"
+                                    >
+                                      {cellLink.label}
+                                    </a>
+                                    <ExternalLinkIcon
+                                      className="size-2.5 shrink-0 text-primary/70"
+                                      aria-hidden
+                                    />
+                                  </div>
+                                ) : (
+                                  <div className="min-h-6 truncate px-2 py-1 text-xs text-foreground">
+                                    {cellText}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          })}
+                          {canManage ? (
+                            <td className="border-b border-border px-1 py-0.5 text-center">
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                disabled={busy}
+                                aria-label={gt`Delete row ${{ row: rowIndex + 1 }}`}
+                                onClick={() => void handleDeleteRow(rowIndex)}
+                              >
+                                <Trash2Icon className="size-3" />
+                              </Button>
+                            </td>
+                          ) : null}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
             <div className="flex flex-wrap items-center gap-2">

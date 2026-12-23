@@ -1,8 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import { COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION } from "@t3tools/contracts";
+import {
+  COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION,
+  type DesktopBotDisplay,
+} from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import { openBotEnvironmentsAtom } from "../../../state/botProjects";
 import { usePrimaryEnvironmentId } from "../../../state/environments";
@@ -23,9 +26,52 @@ const openBotComputerUseStatesAtom = Atom.make((get) =>
       get(serverEnvironment.openbotClientComputer({ environmentId: env.environmentId, input: {} })),
       () => null,
     ),
+    remoteDesktop:
+      AsyncResult.getOrElse(
+        get(serverEnvironment.openbotExtensions({ environmentId: env.environmentId, input: {} })),
+        () => null,
+      )?.remoteDesktop ?? null,
     bots: AsyncResult.getOrElse(env.bots, () => null)?.bots ?? [],
   })),
 ).pipe(Atom.withLabel("web-openbot-computer-use-states"));
+
+function resolveActiveDisplayBounds(
+  displays: readonly DesktopBotDisplay[],
+  selectedDisplayId: string | null,
+  fallbackDisplaySize: { readonly width: number; readonly height: number } | null,
+): {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+} | null {
+  if (displays.length > 0) {
+    const matched =
+      (selectedDisplayId !== null
+        ? displays.find((display) => String(display.id) === selectedDisplayId)
+        : undefined) ??
+      displays.find((display) => display.main) ??
+      displays.find((display) => display.primary) ??
+      displays[0];
+    if (matched && matched.bounds.width > 0 && matched.bounds.height > 0) {
+      return {
+        x: matched.bounds.x,
+        y: matched.bounds.y,
+        width: matched.bounds.width,
+        height: matched.bounds.height,
+      };
+    }
+  }
+  if (fallbackDisplaySize && fallbackDisplaySize.width > 0 && fallbackDisplaySize.height > 0) {
+    return {
+      x: 0,
+      y: 0,
+      width: fallbackDisplaySize.width,
+      height: fallbackDisplaySize.height,
+    };
+  }
+  return null;
+}
 
 function DesktopComputerUseOverlayBridge() {
   const gt = useGT();
@@ -33,6 +79,28 @@ function DesktopComputerUseOverlayBridge() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const runComputerUseAction = useAtomCommand(serverEnvironment.openbotComputerUseAction);
   const runClientComputerAction = useAtomCommand(serverEnvironment.openbotClientComputerAction);
+  const [displays, setDisplays] = useState<readonly DesktopBotDisplay[]>([]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track live Electron display geometry from botPanels so the CUA overlay targets real active display bounds.
+  useEffect(() => {
+    const botPanels = window.desktopBridge?.botPanels;
+    if (!botPanels) return;
+    let active = true;
+    const refresh = () => {
+      void botPanels.displays().then(
+        (screens) => {
+          if (active) setDisplays(screens.displays);
+        },
+        () => undefined,
+      );
+    };
+    refresh();
+    const unsubscribe = botPanels.onDisplaysChanged(refresh);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   const activeHostEntry =
     entries.find(
@@ -80,6 +148,20 @@ function DesktopComputerUseOverlayBridge() {
   );
   const overlayActive = activeHostEntry !== null || activeRemoteSessions.length > 0;
   const overlayTargetApp = activeHostEntry?.snapshot?.targetApp ?? null;
+  const selectedDisplayId = activeHostEntry?.remoteDesktop?.selectedDisplayId ?? null;
+  const clientDeviceDisplays = entries.flatMap((entry) =>
+    (entry.clientComputer?.devices ?? []).flatMap((device) => device.displays ?? []),
+  );
+  const fallbackClientDisplay =
+    clientDeviceDisplays.find((display) => display.primary) ?? clientDeviceDisplays[0] ?? null;
+  // Pass real active display bounds for full-screen CUA; leave bounds null when locked to a targetApp so main tracks the live moving window.
+  const activeBounds =
+    overlayActive && !overlayTargetApp
+      ? resolveActiveDisplayBounds(displays, selectedDisplayId, fallbackClientDisplay)
+      : null;
+  const activeBoundsKey = activeBounds
+    ? `${activeBounds.x},${activeBounds.y},${activeBounds.width},${activeBounds.height}`
+    : "";
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize native Electron highlight overlay and single system tray menu with global Computer Use state and active sessions.
   useEffect(() => {
@@ -94,14 +176,25 @@ function DesktopComputerUseOverlayBridge() {
           };
         })
       : [];
+    const bounds = activeBoundsKey
+      ? (() => {
+          const [x, y, width, height] = activeBoundsKey.split(",").map(Number);
+          return Number.isFinite(x) &&
+            Number.isFinite(y) &&
+            Number.isFinite(width) &&
+            Number.isFinite(height)
+            ? { x: x!, y: y!, width: width!, height: height! }
+            : null;
+        })()
+      : null;
     void botPanels.command({
       type: "computerUseOverlay",
       active: overlayActive,
       targetApp: overlayTargetApp,
-      bounds: null,
+      bounds,
       sessions,
     });
-  }, [hasAnySnapshot, overlayActive, overlayTargetApp, overlaySessionsKey]);
+  }, [hasAnySnapshot, overlayActive, overlayTargetApp, overlaySessionsKey, activeBoundsKey]);
 
   const handleEmergencyStop = useEffectEvent((agentId?: string) => {
     const targetAgentId = agentId?.trim() || null;

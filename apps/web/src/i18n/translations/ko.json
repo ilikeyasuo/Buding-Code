@@ -240,6 +240,7 @@
   "01f591cca48d38b4": "편집기를 새 API로 업그레이드하기",
   "01fbee32560fd36f": "레이블 제거함",
   "0209fe80b56525fa": "No linked servers configured yet.",
+  "964c6a9fa9c10179": "Third-Party MCP Server Access (RBAC)",
   "020ad88a80ac8aa5": [
     ["account"],
     "(으)로 연결됨 · 아직 연결된 프로젝트가 없습니다. 이슈 목록을 보려면 프로젝트를 Jira 프로젝트에 연결하세요."
@@ -616,6 +617,7 @@
   "055397924b82a7fb": "Could not update the channel.",
   "055d31a92a3431ab": [["projects"], " · ", ["environments"]],
   "055ee2b070db4f97": "피드백 보내기",
+  "0ea40bd142176cd9": "Close pop-out",
   "0560ebfc532595a2": "Start with Boss A to oversee your projects and spin up dedicated role teams in one sentence, or pick any standard engineering role below.",
   "05687ad16a38bd2d": "풀 리퀘스트 병합 스쿼시 리베이스 마지막 선택",
   "05692a3eebb4c9d1": "MCP OAuth 콜백을 수신했습니다",
@@ -846,6 +848,7 @@
   "0763552418368d2a": "열린 대시보드 페이지",
   "0765135698602fa1": "위도",
   "077205f7885739ca": ["Send feedback or ask ", ["agent"], " to update this page…"],
+  "e1de35a22b52ea96": "Model for page refresh and feedback",
   "077259073ec2e2e7": "아직 예약된 작업 없음",
   "0785604fd303f9fd": [["count"], "시간마다"],
   "0785d19a6f4077ec": "주황색",
@@ -8494,6 +8497,22 @@
   "2ead2468bc3f10ab": "Could not send approval response.",
   "dbc1403735a55804": "Submitting decision…",
   "594d3241c4247f16": "Media model",
+  "0b1af444ea9c171f": "Choose model…",
+  "4e7e60c5a95f4842": ["Media settings: ", ["value"]],
+  "5f57f3ac58f21b31": "Mode",
+  "aa3157c9e84e34ba": "Transparent background",
+  "54faa96386bef1fd": "Batch takes",
+  "85852bd4b2665f53": "Estimate cost",
+  "c02b43ef03fa985c": "Generated takes",
+  "5de178c0c38393d6": "Video composer",
+  "5729e09740fe0a60": "Image composer",
+  "08fdbb55c3e2c3fe": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " takes"
+  ],
   "d1048ca11e041a74": [
     "Approval requested by ",
     {
@@ -8511,6 +8530,33 @@
     },
     " 크레딧"
   ],
+  "3ee9f5e88e327989": "Credits unavailable",
+  "de4700b6798897ea": "Reference inputs",
+  "6af3b30604820829": "Models",
+  "84170b19fab51ab0": "Custom dimensions (px)",
+  "473eeef1e20fe572": "Transparent background",
+  "4db0ebc1049b5ce5": [
+    "Generate ×",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5ed8dee5d0dc0a58": "Generate",
+  "75832934d5cc6286": [
+    "Takes (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "9d09a11ff4697af5": "Expand",
   "5b41f9020954dc84": [
     "이 단계에 사용할 수 있는 개인 잔액이 ",
     {
@@ -8686,6 +8732,7 @@
   "dceb9f6689b20e74": "오류",
   "008c234126fecfe1": "단계",
   "47b22fde4f71da36": "일치하는 스팬이 없습니다",
+  "7d29e49ea13570d7": "Recent replies",
   "44d69927a8fbc618": "받아쓰기 언어",
   "44d7113eb4f526a3": [
     "Host: ",
@@ -9704,6 +9751,19 @@
   "4bfb3ba9eef46659": "테이블",
   "4bfcc5874edbfbc4": "부하 분산",
   "4bfe603b7dcac995": "연결",
+  "a8978fc1f8e1eb5c": "Narrator",
+  "8ad2986aa144ad48": "Conversational",
+  "2a85011d1c2b1a55": "Cinematic",
+  "c1df3b24390bc974": "First",
+  "c8edf3590aa5633e": "Last",
+  "9d349f6b480173bd": "Video composer",
+  "6bbd9ea03ffa2d0e": "Image composer",
+  "4cb685803a33d7c7": "Reference inputs",
+  "9aa78403141723bd": ["Click to cycle frame role for ", ["name"]],
+  "00d6f0703cc34fb8": "Video prompt",
+  "caa00886fb823915": "Image prompt",
+  "cf8f619525975b7d": "Describe the motion, camera movement, and scene…",
+  "73431b9c26a6c80b": "Describe the image to generate…",
   "4c021f76b1e2d51b": [
     [
       "count",
@@ -11611,6 +11671,11 @@
   "e76998017eb2c3e7": "Automatically archive inactive bot threads to keep agent workspaces clean.",
   "7bb3da4aae3ac3d2": "Run sweep now",
   "0846be9859422699": "Save policy",
+  "68e1a505a3d7eda5": "Default access (everyone)",
+  "cf3a32e1fb69c439": "No bots available on this environment.",
+  "e105a8b7f485540b": "Every bot on this host may invoke this server.",
+  "a2b2a0ae0a5a6434": "Role & member overrides",
+  "17e0124a63ac80f9": "No role or member overrides. Everyone uses the default level above.",
   "1d2ddf7fc8adb064": "Enable automatic idle thread archiving",
   "284c47dff876f9f2": "Archive after idle days (1–365)",
   "ec8d56ac8c02debb": "Max open threads per bot (5–500)",
@@ -12588,6 +12653,7 @@
   "668fb6a958fc31ba": "군말 제거",
   "66900542779613c5": ["\"", ["font"], "\"은(는) 고정폭 글꼴이 아닙니다"],
   "6692a969ad185d9e": "확인 요청을 닫을 수 없습니다",
+  "eb84517c95dccad2": "Submit",
   "6695b76e97426e7a": "스레드가 고정 섹션에서 빠집니다.",
   "669c523c18fcea29": [
     [
@@ -20268,6 +20334,7 @@
   "a64cd4ce499fb678": "사용",
   "7f39495e52b98d11": "채널, 메시지, 봇 DM, 작업 스레드, 파일, 첨부 파일 및 루틴 전체를 검색하려면 입력을 시작하세요.",
   "870561906726e7b1": "접근 불가",
+  "68caf3ac51881d9a": "Use",
   "559b9c2584333c37": "보기",
   "86a99c2fdac34df7": "관리",
   "5c695edfd5abe2bf": "Updated plan continuation limit",
@@ -20336,6 +20403,18 @@
       "v": "v"
     }
   ],
+  "d4cb60d279a2366f": "Control which roles, members, and bots can use or manage each configured third-party MCP server.",
+  "66b2c4027022fc83": "Add server rule",
+  "25ef90f182112194": "No third-party MCP servers configured yet. Add an MCP server in Tools or enter a server ID above to configure access rules.",
+  "7363ef85bdb09031": [
+    "You: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "853535ea067bda06": "Custom policy",
+  "e09a36ef3ffd9115": "Unsaved",
   "7ebc0dae25ba66dc": "Save access",
   "ba0bfbde996c10de": "Default access (Everyone)",
   "1dd405c70138af0a": "No bots registered on this host yet.",
@@ -20576,6 +20655,7 @@
   "0595d8fe13735b45": [["range"], " 복사됨"],
   "5f35ba1b9cea221a": "Bot workspace",
   "ded19836e94fd193": "Relative path to .xlsx file (e.g. reports/budget.xlsx)",
+  "a66015eaebd1c004": "Spreadsheet view mode",
   "8a417426ab26d6c9": ["Formula or value for cell ", ["cell"]],
   "98e9769cfa79ae03": "Enter value or formula (=SUM(A1:A5))",
   "1b09847cba6ce80f": "모든 셀 선택",
@@ -20609,6 +20689,8 @@
     },
     " cols"
   ],
+  "de0698240cf48a86": "Styled",
+  "01447c9fa5d431e8": "Grid",
   "3ffb44e31ade0d2e": "Add row",
   "d4d700558808e357": "위에 행 삽입",
   "86fe59227d57a969": "열 삽입",
@@ -20956,6 +21038,7 @@
   "a98430e73239726f": "프로젝트 추가",
   "a9858ffe9d15995e": "Leave blank to keep existing key",
   "a994151152d2472b": "No bot available to update this page",
+  "1b5f9a014d0b214f": ["Opened refresh draft with ", ["agent"]],
   "a995ac8a302b6845": "색 및 테마",
   "a9985abc10c7d5b5": "실행 파일은 필수입니다.",
   "a99a4d9b381db58c": "일부 환경에서 Expo 호스트가 저장되지 않았습니다",
@@ -21177,6 +21260,8 @@
   "362b7799d9c8c177": "창 분리",
   "e709cf1dd528b8b6": "Dock에서 제거",
   "8d712634891e2eb5": "Dock에 유지",
+  "20777780965db5ba": "Disable edge strip",
+  "0f46eb9534d81270": "Collapse to edge strip",
   "aba7671e39196e96": "T3 Connect 환경을 불러올 수 없습니다",
   "aba7794d3615402e": ["토큰 ", ["tokens"], "개의 가격을 알 수 없습니다"],
   "abac141768d80661": "계속 편집",
@@ -24495,6 +24580,8 @@
   "c69ca82ad4a29793": "계좌 이체",
   "c69da6dbee24f395": "질문함",
   "c6a197edb8699a23": ["Sent feedback to ", ["agent"]],
+  "40a26763f7ecc755": "Could not open pop-out window",
+  "fee72a0973e7164c": "Selected text",
   "c6a62a801b7b9054": "기본 브랜치에 푸시할까요?",
   "c6ab5df45811c818": "삭제",
   "c6acf88eaa6bb6a3": "페어링 코드를 입력하세요.",
@@ -25411,6 +25498,8 @@
   "ce02217e83bceb77": "이 디스크 이미지가 손상되었습니다.",
   "ce06b7428ff19084": "This page has no content yet.",
   "4d25254b06677a81": "해결",
+  "462f73fb87c74f97": "Ask about selection",
+  "76e1cf48bb53d3d1": "Pin quote",
   "acea4dc4bc8f7c81": "공간 댓글 핀 추가",
   "6ba55c3b8e8d2351": "핀 놓기",
   "ce06f2664d54ec51": ["모델 슬러그는 ", ["max"], "자 이하여야 합니다."],
@@ -27071,6 +27160,7 @@
   "daaf231245542f3e": "미리 보기 브라우저에서 페이지 열기",
   "daafb41c2b3c066f": "작업 영역 파일에 있음",
   "daafcd8343c662a4": "오래됨",
+  "bf78a8ec935d8566": "Pop out",
   "56165ac6a361e78b": "공개 링크 복사",
   "dab69f6cfba4d487": "직접 페어링하려면 이 환경의 Bud Code를 업데이트하세요.",
   "dabb89229d3981c7": "Xcode는 설치되어 있지만 사용 가능한 iOS 시뮬레이터가 없습니다. Xcode 설정 → Components에서 런타임을 설치하세요.",
@@ -27286,6 +27376,8 @@
   "dc86c8aff6df73a3": ["현재 프로젝트에서 새 스레드: Shift+클릭(", ["shortcut"], ")"],
   "dc87902396b8ade4": "문자, 숫자, '-', '_'.",
   "dc921bb502b69a4f": "Unread replies",
+  "a01d5b799bc00518": "Disable edge strip",
+  "a9316a8a8795e218": "Collapse to edge strip",
   "dc9a0b68d101e904": "이미 연결되어 있습니다. 다시 연결하면 선택한 액세스 권한으로 갱신됩니다.",
   "dca14d90e7fef651": ["스레드를 불러올 수 없습니다: ", ["cause"]],
   "dca8f89a23f9ac8b": "No messaging connections configured yet.",
@@ -27313,6 +27405,8 @@
   "dce445a544fbf185": "All messages and files of this channel go, and the members forget them. You cannot undo this. The members, instructions, memories, routines, and tasks do not change.",
   "dce85eef4a49db6c": [["host"], "에서 Xcode와 iOS 시뮬레이터를 사용할 수 있습니다."],
   "dcf55cd38bb08261": "Add a bot or channel to get started.",
+  "e109017c3d3a4664": "Edge strip",
+  "a9520b7cea31d73f": "Shelf",
   "dcf7fd3cc178c7d3": "작업 일시 중지됨",
   "dcfb78b72269e855": [["duration"], " 동안 계속함"],
   "dd01bbc535f0b6b5": "Message the channel",
@@ -28342,6 +28436,14 @@
   "e78e2b3c49707388": "연결되지 않음",
   "e78f574e0e98f656": "터미널 숨기기",
   "e7900751e2742393": ["Toggle linked server ", ["name"]],
+  "1dc8d58b1ec85814": "Add rule for MCP server ID (e.g. github, linear)",
+  "e846fda3a68c7693": "MCP server ID for access rule",
+  "e6c40b45fda25772": ["Default access for ", ["server"]],
+  "9ac65d8dc2cd58f0": ["Access level for ", ["role"]],
+  "c96f7fa56594dd10": ["Remove override for ", ["role"]],
+  "d51b3cf69eab8bf6": "Role or member ID (e.g. admin, viewer)",
+  "df1f14775adb1cdb": ["Role or member ID for ", ["server"]],
+  "85371380d6bfe1a0": ["Override level for ", ["server"]],
   "e79128045796685d": "사이드 패널",
   "e7948a6f2bea1555": "보관을 실행 취소하지 못했습니다",
   "e79772e814ec4365": [
@@ -29918,6 +30020,12 @@
   "f3f28e2408689268": "사용자 지정",
   "f3f29ccae09535b0": "백업 필요",
   "f3f8606fb1e16c74": "Could not remove linked server",
+  "5f5ab74353d89bb2": "Refreshed MCP server access rules",
+  "5e611c10dea68cd3": "Could not refresh MCP server access",
+  "d25e86426d30466a": ["Saved access policy for ", ["server"]],
+  "9f8da344a63dc2f2": "Could not save MCP server access policy",
+  "a2baf2d601df992b": ["Reset access policy for ", ["server"]],
+  "5b6d27c9d21718c4": "Could not reset MCP server access policy",
   "f41625bd9dbab266": "검토 준비 완료로 표시됨",
   "f41a5bab17ea98eb": "I'm ready to work with you. Pick a quick starter below or type your request directly.",
   "f41c35d5ff8f3efe": "보내지 않고 닫음",
@@ -30544,6 +30652,7 @@
   "7472e0c1c0ab5fb5": "Proton Pass 연결을 해제하시겠습니까? 봇이 더 이상 Proton Pass에서 로그인 정보를 읽을 수 없습니다.",
   "f94c2d5136c941af": "리소스 모니터 재시도에 실패했습니다.",
   "f94dba7dd80a7125": "Send feedback to update this page",
+  "50c5f751095dd276": "Default model",
   "f94fbc833a41a38e": [
     {
       "t": "span",

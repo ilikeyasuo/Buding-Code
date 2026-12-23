@@ -247,6 +247,7 @@
   "01f591cca48d38b4": "Actualizar el editor a la nueva API",
   "01fbee32560fd36f": "quitó una etiqueta",
   "0209fe80b56525fa": "No linked servers configured yet.",
+  "964c6a9fa9c10179": "Third-Party MCP Server Access (RBAC)",
   "020ad88a80ac8aa5": [
     "Conectado como ",
     ["account"],
@@ -627,6 +628,7 @@
   "055397924b82a7fb": "Could not update the channel.",
   "055d31a92a3431ab": [["projects"], " · ", ["environments"]],
   "055ee2b070db4f97": "Enviar comentarios",
+  "0ea40bd142176cd9": "Close pop-out",
   "0560ebfc532595a2": "Start with Boss A to oversee your projects and spin up dedicated role teams in one sentence, or pick any standard engineering role below.",
   "05687ad16a38bd2d": "pull request fusionar squash rebase último seleccionado",
   "05692a3eebb4c9d1": "Callback de OAuth MCP recibido",
@@ -863,6 +865,7 @@
   "0763552418368d2a": "Páginas del panel abiertas",
   "0765135698602fa1": "Latitud",
   "077205f7885739ca": ["Send feedback or ask ", ["agent"], " to update this page…"],
+  "e1de35a22b52ea96": "Model for page refresh and feedback",
   "077259073ec2e2e7": "Aún no hay tareas programadas",
   "0785604fd303f9fd": ["Cada ", ["count"], " h"],
   "0785d19a6f4077ec": "Naranja",
@@ -8781,6 +8784,22 @@
   "2ead2468bc3f10ab": "Could not send approval response.",
   "dbc1403735a55804": "Submitting decision…",
   "594d3241c4247f16": "Media model",
+  "0b1af444ea9c171f": "Choose model…",
+  "4e7e60c5a95f4842": ["Media settings: ", ["value"]],
+  "5f57f3ac58f21b31": "Mode",
+  "aa3157c9e84e34ba": "Transparent background",
+  "54faa96386bef1fd": "Batch takes",
+  "85852bd4b2665f53": "Estimate cost",
+  "c02b43ef03fa985c": "Generated takes",
+  "5de178c0c38393d6": "Video composer",
+  "5729e09740fe0a60": "Image composer",
+  "08fdbb55c3e2c3fe": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " takes"
+  ],
   "d1048ca11e041a74": [
     "Approval requested by ",
     {
@@ -8798,6 +8817,33 @@
     },
     " créditos"
   ],
+  "3ee9f5e88e327989": "Credits unavailable",
+  "de4700b6798897ea": "Reference inputs",
+  "6af3b30604820829": "Models",
+  "84170b19fab51ab0": "Custom dimensions (px)",
+  "473eeef1e20fe572": "Transparent background",
+  "4db0ebc1049b5ce5": [
+    "Generate ×",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5ed8dee5d0dc0a58": "Generate",
+  "75832934d5cc6286": [
+    "Takes (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "9d09a11ff4697af5": "Expand",
   "5b41f9020954dc84": [
     "Tu saldo personal tiene ",
     {
@@ -8973,6 +9019,7 @@
   "dceb9f6689b20e74": "errores",
   "008c234126fecfe1": "Paso",
   "47b22fde4f71da36": "No hay tramos coincidentes",
+  "7d29e49ea13570d7": "Recent replies",
   "44d69927a8fbc618": "Idioma de transcripción",
   "44d7113eb4f526a3": [
     "Host: ",
@@ -10018,6 +10065,19 @@
   "4bfb3ba9eef46659": "Tablas",
   "4bfcc5874edbfbc4": "Equilibrio de carga",
   "4bfe603b7dcac995": "Conexiones",
+  "a8978fc1f8e1eb5c": "Narrator",
+  "8ad2986aa144ad48": "Conversational",
+  "2a85011d1c2b1a55": "Cinematic",
+  "c1df3b24390bc974": "First",
+  "c8edf3590aa5633e": "Last",
+  "9d349f6b480173bd": "Video composer",
+  "6bbd9ea03ffa2d0e": "Image composer",
+  "4cb685803a33d7c7": "Reference inputs",
+  "9aa78403141723bd": ["Click to cycle frame role for ", ["name"]],
+  "00d6f0703cc34fb8": "Video prompt",
+  "caa00886fb823915": "Image prompt",
+  "cf8f619525975b7d": "Describe the motion, camera movement, and scene…",
+  "73431b9c26a6c80b": "Describe the image to generate…",
   "4c021f76b1e2d51b": [
     [
       "count",
@@ -12007,6 +12067,11 @@
   "e76998017eb2c3e7": "Automatically archive inactive bot threads to keep agent workspaces clean.",
   "7bb3da4aae3ac3d2": "Run sweep now",
   "0846be9859422699": "Save policy",
+  "68e1a505a3d7eda5": "Default access (everyone)",
+  "cf3a32e1fb69c439": "No bots available on this environment.",
+  "e105a8b7f485540b": "Every bot on this host may invoke this server.",
+  "a2b2a0ae0a5a6434": "Role & member overrides",
+  "17e0124a63ac80f9": "No role or member overrides. Everyone uses the default level above.",
   "1d2ddf7fc8adb064": "Enable automatic idle thread archiving",
   "284c47dff876f9f2": "Archive after idle days (1–365)",
   "ec8d56ac8c02debb": "Max open threads per bot (5–500)",
@@ -13043,6 +13108,7 @@
   "668fb6a958fc31ba": "Quitar muletillas",
   "66900542779613c5": ["\"", ["font"], "\" no es monoespaciada"],
   "6692a969ad185d9e": "No se pudo descartar la solicitud de confirmación",
+  "eb84517c95dccad2": "Submit",
   "6695b76e97426e7a": "Esto sacará el hilo de tu sección de fijados.",
   "669c523c18fcea29": [
     [
@@ -21008,6 +21074,7 @@
   "a64cd4ce499fb678": "Activado",
   "7f39495e52b98d11": "Empieza a escribir para buscar en canales, mensajes, mensajes directos de bots, hilos de tareas, archivos, adjuntos y rutinas.",
   "870561906726e7b1": "Sin acceso",
+  "68caf3ac51881d9a": "Use",
   "559b9c2584333c37": "Ver",
   "86a99c2fdac34df7": "Gestionar",
   "5c695edfd5abe2bf": "Updated plan continuation limit",
@@ -21076,6 +21143,18 @@
       "v": "v"
     }
   ],
+  "d4cb60d279a2366f": "Control which roles, members, and bots can use or manage each configured third-party MCP server.",
+  "66b2c4027022fc83": "Add server rule",
+  "25ef90f182112194": "No third-party MCP servers configured yet. Add an MCP server in Tools or enter a server ID above to configure access rules.",
+  "7363ef85bdb09031": [
+    "You: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "853535ea067bda06": "Custom policy",
+  "e09a36ef3ffd9115": "Unsaved",
   "7ebc0dae25ba66dc": "Save access",
   "ba0bfbde996c10de": "Default access (Everyone)",
   "1dd405c70138af0a": "No bots registered on this host yet.",
@@ -21323,6 +21402,7 @@
   "0595d8fe13735b45": ["Copiado: ", ["range"]],
   "5f35ba1b9cea221a": "Bot workspace",
   "ded19836e94fd193": "Relative path to .xlsx file (e.g. reports/budget.xlsx)",
+  "a66015eaebd1c004": "Spreadsheet view mode",
   "8a417426ab26d6c9": ["Formula or value for cell ", ["cell"]],
   "98e9769cfa79ae03": "Enter value or formula (=SUM(A1:A5))",
   "1b09847cba6ce80f": "Seleccionar todas las celdas",
@@ -21356,6 +21436,8 @@
     },
     " cols"
   ],
+  "de0698240cf48a86": "Styled",
+  "01447c9fa5d431e8": "Grid",
   "3ffb44e31ade0d2e": "Add row",
   "d4d700558808e357": "Insertar fila encima",
   "86fe59227d57a969": "Insertar columna",
@@ -21723,6 +21805,7 @@
   "a98430e73239726f": "Añadir proyecto",
   "a9858ffe9d15995e": "Leave blank to keep existing key",
   "a994151152d2472b": "No bot available to update this page",
+  "1b5f9a014d0b214f": ["Opened refresh draft with ", ["agent"]],
   "a995ac8a302b6845": "Colores y temas",
   "a9985abc10c7d5b5": "El ejecutable es obligatorio.",
   "a99a4d9b381db58c": "El host de Expo no se guardó en todos los entornos",
@@ -21959,6 +22042,8 @@
   "362b7799d9c8c177": "Desacoplar ventana",
   "e709cf1dd528b8b6": "Quitar del Dock",
   "8d712634891e2eb5": "Mantener en el Dock",
+  "20777780965db5ba": "Disable edge strip",
+  "0f46eb9534d81270": "Collapse to edge strip",
   "aba7671e39196e96": "No se pudieron cargar los entornos de T3 Connect",
   "aba7794d3615402e": [
     [
@@ -25461,6 +25546,8 @@
   "c69ca82ad4a29793": "Transferencia",
   "c69da6dbee24f395": "Preguntó",
   "c6a197edb8699a23": ["Sent feedback to ", ["agent"]],
+  "40a26763f7ecc755": "Could not open pop-out window",
+  "fee72a0973e7164c": "Selected text",
   "c6a62a801b7b9054": "¿Hacer push a la rama predeterminada?",
   "c6ab5df45811c818": "Eliminar",
   "c6acf88eaa6bb6a3": "Introduce un código de emparejamiento.",
@@ -26404,6 +26491,8 @@
   "ce02217e83bceb77": "Esta imagen de disco está dañada.",
   "ce06b7428ff19084": "This page has no content yet.",
   "4d25254b06677a81": "Resolver",
+  "462f73fb87c74f97": "Ask about selection",
+  "76e1cf48bb53d3d1": "Pin quote",
   "acea4dc4bc8f7c81": "Añadir pin de comentario espacial",
   "6ba55c3b8e8d2351": "Colocar pin",
   "ce06f2664d54ec51": ["Los slugs de modelo deben tener ", ["max"], " caracteres o menos."],
@@ -28135,6 +28224,7 @@
   "daaf231245542f3e": "Abrir una página en el navegador de vista previa",
   "daafb41c2b3c066f": "En el archivo del espacio de trabajo",
   "daafcd8343c662a4": "Desactualizada",
+  "bf78a8ec935d8566": "Pop out",
   "56165ac6a361e78b": "Copiar enlace público",
   "dab69f6cfba4d487": "Actualiza Bud Code en este entorno para emparejar directamente.",
   "dabb89229d3981c7": "Xcode está instalado, pero no hay ningún simulador de iOS disponible. Instala un runtime en Ajustes de Xcode → Components.",
@@ -28370,6 +28460,8 @@
   "dc86c8aff6df73a3": ["Nuevo hilo en el proyecto actual: Shift+clic (", ["shortcut"], ")"],
   "dc87902396b8ade4": "Letras, dígitos, '-' o '_'.",
   "dc921bb502b69a4f": "Unread replies",
+  "a01d5b799bc00518": "Disable edge strip",
+  "a9316a8a8795e218": "Collapse to edge strip",
   "dc9a0b68d101e904": "Ya está vinculado. Vincularlo de nuevo lo renueva con el acceso que elijas.",
   "dca14d90e7fef651": ["No se pudo cargar el hilo: ", ["cause"]],
   "dca8f89a23f9ac8b": "No messaging connections configured yet.",
@@ -28398,6 +28490,8 @@
   "dce445a544fbf185": "All messages and files of this channel go, and the members forget them. You cannot undo this. The members, instructions, memories, routines, and tasks do not change.",
   "dce85eef4a49db6c": ["Xcode y el simulador de iOS están disponibles en ", ["host"], "."],
   "dcf55cd38bb08261": "Add a bot or channel to get started.",
+  "e109017c3d3a4664": "Edge strip",
+  "a9520b7cea31d73f": "Shelf",
   "dcf7fd3cc178c7d3": "Tarea en pausa",
   "dcfb78b72269e855": ["Continuó durante ", ["duration"]],
   "dd01bbc535f0b6b5": "Message the channel",
@@ -29453,6 +29547,14 @@
   "e78e2b3c49707388": "Sin conexión",
   "e78f574e0e98f656": "Ocultar terminal",
   "e7900751e2742393": ["Toggle linked server ", ["name"]],
+  "1dc8d58b1ec85814": "Add rule for MCP server ID (e.g. github, linear)",
+  "e846fda3a68c7693": "MCP server ID for access rule",
+  "e6c40b45fda25772": ["Default access for ", ["server"]],
+  "9ac65d8dc2cd58f0": ["Access level for ", ["role"]],
+  "c96f7fa56594dd10": ["Remove override for ", ["role"]],
+  "d51b3cf69eab8bf6": "Role or member ID (e.g. admin, viewer)",
+  "df1f14775adb1cdb": ["Role or member ID for ", ["server"]],
+  "85371380d6bfe1a0": ["Override level for ", ["server"]],
   "e79128045796685d": "Panel lateral",
   "e7948a6f2bea1555": "No se pudo deshacer el archivado",
   "e79772e814ec4365": [
@@ -31095,6 +31197,12 @@
   "f3f28e2408689268": "personalizado",
   "f3f29ccae09535b0": "Copia necesaria",
   "f3f8606fb1e16c74": "Could not remove linked server",
+  "5f5ab74353d89bb2": "Refreshed MCP server access rules",
+  "5e611c10dea68cd3": "Could not refresh MCP server access",
+  "d25e86426d30466a": ["Saved access policy for ", ["server"]],
+  "9f8da344a63dc2f2": "Could not save MCP server access policy",
+  "a2baf2d601df992b": ["Reset access policy for ", ["server"]],
+  "5b6d27c9d21718c4": "Could not reset MCP server access policy",
   "f41625bd9dbab266": "Marcada como lista para revisión",
   "f41a5bab17ea98eb": "I'm ready to work with you. Pick a quick starter below or type your request directly.",
   "f41c35d5ff8f3efe": "Cerrado sin enviar",
@@ -31738,6 +31846,7 @@
   "7472e0c1c0ab5fb5": "¿Desconectar Proton Pass? Los bots ya no podrán leer inicios de sesión desde Proton Pass.",
   "f94c2d5136c941af": "Falló el reintento del monitor de recursos.",
   "f94dba7dd80a7125": "Send feedback to update this page",
+  "50c5f751095dd276": "Default model",
   "f94fbc833a41a38e": [
     "Nuevo hilo en",
     " ",

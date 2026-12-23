@@ -1,10 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
+  DEFAULT_OPENBOT_MCP_SERVER_ACCESS,
   OPENBOT_MCP_ACCESS_ACTIONS,
+  OPENBOT_MCP_SERVER_ACCESS_LEVELS,
   type EnvironmentId,
   type OpenBotMcpAccessConnection,
   type OpenBotMcpAccessPermissionAction,
+  type OpenBotMcpServerAccess,
+  type OpenBotMcpServerAccessLevel,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -13,7 +17,10 @@ import {
   KeyRoundIcon,
   Link2Icon,
   PlusIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
   ServerIcon,
+  ShieldIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
@@ -40,6 +47,51 @@ interface CreatedKeyBanner {
 }
 
 const DEFAULT_ACTIONS: readonly OpenBotMcpAccessPermissionAction[] = ["tasks"];
+const BUILTIN_ROLE_KEYS = ["owner", "admin", "member", "viewer"] as const;
+
+function formatServerAccessLevelLabel(
+  level: OpenBotMcpServerAccessLevel,
+  gt: ReturnType<typeof useGT>,
+): string {
+  switch (level) {
+    case "none":
+      return gt`No access`;
+    case "use":
+      return gt`Use`;
+    case "manage":
+      return gt`Manage`;
+  }
+}
+
+function serverAccessBadgeVariant(
+  level: OpenBotMcpServerAccessLevel,
+): "outline" | "secondary" | "success" {
+  switch (level) {
+    case "none":
+      return "outline";
+    case "use":
+      return "secondary";
+    case "manage":
+      return "success";
+  }
+}
+
+function areServerAccessRulesEqual(
+  left: OpenBotMcpServerAccess,
+  right: OpenBotMcpServerAccess,
+): boolean {
+  if (left.everyone !== right.everyone) return false;
+  if ((left.agents === null) !== (right.agents === null)) return false;
+  if (left.agents !== null && right.agents !== null) {
+    if (left.agents.length !== right.agents.length) return false;
+    const rightSet = new Set(right.agents);
+    if (left.agents.some((id) => !rightSet.has(id))) return false;
+  }
+  const leftRoleKeys = Object.keys(left.roles);
+  const rightRoleKeys = Object.keys(right.roles);
+  if (leftRoleKeys.length !== rightRoleKeys.length) return false;
+  return leftRoleKeys.every((key) => left.roles[key] === right.roles[key]);
+}
 
 function formatActionLabel(
   action: OpenBotMcpAccessPermissionAction,
@@ -91,6 +143,10 @@ export function OpenBotMcpAccessSettings({
   const stateResult = useAtomValue(
     serverEnvironment.openbotMcpAccess({ environmentId, input: {} }),
   );
+  const envSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const extensionsResult = useAtomValue(
+    serverEnvironment.openbotExtensions({ environmentId, input: {} }),
+  );
   const canManage = useAtomValue(
     serverEnvironment.openbotMcpAccessAction.permissionAtom(environmentId),
   );
@@ -110,6 +166,16 @@ export function OpenBotMcpAccessSettings({
   const [createdInvite, setCreatedInvite] = useState<string | null>(null);
   const [redeemToken, setRedeemToken] = useState("");
   const [redeemName, setRedeemName] = useState("");
+  const [newRbacServerId, setNewRbacServerId] = useState("");
+  const [rbacDrafts, setRbacDrafts] = useState<Readonly<Record<string, OpenBotMcpServerAccess>>>(
+    {},
+  );
+  const [roleKeyDraftByServer, setRoleKeyDraftByServer] = useState<
+    Readonly<Record<string, string>>
+  >({});
+  const [roleLevelDraftByServer, setRoleLevelDraftByServer] = useState<
+    Readonly<Record<string, OpenBotMcpServerAccessLevel>>
+  >({});
   const [deepLinkInviteUrl, setDeepLinkInviteUrl] = useState<string | null>(null);
   const [deepLinkMcpAuth, setDeepLinkMcpAuth] = useState<{
     readonly code: string;
@@ -515,6 +581,121 @@ export function OpenBotMcpAccessSettings({
     } else {
       notifyActionFailure(res.cause, gt`Could not remove linked server`);
     }
+  };
+
+  const serverAccess = state.serverAccess;
+  const configuredMcpServerIds = Object.keys(envSettings?.mcpServers ?? {});
+  const serverAccessRuleIds = Object.keys(serverAccess?.servers ?? {});
+  const serverAccessMineIds = Object.keys(serverAccess?.mine ?? {});
+  const rbacServerIds = [
+    ...new Set([
+      ...configuredMcpServerIds,
+      ...serverAccessRuleIds,
+      ...serverAccessMineIds,
+      ...Object.keys(rbacDrafts),
+    ]),
+  ].sort((a, b) => a.localeCompare(b));
+
+  const orgMembers =
+    AsyncResult.getOrElse(extensionsResult, () => null)?.orgs.flatMap((org) => org.members) ?? [];
+  const suggestedRoleTargets: readonly { readonly id: string; readonly label: string }[] = [
+    ...BUILTIN_ROLE_KEYS.map((role) => ({ id: role, label: role })),
+    ...orgMembers.map((member) => ({
+      id: member.id,
+      label: member.displayName ? `${member.displayName} (${member.email})` : member.email,
+    })),
+  ];
+
+  const persistedRuleForServer = (serverId: string): OpenBotMcpServerAccess =>
+    serverAccess?.servers?.[serverId] ?? DEFAULT_OPENBOT_MCP_SERVER_ACCESS;
+
+  const currentRuleForServer = (serverId: string): OpenBotMcpServerAccess =>
+    rbacDrafts[serverId] ?? persistedRuleForServer(serverId);
+
+  const updateServerRuleDraft = (serverId: string, nextRule: OpenBotMcpServerAccess) => {
+    setRbacDrafts((prev) => ({
+      ...prev,
+      [serverId]: nextRule,
+    }));
+  };
+
+  const clearServerRuleDraft = (serverId: string) => {
+    setRbacDrafts((prev) => {
+      if (!(serverId in prev)) return prev;
+      const next = { ...prev };
+      delete next[serverId];
+      return next;
+    });
+  };
+
+  const handleRefreshServerAccess = async () => {
+    setBusy(true);
+    const res = await runAction({
+      environmentId,
+      input: { _tag: "getServerAccess" },
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      setRbacDrafts({});
+      toastManager.add({ type: "info", title: gt`Refreshed MCP server access rules` });
+    } else {
+      notifyActionFailure(res.cause, gt`Could not refresh MCP server access`);
+    }
+  };
+
+  const handleSaveServerAccess = async (serverId: string) => {
+    const rule = currentRuleForServer(serverId);
+    const revision = serverAccess?.revision ?? 0;
+    setBusy(true);
+    const res = await runAction({
+      environmentId,
+      input: {
+        _tag: "setServerAccess",
+        mcpServerId: serverId,
+        revision,
+        access: rule,
+      },
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      clearServerRuleDraft(serverId);
+      toastManager.add({
+        type: "success",
+        title: gt`Saved access policy for ${{ server: serverId }}`,
+      });
+    } else {
+      notifyActionFailure(res.cause, gt`Could not save MCP server access policy`);
+    }
+  };
+
+  const handleRemoveServerAccess = async (serverId: string) => {
+    setBusy(true);
+    const res = await runAction({
+      environmentId,
+      input: {
+        _tag: "removeServerAccess",
+        mcpServerId: serverId,
+      },
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      clearServerRuleDraft(serverId);
+      toastManager.add({
+        type: "info",
+        title: gt`Reset access policy for ${{ server: serverId }}`,
+      });
+    } else {
+      notifyActionFailure(res.cause, gt`Could not reset MCP server access policy`);
+    }
+  };
+
+  const handleAddServerRbacRule = () => {
+    const trimmed = newRbacServerId.trim();
+    if (!trimmed) return;
+    if (!(trimmed in rbacDrafts) && !serverAccess?.servers?.[trimmed]) {
+      updateServerRuleDraft(trimmed, { ...DEFAULT_OPENBOT_MCP_SERVER_ACCESS, roles: {} });
+    }
+    setNewRbacServerId("");
   };
 
   return renderSection(
@@ -1194,6 +1375,465 @@ export function OpenBotMcpAccessSettings({
                 </div>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      <div className="space-y-3 border-t border-border pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <ShieldIcon className="size-3.5 text-muted-foreground" />
+            <h3 className="text-xs font-semibold text-foreground">
+              <T>Third-Party MCP Server Access (RBAC)</T>
+            </h3>
+            {serverAccess ? (
+              <Badge size="sm" variant="outline">
+                <T>
+                  rev <Var>{serverAccess.revision}</Var>
+                </T>
+              </Badge>
+            ) : null}
+          </div>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={busy}
+            onClick={() => {
+              void handleRefreshServerAccess();
+            }}
+          >
+            <RefreshCwIcon className="size-3" />
+            <T>Refresh</T>
+          </Button>
+        </div>
+
+        <p className="text-xs text-muted-foreground">
+          <T>
+            Control which roles, members, and bots can use or manage each configured third-party MCP
+            server.
+          </T>
+        </p>
+
+        {canManage ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-44 flex-1">
+              <Input
+                size="compact"
+                font="mono"
+                value={newRbacServerId}
+                disabled={busy}
+                placeholder={gt`Add rule for MCP server ID (e.g. github, linear)`}
+                aria-label={gt`MCP server ID for access rule`}
+                onValueChange={(value) => setNewRbacServerId(value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    handleAddServerRbacRule();
+                  }
+                }}
+              />
+            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy || newRbacServerId.trim().length === 0}
+              onClick={handleAddServerRbacRule}
+            >
+              <PlusIcon className="size-3.5" />
+              <T>Add server rule</T>
+            </Button>
+          </div>
+        ) : null}
+
+        {rbacServerIds.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            <T>
+              No third-party MCP servers configured yet. Add an MCP server in Tools or enter a
+              server ID above to configure access rules.
+            </T>
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {rbacServerIds.map((serverId) => {
+              const persisted = persistedRuleForServer(serverId);
+              const rule = currentRuleForServer(serverId);
+              const hasStoredRule = Boolean(serverAccess?.servers?.[serverId]);
+              const isDirty =
+                serverId in rbacDrafts &&
+                (!hasStoredRule || !areServerAccessRulesEqual(rule, persisted));
+              const myLevel = serverAccess?.mine?.[serverId];
+              const roleEntries = Object.entries(rule.roles);
+              const draftRoleKey = roleKeyDraftByServer[serverId] ?? "";
+              const draftRoleLevel = roleLevelDraftByServer[serverId] ?? "use";
+              const allAgentsAllowed = rule.agents === null;
+              const allowedAgents = rule.agents ?? [];
+
+              const addRoleOverride = () => {
+                const key = draftRoleKey.trim();
+                if (!key) return;
+                updateServerRuleDraft(serverId, {
+                  ...rule,
+                  roles: { ...rule.roles, [key]: draftRoleLevel },
+                });
+                setRoleKeyDraftByServer((prev) => ({ ...prev, [serverId]: "" }));
+              };
+
+              return (
+                <div key={serverId} className="space-y-2.5 rounded-lg border border-border/70 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-xs font-medium text-foreground">
+                        {serverId}
+                      </span>
+                      {myLevel ? (
+                        <Badge size="sm" variant={serverAccessBadgeVariant(myLevel)}>
+                          <T>
+                            You: <Var>{formatServerAccessLevelLabel(myLevel, gt)}</Var>
+                          </T>
+                        </Badge>
+                      ) : null}
+                      {hasStoredRule ? (
+                        <Badge size="sm" variant="outline">
+                          <T>Custom policy</T>
+                        </Badge>
+                      ) : (
+                        <Badge size="sm" variant="outline">
+                          <T>Default</T>
+                        </Badge>
+                      )}
+                      {isDirty ? (
+                        <Badge size="sm" variant="warning">
+                          <T>Unsaved</T>
+                        </Badge>
+                      ) : null}
+                    </div>
+                    {canManage ? (
+                      <div className="flex items-center gap-1.5">
+                        {isDirty ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={busy}
+                            onClick={() => clearServerRuleDraft(serverId)}
+                          >
+                            <RotateCcwIcon className="size-3" />
+                            <T>Discard</T>
+                          </Button>
+                        ) : null}
+                        {hasStoredRule ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => {
+                              void handleRemoveServerAccess(serverId);
+                            }}
+                          >
+                            <Trash2Icon className="size-3" />
+                            <T>Reset</T>
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="xs"
+                          variant="default"
+                          disabled={busy || !isDirty}
+                          onClick={() => {
+                            void handleSaveServerAccess(serverId);
+                          }}
+                        >
+                          <T>Save policy</T>
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        <T>Default access (everyone)</T>
+                      </p>
+                      <Select
+                        value={rule.everyone}
+                        disabled={busy || !canManage}
+                        onValueChange={(nextLevel) => {
+                          if (
+                            nextLevel === "none" ||
+                            nextLevel === "use" ||
+                            nextLevel === "manage"
+                          ) {
+                            updateServerRuleDraft(serverId, { ...rule, everyone: nextLevel });
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          aria-label={gt`Default access for ${{ server: serverId }}`}
+                        >
+                          <SelectValue>
+                            {(val: string) =>
+                              val === "none" || val === "use" || val === "manage"
+                                ? formatServerAccessLevelLabel(val, gt)
+                                : val
+                            }
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {OPENBOT_MCP_SERVER_ACCESS_LEVELS.map((level) => (
+                            <SelectItem key={level} value={level}>
+                              {formatServerAccessLevelLabel(level, gt)}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-medium text-muted-foreground">
+                          <T>Allowed bots</T>
+                        </p>
+                        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-foreground">
+                          <Checkbox
+                            checked={allAgentsAllowed}
+                            disabled={busy || !canManage}
+                            onCheckedChange={(checked) => {
+                              updateServerRuleDraft(serverId, {
+                                ...rule,
+                                agents:
+                                  checked === true ? null : state.agents.map((agent) => agent.id),
+                              });
+                            }}
+                          />
+                          <span>
+                            <T>All bots</T>
+                          </span>
+                        </label>
+                      </div>
+                      {!allAgentsAllowed ? (
+                        state.agents.length === 0 ? (
+                          <p className="text-xs text-muted-foreground">
+                            <T>No bots available on this environment.</T>
+                          </p>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {state.agents.map((agent) => {
+                              const checked = allowedAgents.includes(agent.id);
+                              return (
+                                <label
+                                  key={agent.id}
+                                  className="flex cursor-pointer items-center gap-1.5 rounded-md border border-border/60 px-2 py-0.5 text-xs text-foreground"
+                                >
+                                  <Checkbox
+                                    checked={checked}
+                                    disabled={busy || !canManage}
+                                    onCheckedChange={(next) => {
+                                      const nextAgents =
+                                        next === true
+                                          ? allowedAgents.includes(agent.id)
+                                            ? allowedAgents
+                                            : [...allowedAgents, agent.id]
+                                          : allowedAgents.filter((id) => id !== agent.id);
+                                      updateServerRuleDraft(serverId, {
+                                        ...rule,
+                                        agents: nextAgents,
+                                      });
+                                    }}
+                                  />
+                                  <span>{agent.name}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          <T>Every bot on this host may invoke this server.</T>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 border-t border-border/60 pt-2">
+                    <p className="text-xs font-medium text-muted-foreground">
+                      <T>Role &amp; member overrides</T>
+                    </p>
+                    {roleEntries.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {roleEntries.map(([roleKey, level]) => (
+                          <div
+                            key={roleKey}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5"
+                          >
+                            <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                              {suggestedRoleTargets.find((target) => target.id === roleKey)
+                                ?.label ?? roleKey}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <div className="w-28">
+                                <Select
+                                  value={level}
+                                  disabled={busy || !canManage}
+                                  onValueChange={(nextLevel) => {
+                                    if (
+                                      nextLevel === "none" ||
+                                      nextLevel === "use" ||
+                                      nextLevel === "manage"
+                                    ) {
+                                      updateServerRuleDraft(serverId, {
+                                        ...rule,
+                                        roles: { ...rule.roles, [roleKey]: nextLevel },
+                                      });
+                                    }
+                                  }}
+                                >
+                                  <SelectTrigger
+                                    size="xs"
+                                    aria-label={gt`Access level for ${{ role: roleKey }}`}
+                                  >
+                                    <SelectValue>
+                                      {(val: string) =>
+                                        val === "none" || val === "use" || val === "manage"
+                                          ? formatServerAccessLevelLabel(val, gt)
+                                          : val
+                                      }
+                                    </SelectValue>
+                                  </SelectTrigger>
+                                  <SelectPopup>
+                                    {OPENBOT_MCP_SERVER_ACCESS_LEVELS.map((opt) => (
+                                      <SelectItem key={opt} value={opt}>
+                                        {formatServerAccessLevelLabel(opt, gt)}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectPopup>
+                                </Select>
+                              </div>
+                              {canManage ? (
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  disabled={busy}
+                                  aria-label={gt`Remove override for ${{ role: roleKey }}`}
+                                  onClick={() => {
+                                    const nextRoles = { ...rule.roles };
+                                    delete nextRoles[roleKey];
+                                    updateServerRuleDraft(serverId, {
+                                      ...rule,
+                                      roles: nextRoles,
+                                    });
+                                  }}
+                                >
+                                  <XIcon className="size-3" />
+                                </Button>
+                              ) : null}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        <T>No role or member overrides. Everyone uses the default level above.</T>
+                      </p>
+                    )}
+
+                    {canManage ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="min-w-36 flex-1">
+                          <Input
+                            size="compact"
+                            font="mono"
+                            value={draftRoleKey}
+                            disabled={busy}
+                            placeholder={gt`Role or member ID (e.g. admin, viewer)`}
+                            aria-label={gt`Role or member ID for ${{ server: serverId }}`}
+                            onValueChange={(value) =>
+                              setRoleKeyDraftByServer((prev) => ({ ...prev, [serverId]: value }))
+                            }
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                addRoleOverride();
+                              }
+                            }}
+                          />
+                        </div>
+                        <div className="w-28">
+                          <Select
+                            value={draftRoleLevel}
+                            disabled={busy}
+                            onValueChange={(nextLevel) => {
+                              if (
+                                nextLevel === "none" ||
+                                nextLevel === "use" ||
+                                nextLevel === "manage"
+                              ) {
+                                setRoleLevelDraftByServer((prev) => ({
+                                  ...prev,
+                                  [serverId]: nextLevel,
+                                }));
+                              }
+                            }}
+                          >
+                            <SelectTrigger
+                              size="xs"
+                              aria-label={gt`Override level for ${{ server: serverId }}`}
+                            >
+                              <SelectValue>
+                                {(val: string) =>
+                                  val === "none" || val === "use" || val === "manage"
+                                    ? formatServerAccessLevelLabel(val, gt)
+                                    : val
+                                }
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup>
+                              {OPENBOT_MCP_SERVER_ACCESS_LEVELS.map((opt) => (
+                                <SelectItem key={opt} value={opt}>
+                                  {formatServerAccessLevelLabel(opt, gt)}
+                                </SelectItem>
+                              ))}
+                            </SelectPopup>
+                          </Select>
+                        </div>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={busy || draftRoleKey.trim().length === 0}
+                          onClick={addRoleOverride}
+                        >
+                          <PlusIcon className="size-3" />
+                          <T>Add override</T>
+                        </Button>
+                      </div>
+                    ) : null}
+
+                    {canManage ? (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {suggestedRoleTargets
+                          .filter((target) => !(target.id in rule.roles))
+                          .slice(0, 8)
+                          .map((target) => (
+                            <Button
+                              key={target.id}
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() =>
+                                updateServerRuleDraft(serverId, {
+                                  ...rule,
+                                  roles: { ...rule.roles, [target.id]: draftRoleLevel },
+                                })
+                              }
+                            >
+                              + {target.label}
+                            </Button>
+                          ))}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
