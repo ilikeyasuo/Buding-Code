@@ -297,6 +297,33 @@ export const REMOTE_DESKTOP_MAX_SESSIONS = 4;
 export const REMOTE_DESKTOP_GRANT_TTL_MS = 60_000;
 export const REMOTE_DESKTOP_VIEWER_RECONNECT_GRACE_MS = 60_000;
 export const MAX_CLIPBOARD_BYTES = 1_048_576;
+export const OPENBOT_REMOTE_DESKTOP_SESSIONS_PREFIX = "/api/openbot/remote-screen/sessions";
+export const OPENBOT_REMOTE_DESKTOP_V1_SESSIONS_PREFIX = "/v1/remote-screen/sessions";
+
+export interface RemoteDesktopHttpProxyRequest {
+  readonly sessionId: string;
+  readonly route: string;
+  readonly search: string;
+  readonly method: string;
+  readonly headers: Readonly<Record<string, string | undefined>>;
+  readonly body: Uint8Array | null;
+  readonly pathPrefix?: string;
+}
+
+export interface RemoteDesktopHttpProxyResponse {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: Uint8Array;
+}
+
+export interface RemoteDesktopStreamUpgradeTarget {
+  readonly targetWsUrl: string;
+  readonly authHeader: string;
+  readonly slotUser: string;
+  readonly onOpen: () => void;
+  readonly onClose: () => void;
+}
+
 const REMOTE_DESKTOP_VIEWER_COOKIE = "openbotRemoteViewer";
 const MAC_SCREEN_WAKE_TIMEOUT_MS = 2_000;
 const MAC_SCREEN_WAKE_POLL_MS = 100;
@@ -3336,6 +3363,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   let remoteDesktopLastError: string | null = null;
   let remoteDesktopScope: Scope.Closeable | null = null;
   let pendingCreatePublicHttpBaseUrl: string | undefined;
+  let boundRdOriginResolver: (() => string | null) | null = null;
 
   interface ManagedRdSession {
     readonly id: string;
@@ -3349,6 +3377,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     viewerCookieHash: Buffer | null;
     grantExpirationFiber: Fiber.Fiber<void, never> | null;
     viewerAbsenceFiber: Fiber.Fiber<void, never> | null;
+    activeRelayStreams: number;
     readonly clientSockets: Set<NodeNet.Socket>;
     readonly upstreamSockets: Set<NodeNet.Socket>;
   }
@@ -3377,16 +3406,326 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     managed.upstreamSockets.clear();
   };
 
-  const isViewerAuthorized = (
-    req: NodeHttp.IncomingMessage,
+  const isViewerAuthorizedCookie = (
+    cookieHeader: string | undefined,
     managed: ManagedRdSession,
   ): boolean => {
-    const cookie = parseViewerCookie(req.headers.cookie, REMOTE_DESKTOP_VIEWER_COOKIE);
+    const cookie = parseViewerCookie(cookieHeader, REMOTE_DESKTOP_VIEWER_COOKIE);
     return Boolean(
       cookie &&
       managed.viewerCookieHash &&
       safeDigestEqual(secretSha256(cookie), managed.viewerCookieHash),
     );
+  };
+
+  const isViewerAuthorized = (req: NodeHttp.IncomingMessage, managed: ManagedRdSession): boolean =>
+    isViewerAuthorizedCookie(req.headers.cookie, managed);
+
+  const scheduleManagedViewerAbsence = (managed: ManagedRdSession): void => {
+    if (managed.viewerAbsenceFiber !== null) {
+      runForkService(Fiber.interrupt(managed.viewerAbsenceFiber));
+    }
+    managed.viewerAbsenceFiber = runForkService(
+      Effect.sleep(REMOTE_DESKTOP_VIEWER_RECONNECT_GRACE_MS).pipe(
+        Effect.andThen(
+          Effect.suspend(() =>
+            managedRdSessions.get(managed.id) === managed &&
+            managed.clientSockets.size === 0 &&
+            managed.activeRelayStreams === 0
+              ? remoteDesktopManager
+                  .disconnect(managed.id)
+                  .pipe(Effect.andThen(teardownManagedRdSession(managed.id, "session_expired")))
+              : Effect.void,
+          ),
+        ),
+        Effect.ignore,
+      ),
+    );
+  };
+
+  const handleRemoteDesktopHttpRequest = Effect.fn("OpenBot.extensionsRdHttpProxy")(function* (
+    input: RemoteDesktopHttpProxyRequest,
+  ): Effect.fn.Return<RemoteDesktopHttpProxyResponse> {
+    const plain = (status: number, text: string): RemoteDesktopHttpProxyResponse => ({
+      status,
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+      },
+      body: new TextEncoder().encode(text),
+    });
+
+    const managed = managedRdSessions.get(input.sessionId);
+    if (!managed) {
+      return plain(404, "Remote session not found.");
+    }
+    const method = input.method.toUpperCase();
+    const pathPrefix = (input.pathPrefix ?? OPENBOT_REMOTE_DESKTOP_SESSIONS_PREFIX).replace(
+      /\/+$/u,
+      "",
+    );
+    const sessionPath = `${pathPrefix}/${input.sessionId}`;
+    const runtimeState = effectiveRdRuntimeState();
+
+    if (input.route === "viewer" && method === "GET") {
+      if (!runtimeState) {
+        return plain(503, "Moonlight runtime is unavailable.");
+      }
+      const hostId = runtimeState.hostIds[managed.streamerSlot - 1] ?? runtimeState.hostId;
+      const target = `${sessionPath}/moonlight/stream.html?hostId=${encodeURIComponent(String(hostId))}&appId=${encodeURIComponent(String(runtimeState.desktopAppId))}`;
+      const html = `<!doctype html><meta charset="utf-8"><title>OpenBot Moonlight Remote</title><meta name="color-scheme" content="dark"><style>html,body{margin:0;width:100%;height:100%;background:#090b0c;color:#fff;font:14px system-ui}main{display:grid;place-items:center;height:100%}</style><main>Connecting…</main><script type="module">const grant=new URL(location.href).hash.slice(1);history.replaceState(null,"",location.pathname);const response=await fetch(${encodeJsonUnknown(`${sessionPath}/authorize`)},{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({grant})});if(!response.ok){document.querySelector("main").textContent="Remote access expired";const refused=()=>parent.postMessage(${encodeJsonUnknown({ source: "openbot-moonlight", type: "viewer-state", sessionId: input.sessionId, state: "error" })},"*");document.readyState==="complete"?refused():addEventListener("load",refused);throw new Error("grant rejected")}location.replace(${encodeJsonUnknown(target)});</script>`;
+      return {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "content-security-policy":
+            "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; style-src 'unsafe-inline'",
+          "cache-control": "no-store",
+        },
+        body: new TextEncoder().encode(html),
+      };
+    }
+
+    if (input.route === "authorize" && method === "POST") {
+      const rawBody = input.body ?? new Uint8Array();
+      if (rawBody.byteLength > 4096) {
+        return plain(413, "Viewer authorization is too large.");
+      }
+      const decoded = decodeViewerGrantRequest(Buffer.from(rawBody).toString("utf8"));
+      const grant = Option.isSome(decoded) ? decoded.value.grant : "";
+      if (
+        managed.viewerGrantUsed ||
+        clock.currentTimeMillisUnsafe() >= managed.grantExpiresAtMs ||
+        !grant ||
+        !safeDigestEqual(secretSha256(grant), managed.viewerGrantHash)
+      ) {
+        return plain(401, "Remote viewer grant is invalid.");
+      }
+      const cookie = NodeCrypto.randomBytes(32).toString("base64url");
+      managed.viewerGrantUsed = true;
+      if (managed.grantExpirationFiber !== null) {
+        runForkService(Fiber.interrupt(managed.grantExpirationFiber));
+        managed.grantExpirationFiber = null;
+      }
+      managed.viewerCookieHash = secretSha256(cookie);
+      scheduleManagedViewerAbsence(managed);
+      const forwardedProto = input.headers["x-forwarded-proto"]
+        ?.split(",")[0]
+        ?.trim()
+        .toLowerCase();
+      const cookiePolicy =
+        forwardedProto === "https" ? "; Secure; SameSite=None" : "; SameSite=Strict";
+      return {
+        status: 204,
+        headers: {
+          "set-cookie": `${REMOTE_DESKTOP_VIEWER_COOKIE}=${cookie}; HttpOnly${cookiePolicy}; Path=${sessionPath}/; Max-Age=86400`,
+          "cache-control": "no-store",
+        },
+        body: new Uint8Array(),
+      };
+    }
+
+    if (!isViewerAuthorizedCookie(input.headers["cookie"], managed)) {
+      return plain(401, "Remote viewer is not authorized.");
+    }
+    if (
+      managed.clientSockets.size === 0 &&
+      managed.activeRelayStreams === 0 &&
+      managed.viewerAbsenceFiber !== null
+    ) {
+      scheduleManagedViewerAbsence(managed);
+    }
+
+    if (input.route === "viewer-state" && method === "POST") {
+      const rawBody = input.body ?? new Uint8Array();
+      if (rawBody.byteLength <= MOONLIGHT_PROXY_MAX_BODY_BYTES && rawBody.byteLength > 0) {
+        const decoded = decodeViewerStateUpdate(Buffer.from(rawBody).toString("utf8"));
+        if (Option.isSome(decoded)) {
+          if (decoded.value.state === "connected") {
+            if (remoteDesktopLastError !== null) {
+              remoteDesktopLastError = null;
+              changed();
+            }
+          } else if (decoded.value.state === "error") {
+            if (decoded.value.noPicture === true && managedRdSessions.size === 1) {
+              const runtime = sunshineMoonlightRuntime;
+              if (runtime) {
+                runForkService(runtime.noPictureReceived().pipe(Effect.ignore));
+              }
+            }
+            if (!remoteDesktopLastError) {
+              remoteDesktopLastError =
+                decoded.value.message?.trim() || "Remote desktop stream failed.";
+              changed();
+            }
+          }
+        }
+      }
+      return { status: 204, headers: { "cache-control": "no-store" }, body: new Uint8Array() };
+    }
+
+    if (!input.route.startsWith("moonlight")) {
+      return plain(404, "Remote route not found.");
+    }
+
+    const upstreamPath = input.route.slice("moonlight".length) || "/";
+    if (upstreamPath === "/config.js") {
+      return {
+        status: 200,
+        headers: {
+          "content-type": "text/javascript; charset=utf-8",
+          "cache-control": "no-store",
+        },
+        body: new TextEncoder().encode(
+          `export default ${encodeJsonUnknown({
+            path_prefix: `${sessionPath}/moonlight`,
+            ice_servers: resolveRemoteDesktopIceServers(env),
+          })}`,
+        ),
+      };
+    }
+
+    if (upstreamPath === "/openbot-paste.js") {
+      return {
+        status: 200,
+        headers: {
+          "content-type": "text/javascript; charset=utf-8",
+          "cache-control": "no-store",
+        },
+        body: new TextEncoder().encode(
+          remoteDesktopStreamWatchScript(
+            managed.serverId,
+            managedRdSessions.size === 1 &&
+              sunshineMoonlightRuntime?.canSwitchToSoftwareEncoder() === true,
+          ) +
+            remoteDesktopKeyboardScript() +
+            remoteDesktopPasteScript(runtimePlatform),
+        ),
+      };
+    }
+
+    if (
+      (upstreamPath === "/openbot-paste" || upstreamPath === "/openbot-clipboard") &&
+      method === "POST"
+    ) {
+      const fetchSite = input.headers["sec-fetch-site"];
+      if (fetchSite !== undefined && fetchSite !== "same-origin") {
+        return plain(403, "Paste is not allowed.");
+      }
+      const rawBody = input.body ?? new Uint8Array();
+      if (rawBody.byteLength > MAX_CLIPBOARD_BYTES) {
+        return plain(413, "Pasted text is too large.");
+      }
+      const raw = Buffer.from(rawBody).toString("utf8");
+      if (raw.length > 0) {
+        let text = raw;
+        if (upstreamPath === "/openbot-paste") {
+          const parsed = yield* Effect.try({
+            try: () => parseJsonUnknown(raw) as { text?: unknown },
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (typeof parsed?.text === "string") text = parsed.text;
+        }
+        if (text.length > 0) {
+          effectiveClipboardWrite(text);
+        }
+      }
+      return { status: 204, headers: { "cache-control": "no-store" }, body: new Uint8Array() };
+    }
+
+    if (!runtimeState) {
+      return plain(503, "Moonlight runtime is unavailable.");
+    }
+    if (!allowedMoonlightProxyPath(upstreamPath)) {
+      return plain(404, "Moonlight route is not exposed.");
+    }
+
+    const slotUser = `openbot-remote-slot-${managed.streamerSlot}`;
+    const target = new URL(`${upstreamPath}${input.search}`, runtimeState.baseUrl);
+    const injectViewerScript = upstreamPath === "/stream.html" && method === "GET";
+    const upstream = yield* Effect.tryPromise({
+      try: (signal) =>
+        fetch(target, {
+          method,
+          headers: {
+            accept: input.headers["accept"] ?? "*/*",
+            ...(input.body && input.body.byteLength > 0
+              ? {
+                  "content-type": input.headers["content-type"] ?? "application/octet-stream",
+                }
+              : {}),
+            [runtimeState.authHeader]: slotUser,
+          },
+          ...(input.body && method !== "GET" && method !== "HEAD"
+            ? { body: Buffer.from(input.body) }
+            : {}),
+          redirect: "manual",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
+        }),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (!upstream) {
+      return plain(502, "Moonlight runtime request failed.");
+    }
+    const headers: Record<string, string> = {};
+    upstream.headers.forEach((value, key) => {
+      const lower = key.toLowerCase();
+      if (lower === "set-cookie" || lower === "transfer-encoding") return;
+      headers[lower] = value;
+    });
+    const rawBytes = new Uint8Array(
+      yield* Effect.tryPromise({
+        try: () => upstream.arrayBuffer(),
+        catch: () => new ArrayBuffer(0),
+      }).pipe(Effect.orElseSucceed(() => new ArrayBuffer(0))),
+    );
+    if (injectViewerScript && upstream.status === 200 && !headers["content-encoding"]) {
+      const html = Buffer.from(rawBytes)
+        .toString("utf8")
+        .replace("<head>", '<head><script type="module" src="openbot-paste.js"></script>');
+      const page = new TextEncoder().encode(html);
+      headers["content-length"] = String(page.byteLength);
+      return { status: 200, headers, body: page };
+    }
+    headers["content-length"] = String(rawBytes.byteLength);
+    return { status: upstream.status, headers, body: rawBytes };
+  });
+
+  const resolveRemoteDesktopStreamUpgrade = (input: {
+    readonly sessionId: string;
+    readonly search: string;
+    readonly cookieHeader: string | undefined;
+  }): RemoteDesktopStreamUpgradeTarget | null => {
+    const managed = managedRdSessions.get(input.sessionId);
+    const runtimeState = effectiveRdRuntimeState();
+    if (!managed || !isViewerAuthorizedCookie(input.cookieHeader, managed) || !runtimeState) {
+      return null;
+    }
+    const slotUser = `openbot-remote-slot-${managed.streamerSlot}`;
+    const target = new URL(`/api/host/stream${input.search}`, runtimeState.baseUrl);
+    target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
+    return {
+      targetWsUrl: target.toString(),
+      authHeader: runtimeState.authHeader,
+      slotUser,
+      onOpen: () => {
+        managed.activeRelayStreams += 1;
+        if (managed.viewerAbsenceFiber !== null) {
+          runForkService(Fiber.interrupt(managed.viewerAbsenceFiber));
+          managed.viewerAbsenceFiber = null;
+        }
+      },
+      onClose: () => {
+        managed.activeRelayStreams = Math.max(0, managed.activeRelayStreams - 1);
+        if (
+          managedRdSessions.get(managed.id) === managed &&
+          managed.clientSockets.size === 0 &&
+          managed.activeRelayStreams === 0
+        ) {
+          scheduleManagedViewerAbsence(managed);
+        }
+      },
+    };
   };
 
   const closeRemoteDesktopProxy = Effect.fn("OpenBot.extensionsCloseRdProxy")(function* () {
@@ -3992,11 +4331,13 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         : remoteDesktopDisplays;
     const displayId =
       runtimeState?.selectedDisplayId ?? selectedRemoteDisplayId ?? displays[0]?.id ?? null;
-    const proxyPort = runtimeState
-      ? yield* ensureRemoteDesktopProxy().pipe(
-          Effect.mapError((cause) => new RemoteWorkflowError({ cause })),
-        )
-      : null;
+    const boundOrigin = boundRdOriginResolver ? boundRdOriginResolver() : undefined;
+    const proxyPort =
+      runtimeState && boundRdOriginResolver === null
+        ? yield* ensureRemoteDesktopProxy().pipe(
+            Effect.mapError((cause) => new RemoteWorkflowError({ cause })),
+          )
+        : null;
 
     const viewerOrigin =
       proxyPort !== null
@@ -4008,12 +4349,18 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
             env,
           })
         : null;
+    const mountedBase =
+      pendingCreatePublicHttpBaseUrl?.trim().replace(/\/+$/u, "") ||
+      boundOrigin?.trim().replace(/\/+$/u, "") ||
+      "";
     const viewerUrl =
-      runtimeState && viewerOrigin !== null
-        ? `${viewerOrigin}/sessions/${sessionId}/viewer`
-        : screenGatewayEndpointUrl
-          ? `${screenGatewayEndpointUrl.replace(/\/+$/u, "")}/sessions/${sessionId}`
-          : `http://${remoteDesktop.hostAddress}:${remoteDesktop.port}/sessions/${sessionId}`;
+      runtimeState && boundRdOriginResolver !== null
+        ? `${mountedBase}${OPENBOT_REMOTE_DESKTOP_SESSIONS_PREFIX}/${sessionId}/viewer`
+        : runtimeState && viewerOrigin !== null
+          ? `${viewerOrigin}/sessions/${sessionId}/viewer`
+          : screenGatewayEndpointUrl
+            ? `${screenGatewayEndpointUrl.replace(/\/+$/u, "")}/sessions/${sessionId}`
+            : `http://${remoteDesktop.hostAddress}:${remoteDesktop.port}/sessions/${sessionId}`;
 
     const session: VendorRemoteDesktopSession = {
       id: sessionId,
@@ -4041,6 +4388,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       viewerCookieHash: null,
       grantExpirationFiber: null,
       viewerAbsenceFiber: null,
+      activeRelayStreams: 0,
       clientSockets: new Set(),
       upstreamSockets: new Set(),
     };
@@ -9163,6 +9511,11 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     openRemoteDesktopSetup,
     testRemoteDesktop,
     ensureRemoteDesktopProxy,
+    bindRemoteDesktopRouter(resolveOrigin: () => string | null): void {
+      boundRdOriginResolver = resolveOrigin;
+    },
+    handleRemoteDesktopHttpRequest,
+    resolveRemoteDesktopStreamUpgrade,
     startProcess,
     stopProcess,
     listProcesses,

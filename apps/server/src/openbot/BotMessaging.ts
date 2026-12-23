@@ -81,6 +81,7 @@ import {
   whatsAppOrchestratorMemories,
   whatsAppOrchestratorProfile,
 } from "@t3tools/openbot-vendor/whatsapp";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -159,7 +160,7 @@ const HISTORY_PRUNE_INTERVAL = Duration.hours(1);
 const WHATSAPP_ALLOWED_PLACES_NOTE =
   "This list has only the WhatsApp chats that the user allowed, not all chats of this number. For a chat that is not in it, tell the user to open Marketplace, then Apps, then WhatsApp, and to use Add contact or Add group for this number. A place with readOnly is read only: read its history, but OpenBot cannot post in it.";
 const TELEGRAM_LINKED_CHATS_NOTE =
-  "Each Telegram connection is one chat that the user linked in OpenBot. A group where somebody added the bot in Telegram is not linked, and a mention or /start there does not link it. For a Telegram chat that is not here, tell the user to open Marketplace > Apps > Telegram, select Link a chat, then Add to a group or Open a direct chat, and select the chat in Telegram. It then shows as a new connection.";
+  "Each Telegram connection links chats to OpenBot. A group where somebody merely added the bot in Telegram is not linked unless it is linked via a one-use link code or configured on the connection. For a Telegram chat that is not here, tell the user to open Integrations > Messaging > Telegram, select Link a chat (Add to a group or Open a direct chat), and confirm in Telegram.";
 const POST_CHANGE_UNTRACED =
   "OpenBot cannot confirm that the OpenBot user or a Discord moderator asked for this change, so the post did not change. Tell the OpenBot user to ask for it in their own chat with an agent.";
 const POST_CHANGE_ROUTINE =
@@ -168,6 +169,336 @@ const POST_CHANGE_OTHER_PLACE =
   "Only a member of this Discord server who has Manage Threads in the post, or the OpenBot user, can ask for this change. The post did not change. Tell the person that.";
 const EXTERNAL_HISTORY_ISOLATION_ERROR =
   "A turn that works for an external chat cannot read a place by name. In the turn that answers the chat, call messaging_history without connection and place.";
+
+export type TelegramMediaDispatch =
+  | { readonly method: "sendPhoto"; readonly field: "photo" }
+  | { readonly method: "sendVideo"; readonly field: "video" }
+  | { readonly method: "sendAudio"; readonly field: "audio" }
+  | { readonly method: "sendVoice"; readonly field: "voice" }
+  | { readonly method: "sendDocument"; readonly field: "document" };
+
+export function resolveTelegramMediaDispatch(
+  mimeType: string,
+  name: string,
+): TelegramMediaDispatch {
+  const normalizedMime = mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  const lowerName = name.trim().toLowerCase();
+  if (
+    normalizedMime === "audio/ogg" ||
+    normalizedMime === "audio/opus" ||
+    /\.(?:ogg|oga|opus)$/u.test(lowerName)
+  ) {
+    return { method: "sendVoice", field: "voice" };
+  }
+  if (normalizedMime.startsWith("audio/") || /\.(?:mp3|m4a|aac|flac|wav|weba)$/u.test(lowerName)) {
+    return { method: "sendAudio", field: "audio" };
+  }
+  if (normalizedMime.startsWith("video/") || /\.(?:mp4|mov|m4v|webm|mkv)$/u.test(lowerName)) {
+    return { method: "sendVideo", field: "video" };
+  }
+  if (
+    (normalizedMime.startsWith("image/") && normalizedMime !== "image/svg+xml") ||
+    (/\.(?:jpg|jpeg|png|webp|gif)$/u.test(lowerName) && normalizedMime !== "image/svg+xml")
+  ) {
+    return { method: "sendPhoto", field: "photo" };
+  }
+  return { method: "sendDocument", field: "document" };
+}
+
+// ── OpenBot Host Grant Crypto (1:1 port of host-grant / slack-workspace-grant / discord-guild-grant) ──
+
+interface HostGrantKind {
+  readonly version: number;
+  readonly info: string;
+}
+
+const SLACK_WORKSPACE_GRANT_VERSION = 2;
+const SLACK_GRANT_KIND: HostGrantKind = {
+  version: SLACK_WORKSPACE_GRANT_VERSION,
+  info: "openbot-slack-workspace-grant-v2",
+};
+const DISCORD_GRANT_KIND: HostGrantKind = {
+  version: 1,
+  info: "openbot-discord-guild-grant-v1",
+};
+const OAUTH_PENDING_TTL_MS = 15 * 60_000;
+
+export interface SlackWorkspaceGrant {
+  readonly botToken: string;
+  readonly botUserId: string;
+  readonly appId: string;
+  readonly workspaceId: string;
+  readonly workspaceName: string;
+}
+
+export interface DiscordGuildGrant {
+  readonly guildId: string;
+  readonly guildName: string;
+  readonly appId: string;
+}
+
+function grantToBase64Url(value: Uint8Array): string {
+  return Buffer.from(value).toString("base64url");
+}
+
+function grantFromBase64Url(value: string): Uint8Array<ArrayBuffer> {
+  if (!/^[A-Za-z0-9_-]*$/u.test(value)) {
+    throw new Error("The grant payload is not valid base64url.");
+  }
+  const buf = Buffer.from(value, "base64url");
+  const out = new Uint8Array(new ArrayBuffer(buf.byteLength));
+  out.set(buf);
+  return out;
+}
+
+export type HostGrantCryptoKey = Awaited<ReturnType<typeof crypto.subtle.importKey>>;
+
+async function deriveHostGrantKey(
+  kind: HostGrantKind,
+  privateKey: HostGrantCryptoKey,
+  publicKey: HostGrantCryptoKey,
+  salt: Uint8Array<ArrayBuffer>,
+): Promise<HostGrantCryptoKey> {
+  const shared = await crypto.subtle.deriveBits(
+    { name: "ECDH", public: publicKey },
+    privateKey,
+    256,
+  );
+  const material = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt, info: new TextEncoder().encode(kind.info) },
+    material,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+
+async function createHostGrantKeyPair(): Promise<{
+  readonly privateKey: HostGrantCryptoKey;
+  readonly publicKey: string;
+}> {
+  const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, [
+    "deriveBits",
+  ]);
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+  return { privateKey: pair.privateKey, publicKey: grantToBase64Url(raw) };
+}
+
+async function sealHostGrant(
+  kind: HostGrantKind,
+  hostPublicKey: string,
+  nonce: string,
+  grant: unknown,
+): Promise<string> {
+  const recipient = await crypto.subtle.importKey(
+    "raw",
+    grantFromBase64Url(hostPublicKey),
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    [],
+  );
+  const ephemeral = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, [
+    "deriveBits",
+  ]);
+  const ephemeralPublic = new Uint8Array(await crypto.subtle.exportKey("raw", ephemeral.publicKey));
+  const key = await deriveHostGrantKey(kind, ephemeral.privateKey, recipient, ephemeralPublic);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plaintext = new TextEncoder().encode(encodeJsonUnknown(grant));
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(nonce) },
+      key,
+      plaintext,
+    ),
+  );
+  return grantToBase64Url(
+    new TextEncoder().encode(
+      encodeJsonUnknown({
+        v: kind.version,
+        epk: grantToBase64Url(ephemeralPublic),
+        iv: grantToBase64Url(iv),
+        ct: grantToBase64Url(ciphertext),
+      }),
+    ),
+  );
+}
+
+async function openHostGrant<T>(
+  kind: HostGrantKind,
+  privateKey: HostGrantCryptoKey,
+  nonce: string,
+  payload: string,
+  decode: (value: unknown) => T,
+): Promise<T> {
+  const envelope = parseJsonUnknown(new TextDecoder().decode(grantFromBase64Url(payload)));
+  if (
+    !isRecord(envelope) ||
+    envelope.v !== kind.version ||
+    typeof envelope.epk !== "string" ||
+    typeof envelope.iv !== "string" ||
+    typeof envelope.ct !== "string"
+  ) {
+    throw new Error("The grant is invalid.");
+  }
+  const ephemeralPublic = grantFromBase64Url(envelope.epk);
+  const sender = await crypto.subtle.importKey(
+    "raw",
+    ephemeralPublic,
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    [],
+  );
+  const key = await deriveHostGrantKey(kind, privateKey, sender, ephemeralPublic);
+  const plaintext = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: grantFromBase64Url(envelope.iv),
+      additionalData: new TextEncoder().encode(nonce),
+    },
+    key,
+    grantFromBase64Url(envelope.ct),
+  );
+  return decode(parseJsonUnknown(new TextDecoder().decode(plaintext)));
+}
+
+export const createSlackWorkspaceKeyPair = createHostGrantKeyPair;
+export const createDiscordGuildKeyPair = createHostGrantKeyPair;
+
+export function sealSlackWorkspaceGrant(
+  hostPublicKey: string,
+  nonce: string,
+  grant: SlackWorkspaceGrant,
+): Promise<string> {
+  return sealHostGrant(SLACK_GRANT_KIND, hostPublicKey, nonce, grant);
+}
+
+export function openSlackWorkspaceGrant(
+  privateKey: HostGrantCryptoKey,
+  nonce: string,
+  payload: string,
+): Promise<SlackWorkspaceGrant> {
+  return openHostGrant(SLACK_GRANT_KIND, privateKey, nonce, payload, (value) => {
+    if (
+      !isRecord(value) ||
+      typeof value.botToken !== "string" ||
+      typeof value.botUserId !== "string" ||
+      typeof value.appId !== "string" ||
+      typeof value.workspaceId !== "string" ||
+      typeof value.workspaceName !== "string"
+    ) {
+      throw new Error("The Slack workspace grant is invalid.");
+    }
+    return {
+      botToken: value.botToken,
+      botUserId: value.botUserId,
+      appId: value.appId,
+      workspaceId: value.workspaceId,
+      workspaceName: value.workspaceName,
+    };
+  });
+}
+
+export function sealDiscordGuildGrant(
+  hostPublicKey: string,
+  nonce: string,
+  grant: DiscordGuildGrant,
+): Promise<string> {
+  return sealHostGrant(DISCORD_GRANT_KIND, hostPublicKey, nonce, grant);
+}
+
+export function openDiscordGuildGrant(
+  privateKey: HostGrantCryptoKey,
+  nonce: string,
+  payload: string,
+): Promise<DiscordGuildGrant> {
+  return openHostGrant(DISCORD_GRANT_KIND, privateKey, nonce, payload, (value) => {
+    if (
+      !isRecord(value) ||
+      typeof value.guildId !== "string" ||
+      typeof value.guildName !== "string" ||
+      typeof value.appId !== "string"
+    ) {
+      throw new Error("The Discord guild grant is invalid.");
+    }
+    return {
+      guildId: value.guildId,
+      guildName: value.guildName,
+      appId: value.appId,
+    };
+  });
+}
+
+export type RelayedMessagingPlatform = "slack" | "discord";
+
+export interface RelayedMessagingInstallsRemote {
+  forwardGrant(
+    serverId: string,
+    payload: {
+      readonly platform: RelayedMessagingPlatform;
+      readonly nonce: string;
+      readonly grant: string;
+    },
+  ): Effect.Effect<boolean, Error>;
+}
+
+export class RelayedMessagingInstalls {
+  readonly #remote: RelayedMessagingInstallsRemote;
+  readonly #nowMs: () => number;
+  readonly #pending = new Map<
+    string,
+    {
+      readonly serverId: string;
+      readonly platform: RelayedMessagingPlatform;
+      readonly expiresAt: number;
+    }
+  >();
+
+  constructor(remote: RelayedMessagingInstallsRemote, nowMs: () => number) {
+    this.#remote = remote;
+    this.#nowMs = nowMs;
+  }
+
+  remember(platform: RelayedMessagingPlatform, nonce: string, serverId: string): void {
+    this.#prune();
+    this.#pending.set(nonce, {
+      serverId,
+      platform,
+      expiresAt: this.#nowMs() + OAUTH_PENDING_TTL_MS,
+    });
+  }
+
+  readonly forward = Effect.fn("RelayedMessagingInstalls.forward")(function* (
+    this: RelayedMessagingInstalls,
+    platform: RelayedMessagingPlatform,
+    nonce: string,
+    grant: string,
+  ) {
+    this.#prune();
+    const pending = this.#pending.get(nonce);
+    if (pending?.platform !== platform) return false;
+    this.#pending.delete(nonce);
+    return yield* this.#remote.forwardGrant(pending.serverId, { platform, nonce, grant });
+  });
+
+  #prune(): void {
+    const now = this.#nowMs();
+    for (const [nonce, pending] of this.#pending) {
+      if (pending.expiresAt < now) this.#pending.delete(nonce);
+    }
+  }
+}
+
+export function telegramLinkUrl(
+  botUsername: string,
+  code: string,
+  place: "group" | "direct",
+): string {
+  const cleanHandle = botUsername.trim().replace(/^@+/u, "");
+  const url = new URL(`https://t.me/${encodeURIComponent(cleanHandle)}`);
+  url.searchParams.set(place === "group" ? "startgroup" : "start", code);
+  return url.toString();
+}
 
 export function createMessagingHistoryStore(database: OpenBotDatabase): MessagingHistoryStore {
   return new MessagingHistoryStore(database);
@@ -1835,6 +2166,9 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
   const scope = yield* Scope.Scope;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const clock = yield* Clock.Clock;
+  const envOpt = yield* Effect.serviceOption(HostProcess.Environment);
+  const envRecord = Option.isSome(envOpt) ? envOpt.value : {};
   const random = yield* SecureRandom.SecureRandom;
   const secrets = yield* ServerSecretStore;
   const key = yield* secrets.getOrCreateRandom("openbot-messaging-key", 32);
@@ -1891,6 +2225,51 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
   const telegramChatTitles = new Map<string, Map<string, string>>();
   const telegramBotMessages = new Map<string, Set<number>>();
   const pendingTelegramCallbackQueries = new Set<string>();
+  const pendingSlackOAuth = new Map<
+    string,
+    {
+      readonly privateKey: HostGrantCryptoKey;
+      readonly nonce: string;
+      readonly redirectUri: string | null;
+      readonly botId: string | null;
+      readonly channelId: string | null;
+      readonly expiresAt: number;
+    }
+  >();
+  const pendingDiscordOAuth = new Map<
+    string,
+    {
+      readonly privateKey: HostGrantCryptoKey;
+      readonly nonce: string;
+      readonly redirectUri: string | null;
+      readonly botId: string | null;
+      readonly channelId: string | null;
+      readonly expiresAt: number;
+    }
+  >();
+  const pendingTelegramLinks = new Map<
+    string,
+    {
+      readonly code: string;
+      readonly connectionId: string;
+      readonly place: "group" | "direct";
+      readonly botId: string | null;
+      readonly channelId: string | null;
+      readonly expiresAt: number;
+    }
+  >();
+  const prunePendingOAuthAndLinks = () => {
+    const now = clock.currentTimeMillisUnsafe();
+    for (const [nonce, entry] of pendingSlackOAuth) {
+      if (entry.expiresAt <= now) pendingSlackOAuth.delete(nonce);
+    }
+    for (const [nonce, entry] of pendingDiscordOAuth) {
+      if (entry.expiresAt <= now) pendingDiscordOAuth.delete(nonce);
+    }
+    for (const [code, entry] of pendingTelegramLinks) {
+      if (entry.expiresAt <= now) pendingTelegramLinks.delete(code);
+    }
+  };
   const rateLimitRetryAt = new Map<string, string>();
   const activeReceivedReactions = new Set<string>();
   const personalWhatsApp = new Map<string, PersonalWhatsAppState>();
@@ -4400,10 +4779,12 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
 
       for (let i = 0; i < attachments.length; i += 1) {
         const att = attachments[i]!;
-        const isImage = att.mimeType.startsWith("image/");
-        const method = isImage ? "sendPhoto" : "sendDocument";
-        const field = isImage ? "photo" : "document";
-        const buildForm = (useHtml: boolean) => {
+        const dispatch = resolveTelegramMediaDispatch(att.mimeType, att.name);
+        const buildForm = (
+          useHtml: boolean,
+          override?: { readonly method: "sendDocument"; readonly field: "document" },
+        ) => {
+          const field = override ? override.field : dispatch.field;
           const form = new FormData();
           form.set("chat_id", target);
           if (i === 0 && replyIdNum !== null) {
@@ -4441,7 +4822,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         const htmlForm = buildForm(true);
         if (!htmlForm) continue;
         let response = yield* fetchWithRateLimit(conn.id, "telegram", () =>
-          httpFetch(`https://api.telegram.org/bot${conn.token}/${method}`, {
+          httpFetch(`https://api.telegram.org/bot${conn.token}/${dispatch.method}`, {
             method: "POST",
             body: htmlForm,
           }),
@@ -4450,9 +4831,20 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           const plainForm = buildForm(false);
           if (plainForm) {
             response = yield* fetchWithRateLimit(conn.id, "telegram", () =>
-              httpFetch(`https://api.telegram.org/bot${conn.token}/${method}`, {
+              httpFetch(`https://api.telegram.org/bot${conn.token}/${dispatch.method}`, {
                 method: "POST",
                 body: plainForm,
+              }),
+            );
+          }
+        }
+        if (response && response.status === 400 && dispatch.method !== "sendDocument") {
+          const docForm = buildForm(false, { method: "sendDocument", field: "document" });
+          if (docForm) {
+            response = yield* fetchWithRateLimit(conn.id, "telegram", () =>
+              httpFetch(`https://api.telegram.org/bot${conn.token}/sendDocument`, {
+                method: "POST",
+                body: docForm,
               }),
             );
           }
@@ -7460,7 +7852,48 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         : typeof message.caption === "string"
           ? message.caption
           : "";
-    if (TELEGRAM_START_COMMAND.test(rawText.trim())) return;
+    const startMatch = TELEGRAM_START_COMMAND.exec(rawText.trim());
+    if (startMatch) {
+      prunePendingOAuthAndLinks();
+      const linkCode = startMatch[1]?.trim() ?? "";
+      const pendingLink = linkCode ? pendingTelegramLinks.get(linkCode) : undefined;
+      if (pendingLink && pendingLink.connectionId === conn.id) {
+        pendingTelegramLinks.delete(linkCode);
+        const chatTitle =
+          typeof chat?.title === "string" && chat.title.trim().length > 0
+            ? chat.title.trim()
+            : [from?.first_name, from?.last_name]
+                .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+                .join(" ")
+                .trim() || (typeof from?.username === "string" ? `@${from.username}` : chatId);
+        let titles = telegramChatTitles.get(conn.id);
+        if (!titles) {
+          titles = new Map();
+          telegramChatTitles.set(conn.id, titles);
+        }
+        titles.set(chatId, chatTitle);
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        const nextConnections = connections.map((c) =>
+          c.id === conn.id
+            ? {
+                ...c,
+                defaultChatId: chatId,
+                ...(pendingLink.botId !== null ? { botId: pendingLink.botId } : {}),
+                ...(pendingLink.channelId !== null ? { channelId: pendingLink.channelId } : {}),
+                error: null,
+                updatedAt: nowIso,
+              }
+            : c,
+        );
+        yield* persist(nextConnections).pipe(Effect.ignore);
+        hooks.changed();
+        yield* sendTelegramTextMessage(conn, chatId, "Linked this chat to OpenBot.", {
+          replyToMessageId:
+            typeof message.message_id === "number" ? String(message.message_id) : null,
+        }).pipe(Effect.ignore);
+      }
+      return;
+    }
 
     const attachments = parseTelegramMediaAttachments(message);
     if (!rawText.trim() && attachments.length === 0) return;
@@ -9755,9 +10188,44 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           case "connect": {
             const whatsappMode: OpenBotWhatsAppMode = input.whatsappMode ?? "cloud";
             const isPersonalWhatsApp = input.platform === "whatsapp" && whatsappMode === "personal";
-            const token = (input.token ?? "").trim();
+            let token = (input.token ?? "").trim();
             if (!isPersonalWhatsApp && !token) {
               return yield* refused("Bot / access token is required.");
+            }
+            // If the caller submitted a sealed OpenBot Slack/Discord OAuth grant (e.g. from openbot:// deep link),
+            // redeem it against pending ECDH keypairs before falling through to raw token verification.
+            if (input.platform === "slack" && !token.startsWith("xox")) {
+              prunePendingOAuthAndLinks();
+              for (const [nonce, pending] of pendingSlackOAuth) {
+                const opened = yield* Effect.tryPromise({
+                  try: () => openSlackWorkspaceGrant(pending.privateKey, nonce, token),
+                  catch: () => null,
+                }).pipe(Effect.orElseSucceed(() => null));
+                if (opened) {
+                  pendingSlackOAuth.delete(nonce);
+                  token = opened.botToken;
+                  break;
+                }
+              }
+            }
+            let discordGrantOverride: DiscordGuildGrant | null = null;
+            if (input.platform === "discord") {
+              prunePendingOAuthAndLinks();
+              for (const [nonce, pending] of pendingDiscordOAuth) {
+                const opened = yield* Effect.tryPromise({
+                  try: () => openDiscordGuildGrant(pending.privateKey, nonce, token),
+                  catch: () => null,
+                }).pipe(Effect.orElseSucceed(() => null));
+                if (opened) {
+                  pendingDiscordOAuth.delete(nonce);
+                  discordGrantOverride = opened;
+                  const envBotToken = envRecord.OPENBOT_DISCORD_BOT_TOKEN?.trim() ?? "";
+                  if (envBotToken) {
+                    token = envBotToken;
+                  }
+                  break;
+                }
+              }
             }
             let upsertWhatsAppAgent: StoredConnection | null = null;
             let resolvedWhatsAppAgentWorkspaceId: string | null = null;
@@ -9792,18 +10260,21 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
             }
             const phoneNumberId = input.phoneNumberId?.trim() || null;
             const appToken = input.appToken?.trim() || null;
-            const verified = isPersonalWhatsApp
-              ? null
-              : yield* verifyCredentials({
-                  platform: input.platform,
-                  token,
-                  phoneNumberId,
-                });
+            const verified =
+              isPersonalWhatsApp ||
+              (discordGrantOverride !== null && !envRecord.OPENBOT_DISCORD_BOT_TOKEN?.trim())
+                ? null
+                : yield* verifyCredentials({
+                    platform: input.platform,
+                    token,
+                    phoneNumberId,
+                  });
             if (upsertWhatsAppAgent) {
               yield* stopWhatsAppAgent(upsertWhatsAppAgent.id, true);
             }
             const id = upsertWhatsAppAgent?.id ?? `msg-${(yield* random.uuidV4()).slice(0, 12)}`;
-            const discordGuildId = input.discordGuildId?.trim() || null;
+            const discordGuildId =
+              discordGrantOverride?.guildId ?? (input.discordGuildId?.trim() || null);
             if (input.platform === "discord") {
               if (discordGuildId) rememberDiscordGuild(id, discordGuildId);
               if (verified?.discordBotUserId) {
@@ -10892,9 +11363,612 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     };
   };
 
+  const resolveRelayMessagingEnv = () => {
+    const relayOrigin = (
+      envRecord.OPENBOT_AUTH_API_URL?.trim() ||
+      envRecord.T3CODE_RELAY_URL?.trim() ||
+      ""
+    ).replace(/\/+$/u, "");
+    const hostId = envRecord.OPENBOT_HOST_ID?.trim() || envRecord.T3CODE_HOST_ID?.trim() || null;
+    const hostToken =
+      envRecord.OPENBOT_HOST_TOKEN?.trim() ||
+      envRecord.T3CODE_HOST_TOKEN?.trim() ||
+      envRecord.T3CODE_RELAY_TOKEN?.trim() ||
+      null;
+    return { relayOrigin: relayOrigin || null, hostId, hostToken };
+  };
+
+  const startSlackOAuth = Effect.fn("OpenBot.messagingStartSlackOAuth")(function* (
+    input: {
+      readonly redirectUri?: string | null;
+      readonly botId?: string | null;
+      readonly channelId?: string | null;
+    } = {},
+  ): Effect.fn.Return<
+    { readonly url: string; readonly nonce: string; readonly mode: "relay" | "direct" },
+    OpenBotChannelError
+  > {
+    prunePendingOAuthAndLinks();
+    const nonce = NodeCrypto.randomBytes(24).toString("base64url");
+    const { privateKey, publicKey } = yield* Effect.tryPromise({
+      try: () => createSlackWorkspaceKeyPair(),
+      catch: (cause) => refused(`Could not generate Slack OAuth keypair: ${String(cause)}`),
+    });
+    const expiresAt = (yield* Clock.currentTimeMillis) + OAUTH_PENDING_TTL_MS;
+    const { relayOrigin, hostId, hostToken } = resolveRelayMessagingEnv();
+    const directClientId = envRecord.OPENBOT_SLACK_CLIENT_ID?.trim() || null;
+
+    if (directClientId) {
+      pendingSlackOAuth.set(nonce, {
+        privateKey,
+        nonce,
+        redirectUri: input.redirectUri ?? null,
+        botId: input.botId ?? null,
+        channelId: input.channelId ?? null,
+        expiresAt,
+      });
+      const params = new URLSearchParams({
+        client_id: directClientId,
+        scope:
+          "app_mentions:read,channels:history,channels:join,channels:read,chat:write,files:read,files:write,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,reactions:write,users:read",
+        state: nonce,
+        ...(input.redirectUri ? { redirect_uri: input.redirectUri } : {}),
+      });
+      return {
+        url: `https://slack.com/oauth/v2/authorize?${params.toString()}`,
+        nonce,
+        mode: "direct" as const,
+      };
+    }
+
+    if (relayOrigin && hostId && hostToken) {
+      const response = yield* Effect.tryPromise({
+        try: (signal) =>
+          httpFetch(`${relayOrigin}/v2/slack/authorize`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json",
+              Authorization: `Bearer ${hostToken}`,
+              "OpenBot-Host-Id": hostId,
+              "OpenBot-Host-Token": hostToken,
+            },
+            body: encodeJsonUnknown({
+              hostId,
+              hostNonce: nonce,
+              hostPublicKey: publicKey,
+              ...(input.redirectUri ? { returnUrl: input.redirectUri } : {}),
+            }),
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+          }),
+        catch: (cause) => refused(`Slack OAuth relay authorize failed: ${String(cause)}`),
+      });
+      if (!response.ok) {
+        return yield* refused(`Slack OAuth relay returned HTTP ${response.status}.`);
+      }
+      const data = (yield* Effect.tryPromise({
+        try: () => response.json(),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null))) as Record<string, unknown> | null;
+      const authorizeUrl = typeof data?.authorizeUrl === "string" ? data.authorizeUrl.trim() : "";
+      if (!authorizeUrl) {
+        return yield* refused("Slack OAuth relay did not return an authorizeUrl.");
+      }
+      pendingSlackOAuth.set(nonce, {
+        privateKey,
+        nonce,
+        redirectUri: input.redirectUri ?? null,
+        botId: input.botId ?? null,
+        channelId: input.channelId ?? null,
+        expiresAt,
+      });
+      return { url: authorizeUrl, nonce, mode: "relay" as const };
+    }
+
+    return yield* refused(
+      "Configure OPENBOT_SLACK_CLIENT_ID (or host relay credentials) to start 1-click Slack OAuth, or connect using a self-hosted Slack Bot Token.",
+    );
+  });
+
+  const completeSlackOAuth = Effect.fn("OpenBot.messagingCompleteSlackOAuth")(function* (input: {
+    readonly nonce?: string;
+    readonly grant?: string;
+    readonly code?: string;
+    readonly state?: string;
+    readonly name?: string;
+  }): Effect.fn.Return<
+    {
+      readonly connection: OpenBotMessagingConnection;
+      readonly snapshot: OpenBotMessagingSnapshot;
+    },
+    OpenBotChannelError
+  > {
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        prunePendingOAuthAndLinks();
+        if (input.nonce && input.grant) {
+          const pending = pendingSlackOAuth.get(input.nonce);
+          if (!pending) {
+            return yield* refused("Slack OAuth session expired or was not found.");
+          }
+          pendingSlackOAuth.delete(input.nonce);
+          const grant = yield* Effect.tryPromise({
+            try: () => openSlackWorkspaceGrant(pending.privateKey, input.nonce!, input.grant!),
+            catch: (cause) => refused(`Invalid Slack workspace grant: ${String(cause)}`),
+          });
+          const id = `msg-${(yield* random.uuidV4()).slice(0, 12)}`;
+          slackIdentities.set(id, {
+            botUserId: grant.botUserId,
+            botId: grant.appId,
+            teamId: grant.workspaceId,
+          });
+          const entry: StoredConnection = {
+            id,
+            platform: "slack",
+            name: (input.name?.trim() || grant.workspaceName || "Slack workspace").slice(0, 120),
+            token: grant.botToken,
+            appToken: null,
+            slackBotUserId: grant.botUserId,
+            slackBotId: grant.appId,
+            slackTeamId: grant.workspaceId,
+            signingSecret: null,
+            phoneNumberId: null,
+            verifyToken: null,
+            enabled: true,
+            accountLabel: grant.workspaceName,
+            botId: pending.botId,
+            channelId: pending.channelId,
+            defaultChatId: null,
+            error: null,
+            updatedAt: DateTime.formatIso(yield* DateTime.now),
+          };
+          yield* persist([...connections, entry]).pipe(
+            Effect.mapError(() => refused("Could not save Slack workspace connection.")),
+          );
+          yield* reconcileListener(entry);
+          yield* joinSlackPublicPlaces(entry.id).pipe(Effect.ignore, Effect.forkIn(scope));
+          hooks.changed();
+          return { connection: toPublic(entry), snapshot: snapshot() };
+        }
+
+        if (input.code && input.state) {
+          const pending = pendingSlackOAuth.get(input.state);
+          if (!pending) {
+            return yield* refused("Slack OAuth state expired or was not found.");
+          }
+          pendingSlackOAuth.delete(input.state);
+          const clientId = envRecord.OPENBOT_SLACK_CLIENT_ID?.trim() || "";
+          const clientSecret = envRecord.OPENBOT_SLACK_CLIENT_SECRET?.trim() || "";
+          if (!clientId || !clientSecret) {
+            return yield* refused(
+              "OPENBOT_SLACK_CLIENT_ID and OPENBOT_SLACK_CLIENT_SECRET are required to exchange Slack OAuth codes.",
+            );
+          }
+          const form = new URLSearchParams({
+            client_id: clientId,
+            client_secret: clientSecret,
+            code: input.code,
+            ...(pending.redirectUri ? { redirect_uri: pending.redirectUri } : {}),
+          });
+          const res = yield* Effect.tryPromise({
+            try: (signal) =>
+              httpFetch(`${slackApiBaseUrl}/oauth.v2.access`, {
+                method: "POST",
+                headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                body: form.toString(),
+                signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+              }),
+            catch: (cause) => refused(`Slack oauth.v2.access failed: ${String(cause)}`),
+          });
+          const payload = (yield* Effect.tryPromise({
+            try: () => res.json(),
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null))) as Record<string, unknown> | null;
+          if (
+            !res.ok ||
+            !payload ||
+            payload.ok !== true ||
+            typeof payload.access_token !== "string"
+          ) {
+            return yield* refused(
+              `Slack OAuth exchange failed: ${typeof payload?.error === "string" ? payload.error : `HTTP ${res.status}`}`,
+            );
+          }
+          const team = isRecord(payload.team) ? payload.team : null;
+          const teamId = typeof team?.id === "string" ? team.id : "";
+          const teamName = typeof team?.name === "string" ? team.name : "Slack workspace";
+          const botUserId = typeof payload.bot_user_id === "string" ? payload.bot_user_id : "";
+          const appId = typeof payload.app_id === "string" ? payload.app_id : "";
+          const id = `msg-${(yield* random.uuidV4()).slice(0, 12)}`;
+          slackIdentities.set(id, { botUserId, botId: appId, teamId });
+          const entry: StoredConnection = {
+            id,
+            platform: "slack",
+            name: (input.name?.trim() || teamName).slice(0, 120),
+            token: payload.access_token,
+            appToken: null,
+            slackBotUserId: botUserId || null,
+            slackBotId: appId || null,
+            slackTeamId: teamId || null,
+            signingSecret: envRecord.OPENBOT_SLACK_SIGNING_SECRET?.trim() || null,
+            phoneNumberId: null,
+            verifyToken: null,
+            enabled: true,
+            accountLabel: teamName,
+            botId: pending.botId,
+            channelId: pending.channelId,
+            defaultChatId: null,
+            error: null,
+            updatedAt: DateTime.formatIso(yield* DateTime.now),
+          };
+          yield* persist([...connections, entry]).pipe(
+            Effect.mapError(() => refused("Could not save Slack OAuth connection.")),
+          );
+          yield* reconcileListener(entry);
+          yield* joinSlackPublicPlaces(entry.id).pipe(Effect.ignore, Effect.forkIn(scope));
+          hooks.changed();
+          return { connection: toPublic(entry), snapshot: snapshot() };
+        }
+
+        return yield* refused("Slack OAuth callback requires (nonce, grant) or (code, state).");
+      }),
+    );
+  });
+
+  const startDiscordOAuth = Effect.fn("OpenBot.messagingStartDiscordOAuth")(function* (
+    input: {
+      readonly redirectUri?: string | null;
+      readonly botId?: string | null;
+      readonly channelId?: string | null;
+    } = {},
+  ): Effect.fn.Return<
+    { readonly url: string; readonly nonce: string; readonly mode: "relay" | "direct" },
+    OpenBotChannelError
+  > {
+    prunePendingOAuthAndLinks();
+    const nonce = NodeCrypto.randomBytes(24).toString("base64url");
+    const { privateKey, publicKey } = yield* Effect.tryPromise({
+      try: () => createDiscordGuildKeyPair(),
+      catch: (cause) => refused(`Could not generate Discord OAuth keypair: ${String(cause)}`),
+    });
+    const expiresAt = (yield* Clock.currentTimeMillis) + OAUTH_PENDING_TTL_MS;
+    const { relayOrigin, hostId, hostToken } = resolveRelayMessagingEnv();
+    const directClientId = envRecord.OPENBOT_DISCORD_CLIENT_ID?.trim() || null;
+
+    if (directClientId) {
+      pendingDiscordOAuth.set(nonce, {
+        privateKey,
+        nonce,
+        redirectUri: input.redirectUri ?? null,
+        botId: input.botId ?? null,
+        channelId: input.channelId ?? null,
+        expiresAt,
+      });
+      const params = new URLSearchParams({
+        client_id: directClientId,
+        permissions: "274877975552",
+        scope: "bot applications.commands",
+        response_type: "code",
+        state: nonce,
+        ...(input.redirectUri ? { redirect_uri: input.redirectUri } : {}),
+      });
+      return {
+        url: `https://discord.com/oauth2/authorize?${params.toString()}`,
+        nonce,
+        mode: "direct" as const,
+      };
+    }
+
+    if (relayOrigin && hostId && hostToken) {
+      const response = yield* Effect.tryPromise({
+        try: (signal) =>
+          httpFetch(`${relayOrigin}/v2/discord/authorize`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json",
+              Authorization: `Bearer ${hostToken}`,
+              "OpenBot-Host-Id": hostId,
+              "OpenBot-Host-Token": hostToken,
+            },
+            body: encodeJsonUnknown({
+              hostId,
+              hostNonce: nonce,
+              hostPublicKey: publicKey,
+            }),
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+          }),
+        catch: (cause) => refused(`Discord OAuth relay authorize failed: ${String(cause)}`),
+      });
+      if (!response.ok) {
+        return yield* refused(`Discord OAuth relay returned HTTP ${response.status}.`);
+      }
+      const data = (yield* Effect.tryPromise({
+        try: () => response.json(),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null))) as Record<string, unknown> | null;
+      const authorizeUrl = typeof data?.authorizeUrl === "string" ? data.authorizeUrl.trim() : "";
+      if (!authorizeUrl) {
+        return yield* refused("Discord OAuth relay did not return an authorizeUrl.");
+      }
+      pendingDiscordOAuth.set(nonce, {
+        privateKey,
+        nonce,
+        redirectUri: input.redirectUri ?? null,
+        botId: input.botId ?? null,
+        channelId: input.channelId ?? null,
+        expiresAt,
+      });
+      return { url: authorizeUrl, nonce, mode: "relay" as const };
+    }
+
+    return yield* refused(
+      "Configure OPENBOT_DISCORD_CLIENT_ID (or host relay credentials) to start 1-click Discord OAuth, or connect using a self-hosted Discord Bot Token.",
+    );
+  });
+
+  const completeDiscordOAuth = Effect.fn("OpenBot.messagingCompleteDiscordOAuth")(
+    function* (input: {
+      readonly nonce?: string;
+      readonly grant?: string;
+      readonly code?: string;
+      readonly state?: string;
+      readonly guildId?: string;
+      readonly name?: string;
+    }): Effect.fn.Return<
+      {
+        readonly connection: OpenBotMessagingConnection;
+        readonly snapshot: OpenBotMessagingSnapshot;
+      },
+      OpenBotChannelError
+    > {
+      return yield* lock.withPermit(
+        Effect.gen(function* () {
+          prunePendingOAuthAndLinks();
+          if (input.nonce && input.grant) {
+            const pending = pendingDiscordOAuth.get(input.nonce);
+            if (!pending) {
+              return yield* refused("Discord OAuth session expired or was not found.");
+            }
+            pendingDiscordOAuth.delete(input.nonce);
+            const grant = yield* Effect.tryPromise({
+              try: () => openDiscordGuildGrant(pending.privateKey, input.nonce!, input.grant!),
+              catch: (cause) => refused(`Invalid Discord guild grant: ${String(cause)}`),
+            });
+            const id = `msg-${(yield* random.uuidV4()).slice(0, 12)}`;
+            rememberDiscordGuild(id, grant.guildId, grant.guildName);
+            const botToken =
+              envRecord.OPENBOT_DISCORD_BOT_TOKEN?.trim() ||
+              `discord-grant:${grant.appId}:${grant.guildId}`;
+            const entry: StoredConnection = {
+              id,
+              platform: "discord",
+              name: (input.name?.trim() || grant.guildName || "Discord server").slice(0, 120),
+              token: botToken,
+              gatewayEnabled: Boolean(envRecord.OPENBOT_DISCORD_BOT_TOKEN?.trim()),
+              discordGuildId: grant.guildId,
+              discordBotUserId: grant.appId || null,
+              discordAllowedRoles: [],
+              signingSecret: null,
+              phoneNumberId: null,
+              verifyToken: null,
+              enabled: true,
+              accountLabel: grant.guildName,
+              botId: pending.botId,
+              channelId: pending.channelId,
+              defaultChatId: null,
+              error: null,
+              updatedAt: DateTime.formatIso(yield* DateTime.now),
+            };
+            yield* persist([...connections, entry]).pipe(
+              Effect.mapError(() => refused("Could not save Discord guild connection.")),
+            );
+            if (entry.gatewayEnabled) {
+              yield* reconcileListener(entry);
+            }
+            hooks.changed();
+            return { connection: toPublic(entry), snapshot: snapshot() };
+          }
+
+          if (input.code && input.state) {
+            const pending = pendingDiscordOAuth.get(input.state);
+            if (!pending) {
+              return yield* refused("Discord OAuth state expired or was not found.");
+            }
+            pendingDiscordOAuth.delete(input.state);
+            const clientId = envRecord.OPENBOT_DISCORD_CLIENT_ID?.trim() || "";
+            const clientSecret = envRecord.OPENBOT_DISCORD_CLIENT_SECRET?.trim() || "";
+            let guildId = input.guildId?.trim() || null;
+            let guildName = input.name?.trim() || "Discord server";
+            if (clientId && clientSecret) {
+              const form = new URLSearchParams({
+                client_id: clientId,
+                client_secret: clientSecret,
+                grant_type: "authorization_code",
+                code: input.code,
+                ...(pending.redirectUri ? { redirect_uri: pending.redirectUri } : {}),
+              });
+              const res = yield* Effect.tryPromise({
+                try: (signal) =>
+                  httpFetch("https://discord.com/api/v10/oauth2/token", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                    body: form.toString(),
+                    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+                  }),
+                catch: (cause) => refused(`Discord OAuth token exchange failed: ${String(cause)}`),
+              });
+              if (!res.ok) {
+                return yield* refused(`Discord OAuth token exchange returned HTTP ${res.status}.`);
+              }
+              const payload = (yield* Effect.tryPromise({
+                try: () => res.json(),
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null))) as Record<string, unknown> | null;
+              const guild = isRecord(payload?.guild) ? payload.guild : null;
+              if (typeof guild?.id === "string" && guild.id.trim()) guildId = guild.id.trim();
+              if (typeof guild?.name === "string" && guild.name.trim())
+                guildName = guild.name.trim();
+            }
+            if (!guildId) {
+              return yield* refused("Discord OAuth callback did not include a guild_id.");
+            }
+            const botToken = envRecord.OPENBOT_DISCORD_BOT_TOKEN?.trim() || "";
+            if (!botToken) {
+              return yield* refused(
+                "OPENBOT_DISCORD_BOT_TOKEN is required to finish direct Discord OAuth bot setup.",
+              );
+            }
+            const id = `msg-${(yield* random.uuidV4()).slice(0, 12)}`;
+            rememberDiscordGuild(id, guildId, guildName);
+            const entry: StoredConnection = {
+              id,
+              platform: "discord",
+              name: guildName.slice(0, 120),
+              token: botToken,
+              gatewayEnabled: true,
+              discordGuildId: guildId,
+              discordBotUserId: clientId || null,
+              discordAllowedRoles: [],
+              signingSecret: null,
+              phoneNumberId: null,
+              verifyToken: null,
+              enabled: true,
+              accountLabel: guildName,
+              botId: pending.botId,
+              channelId: pending.channelId,
+              defaultChatId: null,
+              error: null,
+              updatedAt: DateTime.formatIso(yield* DateTime.now),
+            };
+            yield* persist([...connections, entry]).pipe(
+              Effect.mapError(() => refused("Could not save Discord OAuth connection.")),
+            );
+            yield* reconcileListener(entry);
+            hooks.changed();
+            return { connection: toPublic(entry), snapshot: snapshot() };
+          }
+
+          return yield* refused("Discord OAuth callback requires (nonce, grant) or (code, state).");
+        }),
+      );
+    },
+  );
+
+  const createTelegramLink = Effect.fn("OpenBot.messagingCreateTelegramLink")(function* (input: {
+    readonly connectionId?: string;
+    readonly place: "group" | "direct";
+    readonly botId?: string | null;
+    readonly channelId?: string | null;
+  }): Effect.fn.Return<
+    {
+      readonly botUsername: string;
+      readonly code: string;
+      readonly url: string;
+      readonly expiresAt: number;
+    },
+    OpenBotChannelError
+  > {
+    prunePendingOAuthAndLinks();
+    const targetConn = input.connectionId
+      ? connections.find((c) => c.id === input.connectionId && c.platform === "telegram")
+      : connections.find((c) => c.platform === "telegram" && c.enabled);
+
+    if (targetConn) {
+      let botUsername =
+        targetConn.telegramBotUsername?.trim() ||
+        telegramBotIdentities.get(targetConn.id)?.botUsername?.trim() ||
+        "";
+      if (!botUsername && targetConn.token) {
+        const verified = yield* verifyCredentials({
+          platform: "telegram",
+          token: targetConn.token,
+          phoneNumberId: null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (verified?.telegramBotUsername) {
+          botUsername = verified.telegramBotUsername;
+          telegramBotIdentities.set(targetConn.id, {
+            botId: verified.telegramBotId ?? targetConn.telegramBotId ?? "",
+            botUsername,
+          });
+        }
+      }
+      if (!botUsername) {
+        return yield* refused(
+          "Could not resolve Telegram bot username. Verify the bot token first.",
+        );
+      }
+      const code = `ob_${NodeCrypto.randomBytes(12).toString("base64url")}`;
+      const expiresAt = (yield* Clock.currentTimeMillis) + OAUTH_PENDING_TTL_MS;
+      pendingTelegramLinks.set(code, {
+        code,
+        connectionId: targetConn.id,
+        place: input.place,
+        botId: input.botId ?? targetConn.botId ?? null,
+        channelId: input.channelId ?? targetConn.channelId ?? null,
+        expiresAt,
+      });
+      return {
+        botUsername,
+        code,
+        url: telegramLinkUrl(botUsername, code, input.place),
+        expiresAt,
+      };
+    }
+
+    const { relayOrigin, hostId, hostToken } = resolveRelayMessagingEnv();
+    if (relayOrigin && hostId && hostToken) {
+      const response = yield* Effect.tryPromise({
+        try: (signal) =>
+          httpFetch(`${relayOrigin}/v2/remote/hosts/${encodeURIComponent(hostId)}/telegram-link`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json",
+              "OpenBot-Host-Id": hostId,
+              "OpenBot-Host-Token": hostToken,
+            },
+            body: encodeJsonUnknown({ machineToken: hostToken }),
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+          }),
+        catch: (cause) => refused(`Telegram link relay request failed: ${String(cause)}`),
+      });
+      if (!response.ok) {
+        return yield* refused(`Telegram link relay returned HTTP ${response.status}.`);
+      }
+      const data = (yield* Effect.tryPromise({
+        try: () => response.json(),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null))) as Record<string, unknown> | null;
+      const botUsername = typeof data?.botUsername === "string" ? data.botUsername.trim() : "";
+      const code = typeof data?.code === "string" ? data.code.trim() : "";
+      if (!botUsername || !code) {
+        return yield* refused("Telegram link relay returned an invalid response.");
+      }
+      return {
+        botUsername,
+        code,
+        url: telegramLinkUrl(botUsername, code, input.place),
+        expiresAt: (yield* Clock.currentTimeMillis) + OAUTH_PENDING_TTL_MS,
+      };
+    }
+
+    return yield* refused(
+      "Connect a Telegram bot first (or configure host relay credentials) before creating a Telegram link-a-chat URL.",
+    );
+  });
+
   return {
     snapshot,
     action,
+    startSlackOAuth,
+    completeSlackOAuth,
+    startDiscordOAuth,
+    completeDiscordOAuth,
+    createTelegramLink,
     connectionOn: (connectionId: string) =>
       connections.some((c) => c.id === connectionId && c.enabled && !c.error),
     getConnectionRateLimit: (connectionId: string) => rateLimitRetryAt.get(connectionId) ?? null,

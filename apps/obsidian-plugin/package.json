@@ -1,0 +1,11 @@
+{
+  "name": "@t3tools/obsidian-plugin",
+  "version": "1.0.4",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp build --watch --mode development",
+    "build": "vp build",
+    "typecheck": "effect-tsgo tsc --noEmit -p tsconfig.json"
+  }
+}

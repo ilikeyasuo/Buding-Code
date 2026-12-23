@@ -6,10 +6,14 @@ import type {
   RpcChannelSummary,
   RpcSidebarPin,
 } from "./rpc-client.ts";
+import type { SavedServer } from "./storage.ts";
 import type { QueuedPost } from "./x-outbox.ts";
 
 export type SidePanelRoute =
   | { readonly kind: "home" }
+  | { readonly kind: "signin"; readonly serverId?: string | null; readonly adding?: boolean }
+  | { readonly kind: "no-servers" }
+  | { readonly kind: "connecting" }
   | { readonly kind: "channel"; readonly channelId: string }
   | {
       readonly kind: "bot";
@@ -21,6 +25,22 @@ export type SidePanelRoute =
   | { readonly kind: "new-bot" }
   | { readonly kind: "new-channel" }
   | { readonly kind: "bot-settings"; readonly agentId: string };
+
+export function resolveActiveServer(
+  servers: readonly SavedServer[],
+  activeServerId: string | null,
+  fallbackServerUrl: string,
+): SavedServer | null {
+  if (activeServerId) {
+    const byId = servers.find((entry) => entry.id === activeServerId);
+    if (byId) return byId;
+  }
+  if (fallbackServerUrl) {
+    const byUrl = servers.find((entry) => entry.serverUrl === fallbackServerUrl);
+    if (byUrl) return byUrl;
+  }
+  return servers[0] ?? null;
+}
 
 export const OPENBOT_AVATAR_HUES = [0, 30, 55, 100, 150, 185, 215, 245, 280, 320] as const;
 export type OpenBotAvatarHue = (typeof OPENBOT_AVATAR_HUES)[number];

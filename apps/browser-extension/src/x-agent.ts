@@ -2,9 +2,20 @@ import {
   X_AGENT_LISTING_ID,
   type XReplyPayload,
 } from "../../../packages/contracts/src/openbotBrowserExtensionX.ts";
+import { t } from "./i18n/index.ts";
 import { saveXChat } from "./storage.ts";
-import { DEFAULT_X_LABELS, type XSendResult, type XStatusAnswer } from "./x-messages.ts";
+import { type XLabels, type XSendResult, type XStatusAnswer } from "./x-messages.ts";
 import { xPostMessage } from "./x-post-message.ts";
+
+export function localizedXLabels(): XLabels {
+  return {
+    armed: t("x.armed"),
+    sentTitle: t("x.sentTitle"),
+    sentBody: t("x.sentBody"),
+    droppedTitle: t("x.droppedTitle"),
+    droppedBody: t("x.droppedBody"),
+  };
+}
 
 export interface XBotSummary {
   readonly id: string;
@@ -56,7 +67,7 @@ export function xStatus(target: XTarget): XStatusAnswer {
         hint: "Install the OpenBot X Desk agent or choose an X agent in extension settings.",
       };
     }
-    return { ready: true, labels: DEFAULT_X_LABELS };
+    return { ready: true, labels: localizedXLabels() };
   } catch (error) {
     return xServerFailed(error);
   }

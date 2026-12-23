@@ -3,18 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Microphone Permission — Buding-Code</title>
+    <title>Microphone Permission · Buding-Code</title>
     <link rel="stylesheet" href="./src/sidepanel.css" />
   </head>
   <body class="mic-page-body">
     <main class="mic-page">
       <section class="sp-card mic-card" aria-labelledby="mic-title">
-        <h1 id="mic-title" class="mic-title">Allow microphone access</h1>
-        <p id="mic-status" class="mic-description" role="status">
+        <h1 id="mic-title" class="mic-title" data-i18n="mic.title">Allow microphone access</h1>
+        <p id="mic-status" class="mic-description" role="status" data-i18n="mic.asking">
           Requesting microphone permission for voice dictation…
         </p>
         <div id="mic-actions" class="sp-row hidden">
-          <button id="mic-retry" type="button" class="sp-btn sp-btn-primary">Try again</button>
+          <button
+            id="mic-retry"
+            type="button"
+            class="sp-btn sp-btn-primary"
+            data-i18n="common.tryAgain"
+          >
+            Try again
+          </button>
         </div>
       </section>
     </main>

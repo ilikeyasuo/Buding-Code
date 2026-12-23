@@ -2,6 +2,8 @@ import { openBotMarketLink, openBotPluginLink } from "@t3tools/shared/openbotLin
 
 export const OPENBOT_PROTOCOL = "openbot";
 export const MCP_OAUTH_REDIRECT_URL = "openbot://mcp-auth";
+export const SLACK_OAUTH_REDIRECT_URL = "openbot://slack-workspace";
+export const DISCORD_OAUTH_REDIRECT_URL = "openbot://discord-guild";
 
 export type OpenBotDesktopDeepLink =
   | { readonly kind: "invite"; readonly url: string }
@@ -13,6 +15,21 @@ export type OpenBotDesktopDeepLink =
   | { readonly kind: "slack-workspace"; readonly nonce: string; readonly grant: string }
   | { readonly kind: "discord-guild"; readonly nonce: string; readonly grant: string }
   | { readonly kind: "near-signature"; readonly nonce: string; readonly data: string };
+
+export function messagingCallbackRedeemEndpoint(
+  link: Extract<OpenBotDesktopDeepLink, { kind: "slack-workspace" | "discord-guild" }>,
+): {
+  readonly path: string;
+  readonly body: { readonly nonce: string; readonly grant: string };
+} {
+  return {
+    path:
+      link.kind === "slack-workspace"
+        ? "/api/openbot/messaging/slack/oauth/complete"
+        : "/api/openbot/messaging/discord/oauth/complete",
+    body: { nonce: link.nonce, grant: link.grant },
+  };
+}
 
 const MCP_OAUTH_HOST = "mcp-auth";
 const SLACK_WORKSPACE_HOST = "slack-workspace";

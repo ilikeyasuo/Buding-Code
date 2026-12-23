@@ -33,6 +33,28 @@ import {
   type PendingExternalSignIn,
   readPendingExternalSignIn,
 } from "./external-auth.ts";
+import {
+  type ConnectionBlock,
+  classifyConnectionBlock,
+  hostFromUrl,
+  requestHostPermission,
+} from "./host-connection.ts";
+import {
+  LOCALE_OPTIONS,
+  type LocalePreference,
+  applyDocumentI18n,
+  getLocalePreference,
+  initI18n,
+  onLocaleChange,
+  setLocalePreference,
+  t,
+} from "./i18n/index.ts";
+import {
+  getIconAnimations,
+  onIconAnimationsChange,
+  setIconAnimations,
+  syncIconAnimations,
+} from "./icon-animations.ts";
 import { type AskChoice, type BrowserAsk, isDynamicRecord, isString } from "./protocol.ts";
 import {
   OpenBotRpcClient,
@@ -69,21 +91,28 @@ import {
   isOpenBotAvatarHue,
   openTasksForBot,
   parseHomeQuery,
+  resolveActiveServer,
   resolvePinnedItems,
   visibleChannelMessages,
 } from "./sidepanel-state.ts";
 import {
+  ACTIVE_SERVER_KEY,
   ASKS_KEY,
   CONFIG_KEY,
   type ExtensionConfig,
   type ExtensionStatus,
+  SERVERS_KEY,
   SITES_KEY,
   STATUS_KEY,
+  type SavedServer,
   X_RULES_KEY,
+  markServerConnected,
   normalizeServerUrl,
+  readActiveServerId,
   readAllowedSites,
   readAsks,
   readConfig,
+  readSavedServers,
   readStatus,
   takeChatToOpen,
 } from "./storage.ts";
@@ -101,9 +130,20 @@ import {
 import { OUTBOX_KEY, type QueuedPost, readOutbox } from "./x-outbox.ts";
 
 const backBtn = document.getElementById("sp-back-btn") as HTMLButtonElement;
+const serverSwitcher = document.getElementById("sp-server-switcher") as HTMLDivElement;
+const serverTriggerBtn = document.getElementById("sp-server-trigger") as HTMLButtonElement;
+const serverMarkEl = document.getElementById("sp-server-mark") as HTMLSpanElement;
+const serverNameEl = document.getElementById("sp-server-name") as HTMLSpanElement;
+const serverSubEl = document.getElementById("sp-server-sub") as HTMLSpanElement;
+const serverMenuEl = document.getElementById("sp-server-menu") as HTMLDivElement;
+const serverMenuListEl = document.getElementById("sp-server-menu-list") as HTMLDivElement;
+const menuAddServerBtn = document.getElementById("sp-menu-add-server") as HTMLButtonElement;
+const menuSignOutBtn = document.getElementById("sp-menu-sign-out") as HTMLButtonElement;
+const staticTitleGroup = document.getElementById("sp-static-title-group") as HTMLDivElement;
 const titleEl = document.getElementById("sp-title") as HTMLHeadingElement;
 const subtitleEl = document.getElementById("sp-subtitle") as HTMLParagraphElement;
 const statusPill = document.getElementById("sp-status-pill") as HTMLSpanElement;
+const popoutBtn = document.getElementById("sp-popout-btn") as HTMLButtonElement;
 const settingsBtn = document.getElementById("sp-settings-btn") as HTMLButtonElement;
 const pendingSignInSection = document.getElementById("sp-pending-signin") as HTMLElement;
 const pendingSignInDetail = document.getElementById("sp-pending-signin-detail") as HTMLSpanElement;
@@ -113,12 +153,20 @@ const pendingSignInDismissBtn = document.getElementById(
 const pendingSignInApproveBtn = document.getElementById(
   "sp-pending-signin-approve",
 ) as HTMLButtonElement;
+const connNoticeSection = document.getElementById("sp-connection-notice") as HTMLElement;
+const connToggleBtn = document.getElementById("sp-conn-toggle") as HTMLButtonElement;
+const connTitleEl = document.getElementById("sp-conn-title") as HTMLSpanElement;
+const connFixBtn = document.getElementById("sp-conn-fix") as HTMLButtonElement;
+const connDetailsEl = document.getElementById("sp-conn-details") as HTMLDivElement;
 const asksSection = document.getElementById("sp-asks") as HTMLElement;
 const asksList = document.getElementById("sp-asks-list") as HTMLDivElement;
 const bannerSection = document.getElementById("sp-banner") as HTMLElement;
 const bannerText = document.getElementById("sp-banner-text") as HTMLSpanElement;
 const bannerSettingsBtn = document.getElementById("sp-banner-settings") as HTMLButtonElement;
 
+const viewSignIn = document.getElementById("view-signin") as HTMLElement;
+const viewNoServers = document.getElementById("view-no-servers") as HTMLElement;
+const viewConnecting = document.getElementById("view-connecting") as HTMLElement;
 const viewHome = document.getElementById("view-home") as HTMLElement;
 const viewChannel = document.getElementById("view-channel") as HTMLElement;
 const viewBot = document.getElementById("view-bot") as HTMLElement;
@@ -126,6 +174,49 @@ const viewNewBot = document.getElementById("view-new-bot") as HTMLElement;
 const viewNewChannel = document.getElementById("view-new-channel") as HTMLElement;
 const viewBotSettings = document.getElementById("view-bot-settings") as HTMLElement;
 const viewSettings = document.getElementById("view-settings") as HTMLElement;
+
+const signInAppStart = document.getElementById("signin-app-start") as HTMLDivElement;
+const signInWebBtn = document.getElementById("signin-web-btn") as HTMLButtonElement;
+const signInAppWaiting = document.getElementById("signin-app-waiting") as HTMLDivElement;
+const signInExtId = document.getElementById("signin-ext-id") as HTMLElement;
+const signInCopyExtIdBtn = document.getElementById("signin-copy-ext-id") as HTMLButtonElement;
+const signInAppCancelBtn = document.getElementById("signin-app-cancel") as HTMLButtonElement;
+const signInAppFailed = document.getElementById("signin-app-failed") as HTMLDivElement;
+const signInAppFailedTitle = document.getElementById(
+  "signin-app-failed-title",
+) as HTMLHeadingElement;
+const signInAppFailedBody = document.getElementById(
+  "signin-app-failed-body",
+) as HTMLParagraphElement;
+const signInAppRetryBtn = document.getElementById("signin-app-retry") as HTMLButtonElement;
+const signInFormError = document.getElementById("signin-form-error") as HTMLDivElement;
+const signInForm = document.getElementById("signin-form") as HTMLFormElement;
+const signInServerName = document.getElementById("signin-server-name") as HTMLInputElement;
+const signInServerUrl = document.getElementById("signin-server-url") as HTMLInputElement;
+const signInAuthToken = document.getElementById("signin-auth-token") as HTMLInputElement;
+const signInToggleToken = document.getElementById("signin-toggle-token") as HTMLButtonElement;
+const signInSavedWrap = document.getElementById("signin-saved-wrap") as HTMLDivElement;
+const signInSavedList = document.getElementById("signin-saved-list") as HTMLUListElement;
+
+const noServersAddBtn = document.getElementById("no-servers-add") as HTMLButtonElement;
+const noServersRetryBtn = document.getElementById("no-servers-retry") as HTMLButtonElement;
+
+const connectingServerMark = document.getElementById("connecting-server-mark") as HTMLSpanElement;
+const connectingServerName = document.getElementById(
+  "connecting-server-name",
+) as HTMLHeadingElement;
+const connectingServerCaption = document.getElementById(
+  "connecting-server-caption",
+) as HTMLParagraphElement;
+const connectingRetryBtn = document.getElementById("connecting-retry-btn") as HTMLButtonElement;
+const connectingAddServerBtn = document.getElementById(
+  "connecting-add-server",
+) as HTMLButtonElement;
+const connectingServersList = document.getElementById(
+  "connecting-servers-list",
+) as HTMLUListElement;
+const connectingSignInBtn = document.getElementById("connecting-signin-btn") as HTMLButtonElement;
+const connectingSignOutBtn = document.getElementById("connecting-signout-btn") as HTMLButtonElement;
 
 const outboxSection = document.getElementById("sp-outbox") as HTMLElement;
 const outboxHead = document.getElementById("sp-outbox-head") as HTMLButtonElement;
@@ -230,9 +321,16 @@ const botSettingsInstructions = document.getElementById(
 const botSettingsCancelBtn = document.getElementById("bot-settings-cancel") as HTMLButtonElement;
 const botSettingsSubmitBtn = document.getElementById("bot-settings-submit") as HTMLButtonElement;
 
+const settingsAddServerBtn = document.getElementById("settings-add-server") as HTMLButtonElement;
+const settingsServersList = document.getElementById("settings-servers-list") as HTMLUListElement;
+const settingsLanguageSelect = document.getElementById("settings-language") as HTMLSelectElement;
+const settingsIconAnimationsInput = document.getElementById(
+  "settings-icon-animations",
+) as HTMLInputElement;
 const settingsExtId = document.getElementById("settings-ext-id") as HTMLParagraphElement;
 const settingsCopyExtIdBtn = document.getElementById("settings-copy-ext-id") as HTMLButtonElement;
 const settingsConfigForm = document.getElementById("settings-config-form") as HTMLFormElement;
+const settingsServerName = document.getElementById("settings-server-name") as HTMLInputElement;
 const settingsServerUrl = document.getElementById("settings-server-url") as HTMLInputElement;
 const settingsAuthToken = document.getElementById("settings-auth-token") as HTMLInputElement;
 const settingsToggleToken = document.getElementById("settings-toggle-token") as HTMLButtonElement;
@@ -269,6 +367,18 @@ let bridgeStatus: ExtensionStatus = {
   tabs: [],
 };
 let rpcStatus: RpcConnectionStatus = { phase: "disconnected", error: "" };
+let savedServers: SavedServer[] = [];
+let activeServerId: string | null = null;
+let serverMenuOpen = false;
+let connectionBlock: ConnectionBlock | null = null;
+let connectionBlockHost = "";
+let connectionBlockUrl = "";
+let connectionDetailsOpen = false;
+let connectionNoticeConnected = false;
+let connectionFixing = false;
+let appSignInStep: "start" | "waiting" | "denied" | "expired" = "start";
+let appSignInTimer: number | undefined;
+let hasInitializedRoute = false;
 let pendingSignIn: PendingExternalSignIn | null = null;
 let asks: BrowserAsk[] = [];
 let allowedSites: string[] = [];
@@ -608,13 +718,129 @@ function clearWorkspaceData(): void {
   lastConnectedCredentials = "";
 }
 
-const PHASE_LABELS: Record<RpcConnectionStatus["phase"], string> = {
-  connected: "Connected",
-  connecting: "Connecting",
-  "auth-limited": "Bridge Only",
-  error: "Error",
-  disconnected: "Offline",
-};
+function phaseLabel(phase: RpcConnectionStatus["phase"]): string {
+  switch (phase) {
+    case "connected":
+      return t("status.connected");
+    case "connecting":
+      return t("status.connecting");
+    case "auth-limited":
+      return t("status.bridgeOnly");
+    case "error":
+      return t("status.error");
+    case "disconnected":
+      return t("status.offline");
+  }
+}
+
+function currentServer(): SavedServer | null {
+  return resolveActiveServer(savedServers, activeServerId, config.serverUrl);
+}
+
+function serverInitial(name: string): string {
+  return (name.trim()[0] ?? "B").toUpperCase();
+}
+
+function clearAppSignInTimer(): void {
+  if (appSignInTimer !== undefined) {
+    window.clearTimeout(appSignInTimer);
+    appSignInTimer = undefined;
+  }
+}
+
+function setAppSignInStep(next: "start" | "waiting" | "denied" | "expired"): void {
+  clearAppSignInTimer();
+  appSignInStep = next;
+  if (next === "waiting") {
+    appSignInTimer = window.setTimeout(() => {
+      if (appSignInStep === "waiting") {
+        appSignInStep = "expired";
+        render();
+      }
+    }, 5 * 60_000);
+  }
+}
+
+function setServerMenuOpen(open: boolean): void {
+  serverMenuOpen = open;
+  serverMenuEl.classList.toggle("hidden", !open);
+  serverTriggerBtn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function setConnectionBlock(
+  block: ConnectionBlock | null,
+  serverUrl: string,
+  options?: { readonly connectedNotice?: boolean },
+): void {
+  connectionBlock = block;
+  connectionBlockUrl = block ? serverUrl : "";
+  connectionBlockHost = block ? hostFromUrl(serverUrl) : "";
+  connectionNoticeConnected = options?.connectedNotice === true;
+  if (!block) connectionDetailsOpen = false;
+}
+
+async function connectToServerWithPermission(input: {
+  readonly serverUrl: string;
+  readonly authToken: string;
+  readonly serverName?: string;
+  readonly sharingEnabled?: boolean;
+}): Promise<boolean> {
+  const normalized = normalizeServerUrl(input.serverUrl);
+  const token = input.authToken.trim();
+  if (!normalized || !token) return false;
+
+  const granted = await requestHostPermission(normalized);
+  if (!granted) {
+    setConnectionBlock("access", normalized);
+    render();
+    return false;
+  }
+  setConnectionBlock(null, normalized);
+  disconnectedCredentials = null;
+  lastConnectedCredentials = "";
+  await chrome.runtime.sendMessage({
+    type: "connect",
+    serverUrl: normalized,
+    authToken: token,
+    ...(input.serverName?.trim() ? { serverName: input.serverName.trim() } : {}),
+    sharingEnabled: input.sharingEnabled ?? config.sharingEnabled,
+  });
+  settingsHydrated = false;
+  await hydrateStorage();
+  return true;
+}
+
+async function switchToSavedServer(server: SavedServer): Promise<void> {
+  setServerMenuOpen(false);
+  if (!server.authToken) {
+    await chrome.runtime
+      .sendMessage({ type: "selectServer", serverId: server.id })
+      .catch(() => undefined);
+    setRoute({ kind: "signin", serverId: server.id, adding: false });
+    await hydrateStorage();
+    return;
+  }
+  const granted = await requestHostPermission(server.serverUrl);
+  if (!granted) {
+    setConnectionBlock("access", server.serverUrl);
+    await chrome.runtime
+      .sendMessage({ type: "selectServer", serverId: server.id })
+      .catch(() => undefined);
+    setRoute({ kind: "connecting" });
+    await hydrateStorage();
+    return;
+  }
+  setConnectionBlock(null, server.serverUrl);
+  disconnectedCredentials = null;
+  lastConnectedCredentials = "";
+  clearWorkspaceData();
+  await chrome.runtime
+    .sendMessage({ type: "selectServer", serverId: server.id })
+    .catch(() => undefined);
+  setRoute({ kind: "home" });
+  settingsHydrated = false;
+  await hydrateStorage();
+}
 
 function avatarBg(hue: number | null | undefined, customColor?: string | null): string {
   if (customColor && customColor.startsWith("#")) return customColor;
@@ -885,8 +1111,21 @@ function setRoute(next: SidePanelRoute): void {
     showInlineError(newChannelError, "");
   } else if (next.kind === "bot-settings") {
     hydrateBotSettingsForm(next.agentId);
+  } else if (next.kind === "signin") {
+    const target = next.serverId
+      ? savedServers.find((entry) => entry.id === next.serverId)
+      : next.adding
+        ? null
+        : currentServer();
+    signInServerName.value = target?.name ?? "";
+    signInServerUrl.value = target?.serverUrl ?? "";
+    signInAuthToken.value = target?.authToken ?? "";
+    signInAuthToken.type = "password";
+    signInToggleToken.textContent = t("common.show");
+    showInlineError(signInFormError, "");
   }
 
+  setServerMenuOpen(false);
   render();
 }
 
@@ -977,41 +1216,107 @@ function xTarget(): XTarget | null {
   };
 }
 
+function renderServerSwitcher(): void {
+  const active = currentServer();
+  const displayName =
+    active?.name ?? (config.serverUrl ? hostFromUrl(config.serverUrl) : t("app.name"));
+  serverMarkEl.textContent = serverInitial(displayName);
+  serverNameEl.textContent = displayName;
+  serverSubEl.textContent = active?.serverUrl || config.serverUrl || t("status.configureServer");
+
+  serverMenuListEl.replaceChildren();
+  for (const entry of savedServers) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sp-server-menu-item";
+    btn.setAttribute("role", "menuitem");
+    const isCurrent = active?.id === entry.id;
+    if (isCurrent) btn.setAttribute("aria-current", "true");
+
+    const dot = document.createElement("span");
+    dot.className =
+      isCurrent && rpcStatus.phase === "connected"
+        ? "sp-server-dot sp-server-dot-online"
+        : "sp-server-dot";
+
+    const main = document.createElement("span");
+    main.className = "sp-row-main";
+
+    const name = document.createElement("span");
+    name.className = "sp-row-name";
+    name.textContent = entry.name;
+
+    const sub = document.createElement("span");
+    sub.className = "sp-row-sub";
+    sub.textContent = entry.authToken
+      ? hostFromUrl(entry.serverUrl)
+      : `${hostFromUrl(entry.serverUrl)} · ${t("status.signedOut")}`;
+
+    main.append(name, sub);
+    btn.append(dot, main);
+    btn.addEventListener("click", () => {
+      void switchToSavedServer(entry);
+    });
+    serverMenuListEl.append(btn);
+  }
+
+  const canSignOut = Boolean(active?.authToken || config.authToken);
+  menuSignOutBtn.classList.toggle("hidden", !canSignOut);
+}
+
 function renderTopbar(): void {
   const current = route;
-  backBtn.classList.toggle("hidden", current.kind === "home");
-  statusPill.className = `sp-pill sp-pill-${rpcStatus.phase}`;
-  statusPill.textContent = PHASE_LABELS[rpcStatus.phase];
+  const showSwitcher = current.kind === "home";
+  const hideBack =
+    current.kind === "home" ||
+    current.kind === "no-servers" ||
+    current.kind === "connecting" ||
+    (current.kind === "signin" && savedServers.length === 0);
 
-  if (current.kind === "home") {
-    titleEl.textContent = "Buding-Code";
-    subtitleEl.textContent = config.serverUrl || "Configure server in Settings";
+  backBtn.classList.toggle("hidden", hideBack);
+  serverSwitcher.classList.toggle("hidden", !showSwitcher);
+  staticTitleGroup.classList.toggle("hidden", showSwitcher);
+  statusPill.className = `sp-pill sp-pill-${rpcStatus.phase}`;
+  statusPill.textContent = phaseLabel(rpcStatus.phase);
+
+  if (showSwitcher) {
+    renderServerSwitcher();
   } else if (current.kind === "settings") {
-    titleEl.textContent = "Settings";
-    subtitleEl.textContent = config.serverUrl || "Extension & X Integration";
+    titleEl.textContent = t("common.settings");
+    subtitleEl.textContent = config.serverUrl || t("settings.subtitle");
+  } else if (current.kind === "signin") {
+    titleEl.textContent = current.adding ? t("server.addServer") : t("common.signIn");
+    subtitleEl.textContent = t("app.name");
+  } else if (current.kind === "no-servers") {
+    titleEl.textContent = t("server.servers");
+    subtitleEl.textContent = t("status.notConnected");
+  } else if (current.kind === "connecting") {
+    const active = currentServer();
+    titleEl.textContent = active?.name ?? t("server.servers");
+    subtitleEl.textContent = phaseLabel(rpcStatus.phase);
   } else if (current.kind === "new-bot") {
-    titleEl.textContent = "Create Agent";
-    subtitleEl.textContent = "New OpenBot agent";
+    titleEl.textContent = t("form.newAgentTitle");
+    subtitleEl.textContent = t("form.newAgentSubtitle");
   } else if (current.kind === "new-channel") {
-    titleEl.textContent = "Create Channel";
-    subtitleEl.textContent = "Multi-agent channel";
+    titleEl.textContent = t("form.newChannelTitle");
+    subtitleEl.textContent = t("form.newChannelSubtitle");
   } else if (current.kind === "bot-settings") {
     const bot = bots.find((entry) => entry.id === current.agentId);
-    titleEl.textContent = bot ? `${bot.name} Settings` : "Agent Settings";
-    subtitleEl.textContent = bot?.title || "Profile & permissions";
+    titleEl.textContent = bot ? `${bot.name} · ${t("common.settings")}` : t("bot.settings");
+    subtitleEl.textContent = bot?.title || t("bot.settingsSubtitle");
   } else if (current.kind === "channel") {
     const ch = channels.find((entry) => entry.id === current.channelId);
-    titleEl.textContent = ch ? `# ${ch.name}` : "Channel";
-    subtitleEl.textContent = ch ? `${ch.members.length} members` : "";
+    titleEl.textContent = ch ? `# ${ch.name}` : t("home.channels");
+    subtitleEl.textContent = ch ? t("home.membersCount", { count: ch.members.length }) : "";
   } else {
     const bot = bots.find((entry) => entry.id === current.agentId);
     const task = current.taskId
       ? agentTasks.find((entry) => entry.id === current.taskId)
       : undefined;
-    titleEl.textContent = bot?.name ?? "Agent";
+    titleEl.textContent = bot?.name ?? t("home.agentFallback");
     subtitleEl.textContent = current.draftThread
-      ? "New thread"
-      : (task?.title ?? (bot?.title || "Direct chat"));
+      ? t("bot.newThread")
+      : (task?.title ?? (bot?.title || t("bot.directChat")));
   }
 }
 
@@ -1020,17 +1325,175 @@ function renderPendingSignIn(): void {
     pendingSignInSection.classList.add("hidden");
     return;
   }
-  pendingSignInDetail.textContent = `${pendingSignIn.senderOrigin} wants to connect this extension to ${pendingSignIn.serverUrl}.`;
+  pendingSignInDetail.textContent = t("signIn.pendingDetail", {
+    origin: pendingSignIn.senderOrigin,
+    server: pendingSignIn.serverUrl,
+  });
   pendingSignInSection.classList.remove("hidden");
 }
 
+function renderConnectionNotice(): void {
+  if (connectionNoticeConnected) {
+    connNoticeSection.dataset.tone = "success";
+    connNoticeSection.classList.remove("hidden");
+    connTitleEl.textContent = t("signIn.connected");
+    connFixBtn.classList.add("hidden");
+    connDetailsEl.classList.add("hidden");
+    connToggleBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  delete connNoticeSection.dataset.tone;
+  if (!connectionBlock) {
+    connNoticeSection.classList.add("hidden");
+    return;
+  }
+  connNoticeSection.classList.remove("hidden");
+  connFixBtn.classList.remove("hidden");
+  connFixBtn.disabled = connectionFixing;
+  const isAccess = connectionBlock === "access";
+  connTitleEl.textContent = isAccess ? t("signIn.accessOff") : t("signIn.cannotReach");
+  connFixBtn.textContent = isAccess ? t("signIn.allow") : t("common.tryAgain");
+  connToggleBtn.setAttribute("aria-expanded", connectionDetailsOpen ? "true" : "false");
+  connDetailsEl.classList.toggle("hidden", !connectionDetailsOpen);
+  connDetailsEl.replaceChildren();
+  if (connectionDetailsOpen) {
+    if (isAccess) {
+      const p = document.createElement("p");
+      p.textContent = t("signIn.accessOffDetail", { host: connectionBlockHost });
+      connDetailsEl.append(p);
+    } else {
+      const ul = document.createElement("ul");
+      for (const tip of [
+        t("signIn.tipVpn"),
+        t("signIn.tipIt", { host: connectionBlockHost }),
+        t("signIn.tipFirewall"),
+      ]) {
+        const li = document.createElement("li");
+        li.textContent = tip;
+        ul.append(li);
+      }
+      connDetailsEl.append(ul);
+    }
+  }
+}
+
+function renderSignInView(): void {
+  signInExtId.textContent = chrome.runtime.id;
+  signInAppStart.classList.toggle("hidden", appSignInStep !== "start");
+  signInAppWaiting.classList.toggle("hidden", appSignInStep !== "waiting");
+  const isFailed = appSignInStep === "denied" || appSignInStep === "expired";
+  signInAppFailed.classList.toggle("hidden", !isFailed);
+  if (appSignInStep === "denied") {
+    signInAppFailedTitle.textContent = t("signIn.deniedTitle");
+    signInAppFailedBody.textContent = t("signIn.deniedBody");
+  } else if (appSignInStep === "expired") {
+    signInAppFailedTitle.textContent = t("signIn.expiredTitle");
+    signInAppFailedBody.textContent = t("signIn.expiredBody");
+  }
+
+  signInSavedList.replaceChildren();
+  if (savedServers.length === 0) {
+    signInSavedWrap.classList.add("hidden");
+    return;
+  }
+  signInSavedWrap.classList.remove("hidden");
+  for (const server of savedServers) {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sp-row-btn";
+    btn.addEventListener("click", () => {
+      void switchToSavedServer(server);
+    });
+
+    const mark = document.createElement("span");
+    mark.className = "sp-server-mark";
+    mark.textContent = serverInitial(server.name);
+
+    const main = document.createElement("span");
+    main.className = "sp-row-main";
+
+    const name = document.createElement("span");
+    name.className = "sp-row-name";
+    name.textContent = server.name;
+
+    const sub = document.createElement("span");
+    sub.className = "sp-row-sub";
+    sub.textContent = server.authToken
+      ? server.serverUrl
+      : `${server.serverUrl} · ${t("status.signedOut")}`;
+
+    main.append(name, sub);
+    btn.append(mark, main);
+    li.append(btn);
+    signInSavedList.append(li);
+  }
+}
+
+function renderConnectingView(): void {
+  const active = currentServer();
+  const displayName =
+    active?.name ?? (config.serverUrl ? hostFromUrl(config.serverUrl) : t("app.name"));
+  connectingServerMark.textContent = serverInitial(displayName);
+  connectingServerName.textContent = displayName;
+  const statusText =
+    rpcStatus.error ||
+    t("server.remoteStatus", {
+      status: rpcStatus.phase === "connecting" ? t("status.connecting") : t("status.notConnected"),
+    });
+  connectingServerCaption.textContent = statusText;
+
+  connectingServersList.replaceChildren();
+  for (const entry of savedServers) {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sp-row-btn";
+    const isCurrent = active?.id === entry.id;
+    if (isCurrent) btn.setAttribute("aria-current", "true");
+    btn.addEventListener("click", () => {
+      void switchToSavedServer(entry);
+    });
+
+    const mark = document.createElement("span");
+    mark.className = "sp-server-mark";
+    mark.textContent = serverInitial(entry.name);
+
+    const main = document.createElement("span");
+    main.className = "sp-row-main";
+
+    const name = document.createElement("span");
+    name.className = "sp-row-name";
+    name.textContent = entry.name;
+
+    const sub = document.createElement("span");
+    sub.className = "sp-row-sub";
+    sub.textContent = isCurrent
+      ? statusText
+      : entry.authToken
+        ? t("server.remote")
+        : t("status.signedOut");
+
+    main.append(name, sub);
+    btn.append(mark, main);
+    li.append(btn);
+    connectingServersList.append(li);
+  }
+}
+
 function renderBanner(): void {
-  if (route.kind === "settings") {
+  if (
+    route.kind === "settings" ||
+    route.kind === "signin" ||
+    route.kind === "no-servers" ||
+    route.kind === "connecting" ||
+    connectionBlock !== null
+  ) {
     bannerSection.classList.add("hidden");
     return;
   }
   if (!config.serverUrl || !config.authToken) {
-    bannerText.textContent = "Connect to your Buding-Code server to chat with agents.";
+    bannerText.textContent = t("home.bannerConnect");
     bannerSection.classList.remove("hidden");
     return;
   }
@@ -1070,7 +1533,7 @@ function renderAsks(): void {
     const denyBtn = document.createElement("button");
     denyBtn.type = "button";
     denyBtn.className = "sp-btn sp-btn-secondary sp-btn-sm";
-    denyBtn.textContent = "Deny";
+    denyBtn.textContent = t("asks.deny");
     denyBtn.addEventListener("click", () => sendChoice("deny"));
     actions.append(denyBtn);
 
@@ -1078,7 +1541,7 @@ function renderAsks(): void {
       const alwaysBtn = document.createElement("button");
       alwaysBtn.type = "button";
       alwaysBtn.className = "sp-btn sp-btn-secondary sp-btn-sm";
-      alwaysBtn.textContent = "Always allow";
+      alwaysBtn.textContent = t("asks.alwaysAllow");
       alwaysBtn.addEventListener("click", () => sendChoice("always"));
       actions.append(alwaysBtn);
     }
@@ -1086,7 +1549,7 @@ function renderAsks(): void {
     const onceBtn = document.createElement("button");
     onceBtn.type = "button";
     onceBtn.className = "sp-btn sp-btn-primary sp-btn-sm";
-    onceBtn.textContent = "Allow once";
+    onceBtn.textContent = t("asks.allowOnce");
     onceBtn.addEventListener("click", () => sendChoice("once"));
     actions.append(onceBtn);
 
@@ -1103,8 +1566,10 @@ function renderOutbox(): void {
   outboxSection.classList.remove("hidden");
   outboxCount.textContent = String(outboxPosts.length);
   outboxTitle.textContent = outboxFlushing
-    ? "Sending queued X replies…"
-    : `${outboxPosts.length} queued X ${outboxPosts.length === 1 ? "reply" : "replies"}`;
+    ? t("outbox.sending")
+    : outboxPosts.length === 1
+      ? t("outbox.titleOne")
+      : t("outbox.title", { count: outboxPosts.length });
   outboxHead.setAttribute("aria-expanded", outboxExpanded ? "true" : "false");
   outboxBody.classList.toggle("hidden", !outboxExpanded);
   outboxSendBtn.disabled = outboxFlushing || rpcStatus.phase !== "connected";
@@ -1178,7 +1643,7 @@ function renderHomeView(): void {
   if (filteredChannels.length === 0) {
     const li = document.createElement("li");
     li.className = "sp-muted-note";
-    li.textContent = connected ? "No channels match." : "Connect to load channels.";
+    li.textContent = connected ? t("home.noChannelsMatch") : t("home.connectChannels");
     homeChannels.append(li);
   } else {
     for (const ch of filteredChannels) {
@@ -1214,10 +1679,10 @@ function renderHomeView(): void {
       sub.className = "sp-row-sub";
       sub.textContent =
         ch.activeTasks > 0
-          ? "Working…"
+          ? t("common.working")
           : ch.lastMessage
             ? `${ch.lastMessage.authorName}: ${ch.lastMessage.text}`
-            : `${ch.members.length} members`;
+            : t("home.membersCount", { count: ch.members.length });
 
       main.append(top, sub);
       btn.append(avatar, main);
@@ -1231,7 +1696,7 @@ function renderHomeView(): void {
   if (filteredBots.length === 0) {
     const li = document.createElement("li");
     li.className = "sp-muted-note";
-    li.textContent = connected ? "No agents found." : "Connect to load agents.";
+    li.textContent = connected ? t("home.noAgentsFound") : t("home.connectAgents");
     homeBots.append(li);
   } else {
     for (const bot of filteredBots) {
@@ -1265,13 +1730,13 @@ function renderHomeView(): void {
       if (openCount > 0) {
         const badge = document.createElement("span");
         badge.className = "sp-badge";
-        badge.textContent = `${openCount} active`;
+        badge.textContent = t("home.activeTasks", { count: openCount });
         top.append(badge);
       }
 
       const sub = document.createElement("span");
       sub.className = "sp-row-sub";
-      sub.textContent = bot.title || "OpenBot agent";
+      sub.textContent = bot.title || t("home.agentFallback");
 
       main.append(top, sub);
       btn.append(avatar, main);
@@ -1291,7 +1756,7 @@ function renderChannelView(): void {
   channelRecipient.replaceChildren();
   const autoOption = document.createElement("option");
   autoOption.value = "";
-  autoOption.textContent = "Auto (mentions / lead)";
+  autoOption.textContent = t("channel.routeAuto");
   channelRecipient.append(autoOption);
 
   const memberIds =
@@ -1309,7 +1774,7 @@ function renderChannelView(): void {
 
   const workers = page ? activeChannelWorkerNames(page, bots) : [];
   if (workers.length > 0) {
-    channelWorkers.textContent = `${workers.join(", ")} working…`;
+    channelWorkers.textContent = t("channel.workersWorking", { names: workers.join(", ") });
     channelWorkers.classList.remove("hidden");
   } else {
     channelWorkers.textContent = "";
@@ -1320,14 +1785,14 @@ function renderChannelView(): void {
   if (!page) {
     const empty = document.createElement("div");
     empty.className = "sp-empty";
-    empty.textContent = "Loading channel messages…";
+    empty.textContent = t("channel.loading");
     channelMessages.append(empty);
   } else {
     const entries = visibleChannelMessages(page);
     if (entries.length === 0) {
       const empty = document.createElement("div");
       empty.className = "sp-empty";
-      empty.textContent = "No messages yet. Send a message to start the conversation.";
+      empty.textContent = t("channel.empty");
       channelMessages.append(empty);
     } else {
       for (const entry of entries) {
@@ -1379,7 +1844,7 @@ function renderBotView(): void {
   botThreadSelect.replaceChildren();
   const newOpt = document.createElement("option");
   newOpt.value = "";
-  newOpt.textContent = "New thread";
+  newOpt.textContent = t("bot.newThread");
   botThreadSelect.append(newOpt);
   for (const task of tasks) {
     const opt = document.createElement("option");
@@ -1396,8 +1861,8 @@ function renderBotView(): void {
 
   if (currentTask && (isRunning || currentTask.error)) {
     botProgress.textContent = currentTask.error
-      ? `Error: ${currentTask.error}`
-      : currentTask.progress || `Agent is ${currentTask.state}…`;
+      ? t("bot.errorPrefix", { error: currentTask.error })
+      : currentTask.progress || t("bot.agentState", { state: currentTask.state });
     botProgress.classList.remove("hidden");
   } else {
     botProgress.textContent = "";
@@ -1408,14 +1873,12 @@ function renderBotView(): void {
   if (current.draftThread || !currentTask) {
     const empty = document.createElement("div");
     empty.className = "sp-empty";
-    empty.textContent = "Start a new thread with this agent below.";
+    empty.textContent = t("bot.startThread");
     botMessages.append(empty);
   } else if (activeBotMessages.length === 0) {
     const empty = document.createElement("div");
     empty.className = "sp-empty";
-    empty.textContent = isRunning
-      ? "Waiting for agent response…"
-      : "No messages in this thread yet.";
+    empty.textContent = isRunning ? t("bot.waiting") : t("bot.emptyThread");
     botMessages.append(empty);
   } else {
     for (const msg of activeBotMessages) {
@@ -1536,24 +1999,133 @@ function renderBotSettingsView(): void {
 }
 
 function renderSettingsView(): void {
-  settingsExtId.textContent = `Extension ID: ${chrome.runtime.id}`;
+  settingsExtId.textContent = t("settings.extensionId", { id: chrome.runtime.id });
+  const active = currentServer();
   if (!settingsHydrated) {
+    settingsServerName.value = active?.name ?? "";
     settingsServerUrl.value = config.serverUrl;
     settingsAuthToken.value = config.authToken;
     settingsHydrated = true;
   }
 
+  // Saved Servers list.
+  settingsServersList.replaceChildren();
+  if (savedServers.length === 0) {
+    const li = document.createElement("li");
+    li.className = "sp-muted-note";
+    li.textContent = t("server.noSavedServers");
+    settingsServersList.append(li);
+  } else {
+    for (const server of savedServers) {
+      const li = document.createElement("li");
+      li.className = "sp-server-card-row";
+
+      const info = document.createElement("div");
+      info.className = "sp-row-main";
+
+      const name = document.createElement("span");
+      name.className = "sp-row-name";
+      name.textContent = server.name;
+
+      const sub = document.createElement("span");
+      sub.className = "sp-row-sub";
+      sub.textContent = server.authToken
+        ? server.serverUrl
+        : `${server.serverUrl} · ${t("status.signedOut")}`;
+
+      info.append(name, sub);
+
+      const actions = document.createElement("div");
+      actions.className = "sp-row";
+      const isCurrent = active?.id === server.id;
+
+      if (isCurrent && server.authToken) {
+        const badge = document.createElement("span");
+        badge.className = "sp-badge";
+        badge.textContent = t("server.active");
+        actions.append(badge);
+
+        const signOutBtn = document.createElement("button");
+        signOutBtn.type = "button";
+        signOutBtn.className = "sp-btn sp-btn-ghost sp-btn-sm";
+        signOutBtn.textContent = t("common.signOut");
+        signOutBtn.addEventListener("click", () => {
+          void chrome.runtime
+            .sendMessage({ type: "signOutServer", serverId: server.id })
+            .then(() => {
+              clearWorkspaceData();
+              rpc.disconnect();
+              settingsHydrated = false;
+              void hydrateStorage();
+            });
+        });
+        actions.append(signOutBtn);
+      } else if (!server.authToken) {
+        const signInBtn = document.createElement("button");
+        signInBtn.type = "button";
+        signInBtn.className = "sp-btn sp-btn-primary sp-btn-sm";
+        signInBtn.textContent = t("common.signIn");
+        signInBtn.addEventListener("click", () => {
+          setRoute({ kind: "signin", serverId: server.id, adding: false });
+        });
+        actions.append(signInBtn);
+      } else {
+        const switchBtn = document.createElement("button");
+        switchBtn.type = "button";
+        switchBtn.className = "sp-btn sp-btn-secondary sp-btn-sm";
+        switchBtn.textContent = t("server.switchTo");
+        switchBtn.addEventListener("click", () => {
+          void switchToSavedServer(server);
+        });
+        actions.append(switchBtn);
+      }
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "sp-btn sp-btn-ghost sp-btn-sm";
+      removeBtn.textContent = t("common.remove");
+      removeBtn.addEventListener("click", () => {
+        void chrome.runtime.sendMessage({ type: "removeServer", serverId: server.id }).then(() => {
+          settingsHydrated = false;
+          void hydrateStorage();
+        });
+      });
+      actions.append(removeBtn);
+
+      li.append(info, actions);
+      settingsServersList.append(li);
+    }
+  }
+
+  // Language selector (System default + 18 locales).
+  settingsLanguageSelect.replaceChildren();
+  for (const option of LOCALE_OPTIONS) {
+    const opt = document.createElement("option");
+    opt.value = option.id;
+    opt.textContent = option.id === "system" ? t("settings.languageSystem") : option.label;
+    settingsLanguageSelect.append(opt);
+  }
+  settingsLanguageSelect.value = getLocalePreference();
+
+  // Icon animations toggle.
+  settingsIconAnimationsInput.checked = getIconAnimations();
+
   const hasCreds = Boolean(config.serverUrl && config.authToken);
   settingsSharingToggle.disabled = !hasCreds;
-  settingsSharingToggle.textContent = config.sharingEnabled ? "Pause" : "Resume";
+  settingsSharingToggle.textContent = config.sharingEnabled
+    ? t("common.pause")
+    : t("common.resume");
   settingsDisconnect.disabled = !hasCreds && bridgeStatus.state === "disconnected";
-  settingsSharingMeta.textContent = `${bridgeStatus.tabs.length} shared ${bridgeStatus.tabs.length === 1 ? "tab" : "tabs"} · Bridge: ${bridgeStatus.state || "disconnected"}`;
+  settingsSharingMeta.textContent = t("settings.sharedTabsMeta", {
+    count: bridgeStatus.tabs.length,
+    state: bridgeStatus.state || t("status.offline"),
+  });
 
   settingsSitesList.replaceChildren();
   if (allowedSites.length === 0) {
     const li = document.createElement("li");
     li.className = "sp-muted-note";
-    li.textContent = "No always-allowed sites yet.";
+    li.textContent = t("settings.noAllowedSites");
     settingsSitesList.append(li);
   } else {
     for (const origin of allowedSites) {
@@ -1564,7 +2136,7 @@ function renderSettingsView(): void {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "sp-btn sp-btn-ghost sp-btn-sm";
-      btn.textContent = "Revoke";
+      btn.textContent = t("common.revoke");
       btn.addEventListener("click", () => {
         void chrome.runtime.sendMessage({ type: "removeAllowedSite", origin });
       });
@@ -1574,12 +2146,12 @@ function renderSettingsView(): void {
   }
 
   const resolved = resolveXAgent(bots, config.xAgentId);
-  settingsXRulesMeta.textContent = `Mention: @${xRulesMention}${xRulesHashText ? ` · Hash ${xRulesHashText.slice(0, 8)}` : " · Built-in selectors"}${resolved ? ` · Active agent: ${resolved.name}` : ""}`;
+  settingsXRulesMeta.textContent = `Mention: @${xRulesMention}${xRulesHashText ? ` · Hash ${xRulesHashText.slice(0, 8)}` : ""}${resolved ? ` · ${resolved.name}` : ""}`;
 
   settingsXAgent.replaceChildren();
   const autoOpt = document.createElement("option");
   autoOpt.value = "";
-  autoOpt.textContent = "Auto-detect OpenBot X Desk agent";
+  autoOpt.textContent = t("settings.xAutoDetect");
   settingsXAgent.append(autoOpt);
   for (const bot of bots.filter((entry) => !entry.hiddenAt)) {
     const opt = document.createElement("option");
@@ -1593,9 +2165,13 @@ function renderSettingsView(): void {
 function render(): void {
   renderTopbar();
   renderPendingSignIn();
+  renderConnectionNotice();
   renderBanner();
   renderAsks();
 
+  viewSignIn.classList.toggle("hidden", route.kind !== "signin");
+  viewNoServers.classList.toggle("hidden", route.kind !== "no-servers");
+  viewConnecting.classList.toggle("hidden", route.kind !== "connecting");
   viewHome.classList.toggle("hidden", route.kind !== "home");
   viewChannel.classList.toggle("hidden", route.kind !== "channel");
   viewBot.classList.toggle("hidden", route.kind !== "bot");
@@ -1604,7 +2180,10 @@ function render(): void {
   viewBotSettings.classList.toggle("hidden", route.kind !== "bot-settings");
   viewSettings.classList.toggle("hidden", route.kind !== "settings");
 
-  if (route.kind === "home") renderHomeView();
+  if (route.kind === "signin") renderSignInView();
+  else if (route.kind === "no-servers") return;
+  else if (route.kind === "connecting") renderConnectingView();
+  else if (route.kind === "home") renderHomeView();
   else if (route.kind === "channel") renderChannelView();
   else if (route.kind === "bot") renderBotView();
   else if (route.kind === "new-bot") renderNewBotView();
@@ -1625,17 +2204,30 @@ async function openPendingXChat(): Promise<void> {
 }
 
 async function hydrateStorage(): Promise<void> {
-  const [nextConfig, nextStatus, nextAsks, nextSites, nextOutbox, nextPendingSignIn, rulesEntry] =
-    await Promise.all([
-      readConfig(),
-      readStatus(),
-      readAsks(),
-      readAllowedSites(),
-      readOutbox(),
-      readPendingExternalSignIn(),
-      chrome.storage.local.get(X_RULES_KEY),
-    ]);
+  const [
+    nextConfig,
+    nextServers,
+    nextActiveServerId,
+    nextStatus,
+    nextAsks,
+    nextSites,
+    nextOutbox,
+    nextPendingSignIn,
+    rulesEntry,
+  ] = await Promise.all([
+    readConfig(),
+    readSavedServers(),
+    readActiveServerId(),
+    readStatus(),
+    readAsks(),
+    readAllowedSites(),
+    readOutbox(),
+    readPendingExternalSignIn(),
+    chrome.storage.local.get(X_RULES_KEY),
+  ]);
   config = nextConfig;
+  savedServers = nextServers;
+  activeServerId = nextActiveServerId;
   bridgeStatus = nextStatus;
   asks = nextAsks;
   allowedSites = nextSites;
@@ -1652,6 +2244,20 @@ async function hydrateStorage(): Promise<void> {
     xRulesHashText = "";
   }
 
+  if (!hasInitializedRoute) {
+    hasInitializedRoute = true;
+    if (savedServers.length === 0 && !config.serverUrl) {
+      route = { kind: "signin", adding: true };
+    } else if (!config.serverUrl || !config.authToken) {
+      const active = currentServer();
+      route = active
+        ? { kind: "signin", serverId: active.id, adding: false }
+        : { kind: "no-servers" };
+    }
+  } else if (savedServers.length === 0 && !config.serverUrl && route.kind === "home") {
+    route = { kind: "no-servers" };
+  }
+
   const credKey = `${config.serverUrl}|${config.authToken}`;
   if (disconnectedCredentials !== null) {
     if (credKey === disconnectedCredentials) {
@@ -1664,6 +2270,10 @@ async function hydrateStorage(): Promise<void> {
     lastConnectedCredentials = credKey;
     if (config.serverUrl && config.authToken) {
       settingsHydrated = false;
+      setAppSignInStep("start");
+      if (route.kind === "signin" || route.kind === "no-servers") {
+        route = { kind: "home" };
+      }
       void rpc.connect(config.serverUrl, config.authToken);
     } else {
       clearWorkspaceData();
@@ -1702,8 +2312,33 @@ rpc.onStatus((next) => {
   rpcStatus = next;
   if (becameConnected) {
     serverSpeechUnavailable = false;
+    setConnectionBlock(null, config.serverUrl);
+    setAppSignInStep("start");
+    if (route.kind === "connecting" || route.kind === "signin" || route.kind === "no-servers") {
+      route = { kind: "home" };
+    }
+    if (config.serverUrl) {
+      void markServerConnected(config.serverUrl).catch(() => undefined);
+    }
     void chrome.runtime.sendMessage({ kind: OUTBOX_FLUSH_MESSAGE }).catch(() => undefined);
     void openPendingXChat();
+  } else if (next.phase === "error" && config.serverUrl) {
+    const serverUrl = config.serverUrl;
+    void classifyConnectionBlock(serverUrl, next.error).then((block) => {
+      if (config.serverUrl !== serverUrl) return;
+      if (block) {
+        setConnectionBlock(block, serverUrl);
+        if (
+          route.kind === "home" &&
+          bots.length === 0 &&
+          channels.length === 0 &&
+          savedServers.length > 0
+        ) {
+          route = { kind: "connecting" };
+        }
+        render();
+      }
+    });
   }
   render();
 });
@@ -1712,26 +2347,230 @@ rpc.onStatus((next) => {
 backBtn.addEventListener("click", () => {
   if (route.kind === "bot-settings") {
     setRoute({ kind: "bot", agentId: route.agentId, taskId: null, draftThread: false });
+  } else if (route.kind === "signin" && savedServers.length === 0) {
+    setRoute({ kind: "no-servers" });
   } else {
     setRoute({ kind: "home" });
   }
 });
-settingsBtn.addEventListener("click", () =>
-  setRoute(route.kind === "settings" ? { kind: "home" } : { kind: "settings" }),
-);
+
+serverTriggerBtn.addEventListener("click", () => {
+  setServerMenuOpen(!serverMenuOpen);
+});
+
+menuAddServerBtn.addEventListener("click", () => {
+  setServerMenuOpen(false);
+  setRoute({ kind: "signin", adding: true });
+});
+
+menuSignOutBtn.addEventListener("click", () => {
+  setServerMenuOpen(false);
+  const active = currentServer();
+  clearWorkspaceData();
+  rpc.disconnect();
+  void chrome.runtime
+    .sendMessage({ type: "signOutServer", ...(active ? { serverId: active.id } : {}) })
+    .then(() => {
+      settingsHydrated = false;
+      setRoute(
+        active ? { kind: "signin", serverId: active.id, adding: false } : { kind: "no-servers" },
+      );
+      void hydrateStorage();
+    });
+});
+
+document.addEventListener("pointerdown", (event) => {
+  if (!serverMenuOpen) return;
+  if (!(event.target instanceof Element) || !event.target.closest("#sp-server-switcher")) {
+    setServerMenuOpen(false);
+  }
+});
+
+popoutBtn.addEventListener("click", () => {
+  void chrome.runtime.sendMessage({ type: "openPopoutWindow" }).catch(() => undefined);
+});
+
+settingsBtn.addEventListener("click", () => {
+  if (route.kind === "settings") {
+    setRoute(
+      savedServers.length === 0 && !config.serverUrl ? { kind: "no-servers" } : { kind: "home" },
+    );
+  } else {
+    setRoute({ kind: "settings" });
+  }
+});
 bannerSettingsBtn.addEventListener("click", () => setRoute({ kind: "settings" }));
 
+connToggleBtn.addEventListener("click", () => {
+  connectionDetailsOpen = !connectionDetailsOpen;
+  renderConnectionNotice();
+});
+
+connFixBtn.addEventListener("click", () => {
+  if (!connectionBlock || !connectionBlockUrl || connectionFixing) return;
+  connectionFixing = true;
+  renderConnectionNotice();
+  const block = connectionBlock;
+  const targetUrl = connectionBlockUrl;
+  void (async () => {
+    if (block === "access") {
+      const granted = await requestHostPermission(targetUrl);
+      if (!granted) return;
+    }
+    setConnectionBlock(null, targetUrl, { connectedNotice: block === "access" });
+    if (config.serverUrl && config.authToken) {
+      disconnectedCredentials = null;
+      lastConnectedCredentials = "";
+      await chrome.runtime.sendMessage({
+        type: "connect",
+        serverUrl: config.serverUrl,
+        authToken: config.authToken,
+        sharingEnabled: config.sharingEnabled,
+      });
+      await hydrateStorage();
+    }
+  })()
+    .catch(() => undefined)
+    .finally(() => {
+      connectionFixing = false;
+      render();
+    });
+});
+
+// SignInScreen + AppSignInCard handlers.
+signInWebBtn.addEventListener("click", () => {
+  const targetUrl = normalizeServerUrl(signInServerUrl.value) || "https://app.t3.codes";
+  setAppSignInStep("waiting");
+  renderSignInView();
+  void chrome.tabs.create({ url: targetUrl, active: true }).catch(() => undefined);
+});
+
+signInCopyExtIdBtn.addEventListener("click", () => {
+  void navigator.clipboard
+    .writeText(chrome.runtime.id)
+    .then(() => {
+      signInCopyExtIdBtn.textContent = t("common.copied");
+      window.setTimeout(() => {
+        signInCopyExtIdBtn.textContent = t("common.copyId");
+      }, 1_500);
+    })
+    .catch(() => undefined);
+});
+
+signInAppCancelBtn.addEventListener("click", () => {
+  setAppSignInStep("start");
+  renderSignInView();
+});
+
+signInAppRetryBtn.addEventListener("click", () => {
+  setAppSignInStep("start");
+  renderSignInView();
+});
+
+signInToggleToken.addEventListener("click", () => {
+  const hidden = signInAuthToken.type === "password";
+  signInAuthToken.type = hidden ? "text" : "password";
+  signInToggleToken.textContent = hidden ? t("common.hide") : t("common.show");
+});
+
+signInForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const normalized = normalizeServerUrl(signInServerUrl.value);
+  const token = signInAuthToken.value.trim();
+  if (!normalized) {
+    showInlineError(signInFormError, t("signIn.invalidUrl"));
+    return;
+  }
+  if (!token) {
+    showInlineError(signInFormError, t("signIn.missingToken"));
+    return;
+  }
+  showInlineError(signInFormError, "");
+  void connectToServerWithPermission({
+    serverName: signInServerName.value,
+    serverUrl: normalized,
+    authToken: token,
+    sharingEnabled: config.sharingEnabled,
+  }).then((ok) => {
+    if (ok) {
+      setRoute({ kind: "home" });
+    }
+  });
+});
+
+// NoServersScreen handlers.
+noServersAddBtn.addEventListener("click", () => {
+  setRoute({ kind: "signin", adding: true });
+});
+
+noServersRetryBtn.addEventListener("click", () => {
+  void hydrateStorage().then(() => {
+    if (savedServers.length > 0) {
+      setRoute({ kind: "home" });
+    }
+  });
+});
+
+// ConnectingScreen handlers.
+connectingRetryBtn.addEventListener("click", () => {
+  if (!config.serverUrl || !config.authToken) return;
+  void connectToServerWithPermission({
+    serverUrl: config.serverUrl,
+    authToken: config.authToken,
+    sharingEnabled: config.sharingEnabled,
+  });
+});
+
+connectingAddServerBtn.addEventListener("click", () => {
+  setRoute({ kind: "signin", adding: true });
+});
+
+connectingSignInBtn.addEventListener("click", () => {
+  const active = currentServer();
+  setRoute({ kind: "signin", serverId: active?.id ?? null, adding: false });
+});
+
+connectingSignOutBtn.addEventListener("click", () => {
+  const active = currentServer();
+  clearWorkspaceData();
+  rpc.disconnect();
+  void chrome.runtime
+    .sendMessage({ type: "signOutServer", ...(active ? { serverId: active.id } : {}) })
+    .then(() => {
+      settingsHydrated = false;
+      setRoute(
+        active ? { kind: "signin", serverId: active.id, adding: false } : { kind: "no-servers" },
+      );
+      void hydrateStorage();
+    });
+});
+
 pendingSignInApproveBtn.addEventListener("click", () => {
+  const pending = pendingSignIn;
   disconnectedCredentials = null;
   lastConnectedCredentials = "";
-  void chrome.runtime.sendMessage({ type: "approvePendingSignIn" }).then(() => {
+  void (async () => {
+    if (pending) {
+      const granted = await requestHostPermission(pending.serverUrl);
+      if (!granted) {
+        setConnectionBlock("access", pending.serverUrl);
+        render();
+        return;
+      }
+    }
+    await chrome.runtime.sendMessage({ type: "approvePendingSignIn" });
     settingsHydrated = false;
-    void hydrateStorage();
-  });
+    setAppSignInStep("start");
+    await hydrateStorage();
+    setRoute({ kind: "home" });
+  })();
 });
 
 pendingSignInDismissBtn.addEventListener("click", () => {
   void chrome.runtime.sendMessage({ type: "dismissPendingSignIn" }).then(() => {
+    if (route.kind === "signin" && appSignInStep === "waiting") {
+      setAppSignInStep("denied");
+    }
     void hydrateStorage();
   });
 });
@@ -2118,13 +2957,25 @@ botSettingsForm.addEventListener("submit", (event) => {
 });
 
 // Settings view handlers.
+settingsAddServerBtn.addEventListener("click", () => {
+  setRoute({ kind: "signin", adding: true });
+});
+
+settingsLanguageSelect.addEventListener("change", () => {
+  void setLocalePreference(settingsLanguageSelect.value as LocalePreference);
+});
+
+settingsIconAnimationsInput.addEventListener("change", () => {
+  setIconAnimations(settingsIconAnimationsInput.checked);
+});
+
 settingsCopyExtIdBtn.addEventListener("click", () => {
   void navigator.clipboard
     .writeText(chrome.runtime.id)
     .then(() => {
-      settingsCopyExtIdBtn.textContent = "Copied";
+      settingsCopyExtIdBtn.textContent = t("common.copied");
       window.setTimeout(() => {
-        settingsCopyExtIdBtn.textContent = "Copy ID";
+        settingsCopyExtIdBtn.textContent = t("common.copyId");
       }, 1_500);
     })
     .catch(() => undefined);
@@ -2133,7 +2984,7 @@ settingsCopyExtIdBtn.addEventListener("click", () => {
 settingsToggleToken.addEventListener("click", () => {
   const hidden = settingsAuthToken.type === "password";
   settingsAuthToken.type = hidden ? "text" : "password";
-  settingsToggleToken.textContent = hidden ? "Hide" : "Show";
+  settingsToggleToken.textContent = hidden ? t("common.hide") : t("common.show");
 });
 
 settingsConfigForm.addEventListener("submit", (event) => {
@@ -2141,19 +2992,12 @@ settingsConfigForm.addEventListener("submit", (event) => {
   const normalized = normalizeServerUrl(settingsServerUrl.value);
   const token = settingsAuthToken.value.trim();
   if (!normalized || !token) return;
-  disconnectedCredentials = null;
-  lastConnectedCredentials = "";
-  void chrome.runtime
-    .sendMessage({
-      type: "connect",
-      serverUrl: normalized,
-      authToken: token,
-      sharingEnabled: config.sharingEnabled,
-    })
-    .then(() => {
-      settingsHydrated = false;
-      void hydrateStorage();
-    });
+  void connectToServerWithPermission({
+    serverName: settingsServerName.value,
+    serverUrl: normalized,
+    authToken: token,
+    sharingEnabled: config.sharingEnabled,
+  });
 });
 
 settingsDisconnect.addEventListener("click", () => {
@@ -2267,6 +3111,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   if (
     CONFIG_KEY in changes ||
+    SERVERS_KEY in changes ||
+    ACTIVE_SERVER_KEY in changes ||
     STATUS_KEY in changes ||
     ASKS_KEY in changes ||
     SITES_KEY in changes ||
@@ -2286,14 +3132,43 @@ window.setInterval(() => {
 }, 1_000);
 
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && serverMenuOpen) {
+    event.preventDefault();
+    setServerMenuOpen(false);
+    return;
+  }
   if (event.key === "Escape" && dictationPhase === "recording") {
     event.preventDefault();
     cancelDictation();
   }
 });
 
+const stopIconSync = syncIconAnimations();
+const stopIconChange = onIconAnimationsChange(() => {
+  if (route.kind === "settings") renderSettingsView();
+});
+const stopLocaleChange = onLocaleChange(() => {
+  document.title = t("app.pageTitle");
+  applyDocumentI18n(document);
+  render();
+});
+
+// Hide popout button when already opened in a popout popup window.
+void chrome.windows
+  .getCurrent()
+  .then((win) => {
+    if (win.type === "popup") {
+      popoutBtn.classList.add("hidden");
+    }
+  })
+  .catch(() => undefined);
+
 window.addEventListener("pagehide", () => {
   closed = true;
+  clearAppSignInTimer();
+  stopIconSync();
+  stopIconChange();
+  stopLocaleChange();
   cancelDictation();
   channelAttachments = clearAttachments(channelAttachments, true);
   botAttachments = clearAttachments(botAttachments, true);
@@ -2301,4 +3176,7 @@ window.addEventListener("pagehide", () => {
   rpc.dispose();
 });
 
-void hydrateStorage();
+void initI18n().then(() => {
+  document.title = t("app.pageTitle");
+  void hydrateStorage();
+});

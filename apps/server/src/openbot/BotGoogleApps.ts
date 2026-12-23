@@ -25,11 +25,17 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import { routineCipher } from "./routineCipher.ts";
 
 export const OPENBOT_GOOGLE_APPS_OAUTH_CALLBACK_PATH = "/api/openbot/google-apps/oauth/callback";
+export const DEFAULT_GOOGLE_CLIENT_ID =
+  "377728991172-kkk4955ok8li6dbav7al3pdu3cs55nft.apps.googleusercontent.com";
+export const GOOGLE_CLIENT_ID_PATTERN =
+  /^[0-9]{1,30}-[a-z0-9]{1,64}\.apps\.googleusercontent\.com$/u;
+export const GOOGLE_OAUTH_TOKEN_PATH = "/v1/google/oauth/token";
 export const GOOGLE_APPS_FREE_CALLS = 5_000;
 const GOOGLE_APPS_CALLS_PER_CREDIT = 50;
 export const GOOGLE_APPS_SEARCH_CALLS = 10;
@@ -56,6 +62,192 @@ const GOOGLE_USERINFO_ENDPOINT = "https://www.googleapis.com/oauth2/v2/userinfo"
 const OAUTH_STATE_TTL_MS = 10 * 60_000;
 
 const GOOGLE_SCOPE_PREFIX = "https://www.googleapis.com/auth/";
+
+function joinGoogleScopes(...names: readonly string[]): string {
+  return names.map((name) => `${GOOGLE_SCOPE_PREFIX}${name}`).join(" ");
+}
+
+export const GOOGLE_MCP_SCOPES: Readonly<Record<string, string>> = {
+  "https://gmailmcp.googleapis.com/mcp/v1": joinGoogleScopes(
+    "gmail.readonly",
+    "gmail.compose",
+    "gmail.modify",
+  ),
+  "https://drivemcp.googleapis.com/mcp/v1": joinGoogleScopes("drive.readonly", "drive.file"),
+  "https://docsmcp.googleapis.com/mcp/v1": joinGoogleScopes(
+    "drive.readonly",
+    "drive.file",
+    "documents.readonly",
+    "documents",
+  ),
+  "https://sheetsmcp.googleapis.com/mcp/v1": joinGoogleScopes(
+    "drive.readonly",
+    "drive.file",
+    "spreadsheets.readonly",
+    "spreadsheets",
+  ),
+  "https://slidesmcp.googleapis.com/mcp/v1": joinGoogleScopes(
+    "drive.readonly",
+    "drive.file",
+    "presentations.readonly",
+    "presentations",
+  ),
+  "https://calendarmcp.googleapis.com/mcp/v1": joinGoogleScopes(
+    "calendar.calendarlist.readonly",
+    "calendar.events.freebusy",
+    "calendar.events.readonly",
+    "calendar.events",
+  ),
+};
+
+export type GoogleOAuthTokenRequest =
+  | {
+      readonly grant: "authorization_code";
+      readonly clientId: string;
+      readonly code: string;
+      readonly codeVerifier: string;
+      readonly redirectUri: string;
+      readonly resource?: string;
+      readonly usage?: { readonly day: string; readonly count: number };
+      readonly apps?: Readonly<Record<string, number>>;
+    }
+  | {
+      readonly grant: "refresh_token";
+      readonly clientId: string;
+      readonly refreshToken: string;
+      readonly resource?: string;
+      readonly usage?: { readonly day: string; readonly count: number };
+      readonly apps?: Readonly<Record<string, number>>;
+    };
+
+export type GoogleTokenBroker = (
+  request: GoogleOAuthTokenRequest,
+  signal: AbortSignal,
+) => Promise<Response>;
+
+export interface GoogleHost {
+  readonly prepare: () => Effect.Effect<void, Error>;
+  readonly ticket: (
+    signal: AbortSignal,
+  ) => Promise<{ readonly ticket: string; readonly signalUrl: string } | null>;
+}
+
+export interface GoogleSignIn {
+  readonly clientId: string;
+  readonly broker: GoogleTokenBroker;
+  readonly prepare: () => Effect.Effect<void, Error>;
+}
+
+export function isGoogleSignInApp(
+  resource: string,
+  app: { readonly clientSecret?: string | undefined },
+): boolean {
+  return Object.hasOwn(GOOGLE_MCP_SCOPES, resource) && app.clientSecret === undefined;
+}
+
+export function googleTokenUrl(signalUrl: string): string {
+  const url = new URL(signalUrl);
+  url.protocol = url.protocol === "ws:" ? "http:" : "https:";
+  url.pathname = GOOGLE_OAUTH_TOKEN_PATH;
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}
+
+export function createGoogleTokenBroker(
+  host: GoogleHost,
+  httpFetch: typeof fetch = globalThis.fetch,
+): GoogleTokenBroker {
+  return async (request, signal) => {
+    const ticket = await host.ticket(signal).catch(() => null);
+    signal.throwIfAborted();
+    if (!ticket) {
+      throw new Error("Sign in to OpenBot to connect Google Apps with the managed token broker.");
+    }
+    return httpFetch(googleTokenUrl(ticket.signalUrl), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${ticket.ticket}`,
+      },
+      body: JSON.stringify(request),
+      redirect: "error",
+      signal,
+    });
+  };
+}
+
+async function readGoogleBrokerRefusal(response: Response): Promise<string | null> {
+  if (response.ok) return null;
+  const body = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  if (
+    body !== null &&
+    typeof body === "object" &&
+    !Array.isArray(body) &&
+    (body as Record<string, unknown>).error === "openbot_broker" &&
+    typeof (body as Record<string, unknown>).code === "string"
+  ) {
+    return (body as Record<string, string>).code ?? null;
+  }
+  return null;
+}
+
+function googleBrokerTokenRequest(
+  form: URLSearchParams,
+  clientId: string,
+): GoogleOAuthTokenRequest | null {
+  const resource = form.get("resource");
+  const optional = resource ? { resource } : {};
+  const grant = form.get("grant_type");
+  if (grant === "authorization_code") {
+    const code = form.get("code");
+    const codeVerifier = form.get("code_verifier");
+    const redirectUri = form.get("redirect_uri");
+    if (!code || !codeVerifier || !redirectUri) return null;
+    return { grant, clientId, code, codeVerifier, redirectUri, ...optional };
+  }
+  if (grant === "refresh_token") {
+    const refreshToken = form.get("refresh_token");
+    if (!refreshToken) return null;
+    return { grant, clientId, refreshToken, ...optional };
+  }
+  return null;
+}
+
+export function withGoogleTokenBroker(
+  httpFetch: typeof fetch,
+  google: Pick<GoogleSignIn, "clientId" | "broker">,
+  signal: AbortSignal,
+): typeof fetch {
+  return (async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+    const url = input instanceof URL ? input.href : typeof input === "string" ? input : input.url;
+    if (
+      init?.method !== "POST" ||
+      url !== GOOGLE_TOKEN_ENDPOINT ||
+      !(init.body instanceof URLSearchParams)
+    ) {
+      return httpFetch(input, init);
+    }
+    const form = init.body;
+    if (form.get("client_id") !== google.clientId) return httpFetch(input, init);
+    const request = googleBrokerTokenRequest(form, google.clientId);
+    if (!request) return httpFetch(input, init);
+    const activeSignal = init.signal ?? signal;
+    const response = await google.broker(request, activeSignal);
+    const refusal = await readGoogleBrokerRefusal(response);
+    if (refusal === "monthly_limit") {
+      throw new Error("Google Apps monthly usage limit reached.");
+    }
+    if (refusal !== null) {
+      throw new Error(`Google Apps sign-in broker is unavailable (${refusal}).`);
+    }
+    return response;
+  }) as typeof fetch;
+}
 
 const isAllowedGoogleApiUrl = (rawUrl: string): boolean => {
   const parsed = URL.parse(rawUrl);
@@ -173,6 +365,9 @@ export interface GmailDraftPreview {
 
 export interface BotGoogleAppsOptions {
   readonly httpFetch?: typeof fetch;
+  readonly tokenBroker?: GoogleTokenBroker;
+  readonly brokerHost?: GoogleHost;
+  readonly defaultClientId?: string;
   readonly now?: () => number;
   readonly resolveOrigin?: () => Effect.Effect<string> | string;
   readonly onStopCard?: (
@@ -514,6 +709,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
   const clock = yield* Clock.Clock;
   const secrets = yield* ServerSecretStore;
   const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const envOpt = yield* Effect.serviceOption(HostProcess.Environment);
   const key = yield* secrets.getOrCreateRandom("openbot-google-apps-key", 32);
   const rawCipher = routineCipher(key);
   const cipher = {
@@ -554,6 +750,12 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
   let lastStopCard: OpenBotGoogleAppsStopCard | null = null;
   const pendingOAuth = new Map<string, PendingOAuthSession>();
 
+  const envFallbackClientId = Option.isSome(envOpt)
+    ? (envOpt.value.OPENBOT_GOOGLE_CLIENT_ID?.trim() ?? "")
+    : "";
+  const effectiveDefaultClientId =
+    options.defaultClientId?.trim() || envFallbackClientId || DEFAULT_GOOGLE_CLIENT_ID;
+
   const resolveGoogleClientId = Effect.fn("BotGoogleApps.resolveClientId")(function* () {
     if (state.oauth.clientId && state.oauth.clientId.trim().length > 0) {
       return state.oauth.clientId.trim();
@@ -562,7 +764,109 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       Effect.orElseSucceed(() => Option.none<string>()),
     );
     const trimmed = Option.getOrElse(envClientId, () => "").trim();
-    return trimmed || null;
+    if (trimmed) return trimmed;
+    const configuredDefault = options.defaultClientId?.trim() || DEFAULT_GOOGLE_CLIENT_ID;
+    return GOOGLE_CLIENT_ID_PATTERN.test(configuredDefault)
+      ? configuredDefault
+      : DEFAULT_GOOGLE_CLIENT_ID;
+  });
+
+  const resolveTokenBroker = (): GoogleTokenBroker | null => {
+    if (options.tokenBroker) return options.tokenBroker;
+    if (options.brokerHost) return createGoogleTokenBroker(options.brokerHost, httpFetch);
+    const envRecord = Option.isSome(envOpt) ? envOpt.value : {};
+    const brokerBase =
+      envRecord.OPENBOT_GOOGLE_TOKEN_BROKER_URL?.trim() ||
+      envRecord.OPENBOT_AUTH_API_URL?.trim() ||
+      envRecord.T3CODE_RELAY_URL?.trim() ||
+      "";
+    const brokerToken =
+      envRecord.OPENBOT_GOOGLE_TOKEN_BROKER_TOKEN?.trim() ||
+      envRecord.T3CODE_HOST_TOKEN?.trim() ||
+      envRecord.T3CODE_RELAY_TOKEN?.trim() ||
+      "";
+    if (!brokerBase || !brokerToken) return null;
+    if (!URL.parse(brokerBase)) return null;
+    return createGoogleTokenBroker(
+      {
+        prepare: () => Effect.void,
+        ticket: async () => ({ ticket: brokerToken, signalUrl: brokerBase }),
+      },
+      httpFetch,
+    );
+  };
+
+  const exchangeGoogleToken = Effect.fn("BotGoogleApps.exchangeToken")(function* (input: {
+    readonly clientId: string;
+    readonly clientSecret: string | null;
+    readonly form: URLSearchParams;
+    readonly apps?: readonly OpenBotGoogleApp[];
+  }): Effect.fn.Return<Response, OpenBotChannelError> {
+    const broker = resolveTokenBroker();
+    const usesBroker =
+      broker !== null && input.clientSecret === null && input.clientId === DEFAULT_GOOGLE_CLIENT_ID;
+    if (usesBroker) {
+      const baseRequest = googleBrokerTokenRequest(input.form, input.clientId);
+      if (baseRequest) {
+        const currentMs = yield* nowMs;
+        rollUsage(currentMs);
+        const usageReport = {
+          day: state.usage.dailyDay,
+          count: state.usage.dailyUsed,
+        };
+        const appsReport =
+          input.apps && input.apps.length > 0
+            ? Object.fromEntries(input.apps.map((app) => [app, state.usage.calls[app]]))
+            : undefined;
+        let response = yield* Effect.tryPromise({
+          try: (signal) =>
+            broker(
+              {
+                ...baseRequest,
+                usage: usageReport,
+                ...(appsReport ? { apps: appsReport } : {}),
+              },
+              AbortSignal.any([signal, AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS)]),
+            ),
+          catch: (cause) =>
+            failed(
+              `Google token broker request failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+            ),
+        });
+        let refusal = yield* Effect.promise(() => readGoogleBrokerRefusal(response));
+        if (refusal === "invalid_request") {
+          response = yield* Effect.tryPromise({
+            try: (signal) =>
+              broker(
+                baseRequest,
+                AbortSignal.any([signal, AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS)]),
+              ),
+            catch: (cause) =>
+              failed(
+                `Google token broker retry failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+              ),
+          });
+          refusal = yield* Effect.promise(() => readGoogleBrokerRefusal(response));
+        }
+        if (refusal === "monthly_limit") {
+          return yield* refused("Google Apps monthly usage limit reached.");
+        }
+        if (refusal !== null) {
+          return yield* failed(`Google Apps token broker is unavailable (${refusal}).`);
+        }
+        return response;
+      }
+    }
+    return yield* Effect.tryPromise({
+      try: (signal) =>
+        httpFetch(GOOGLE_TOKEN_ENDPOINT, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: input.form.toString(),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS)]),
+        }),
+      catch: (cause) => failed(`Google OAuth token exchange failed: ${String(cause)}`),
+    });
   });
 
   const emitStopCard = (card: OpenBotGoogleAppsStopCard, agentId?: string): Effect.Effect<void> => {
@@ -661,7 +965,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
         allowedAccountIds: [...policy.allowedAccountIds],
       })),
       oauthConfig: {
-        clientId: state.oauth.clientId,
+        clientId: state.oauth.clientId ?? effectiveDefaultClientId,
         hasClientSecret: state.oauth.encryptedClientSecret !== null,
         redirectUri: state.oauth.redirectUri,
       },
@@ -922,14 +1226,11 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
           refresh_token: refreshToken,
           ...(clientSecret ? { client_secret: clientSecret } : {}),
         });
-        const response = yield* Effect.tryPromise({
-          try: () =>
-            httpFetch(GOOGLE_TOKEN_ENDPOINT, {
-              method: "POST",
-              headers: { "Content-Type": "application/x-www-form-urlencoded" },
-              body: form.toString(),
-            }),
-          catch: (cause) => failed(`Google token refresh failed: ${String(cause)}`),
+        const response = yield* exchangeGoogleToken({
+          clientId,
+          clientSecret,
+          form,
+          apps: latest.apps,
         });
         if (!response.ok) {
           latest.status = "expired";
@@ -1149,14 +1450,11 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       redirect_uri: redirectUri,
       ...(clientSecret ? { client_secret: clientSecret } : {}),
     });
-    const tokenRes = yield* Effect.tryPromise({
-      try: () =>
-        httpFetch(GOOGLE_TOKEN_ENDPOINT, {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: form.toString(),
-        }),
-      catch: (cause) => failed(`Google OAuth token exchange failed: ${String(cause)}`),
+    const tokenRes = yield* exchangeGoogleToken({
+      clientId,
+      clientSecret,
+      form,
+      apps: pending.apps,
     });
     if (!tokenRes.ok) {
       return yield* failed(`Google OAuth token exchange returned HTTP ${tokenRes.status}.`);

@@ -46,8 +46,53 @@ import {
   readPendingExternalSignIn,
   writePendingExternalSignIn,
 } from "./external-auth.ts";
+import { buildExtensionManifest } from "../vite.config.ts";
+import {
+  classifyConnectionBlock,
+  hasHostPermission,
+  hostFromUrl,
+  originMatchPattern,
+  probeServerConnection,
+  requestHostPermission,
+} from "./host-connection.ts";
+import {
+  LOCALE_OPTIONS,
+  SUPPORTED_LOCALES,
+  applyLocalePreference,
+  loadLocaleCatalog,
+  localeDirection,
+  resolveExtensionLocale,
+  t,
+} from "./i18n/index.ts";
+import { enMessages } from "./i18n/locales/en.ts";
+import {
+  ICON_ANIMATIONS_KEY,
+  getIconAnimations,
+  onIconAnimationsChange,
+  setIconAnimations,
+  syncIconAnimations,
+} from "./icon-animations.ts";
+import {
+  PANEL_PAGE,
+  PANEL_WINDOW_SIZE,
+  fitPanelToTab,
+  openPanel,
+  openPanelWindow,
+  resetPanelWindowStateForTests,
+} from "./panel-window.ts";
 import { decodeCommand, decodePendingCommand } from "./protocol.ts";
-import { readAsks, writeAsks } from "./storage.ts";
+import {
+  CONFIG_KEY,
+  readActiveServerId,
+  readAsks,
+  readConfig,
+  readSavedServers,
+  removeSavedServer,
+  selectSavedServer,
+  signOutSavedServer,
+  upsertSavedServer,
+  writeAsks,
+} from "./storage.ts";
 import {
   OpenBotRpcClient,
   type RpcSocketLike,
@@ -1289,5 +1334,312 @@ describe("browser-extension voice dictation & offscreen audio", () => {
     expect(instances.at(-1)?.aborted).toBe(true);
     expect(transcripts).toEqual(["Hello world"]);
     expect(ended).toBe(1);
+  });
+});
+
+describe("browser-extension OpenBot 1:1 parity (manifest, popout, icon animations, i18n, multi-server)", () => {
+  it("tightens manifest host_permissions, uses optional_host_permissions, and removes default_popup", () => {
+    const manifest = buildExtensionManifest(false);
+    expect(manifest.host_permissions).not.toContain("https://*/*");
+    expect(manifest.host_permissions).not.toContain("http://*/*");
+    expect(manifest.host_permissions).toContain("https://app.t3.codes/*");
+    expect(manifest.host_permissions).toContain("https://x.com/*");
+    expect(manifest.host_permissions).toContain("https://twitter.com/*");
+    expect(manifest.optional_host_permissions).toEqual(["https://*/*", "http://*/*"]);
+    expect("default_popup" in manifest.action).toBe(false);
+    expect(manifest.side_panel.default_path).toBe("sidepanel.html");
+  });
+
+  it("manages runtime host permissions and classifies access vs network connection blocks", async () => {
+    expect(originMatchPattern("https://my-box.ts.net:3773/chat")).toBe(
+      "https://my-box.ts.net:3773/*",
+    );
+    expect(hostFromUrl("https://my-box.ts.net:3773/chat")).toBe("my-box.ts.net:3773");
+
+    const grantedOrigins = new Set<string>();
+    const requestedOrigins: string[] = [];
+    const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      permissions: {
+        contains: async ({ origins }: { origins?: string[] }) =>
+          (origins ?? []).every((o) => grantedOrigins.has(o)),
+        request: async ({ origins }: { origins?: string[] }) => {
+          for (const o of origins ?? []) {
+            requestedOrigins.push(o);
+            grantedOrigins.add(o);
+          }
+          return true;
+        },
+      },
+    };
+    try {
+      const url = "https://remote.example.com:3773";
+      await expect(hasHostPermission(url)).resolves.toBe(false);
+      await expect(classifyConnectionBlock(url, "Failed to fetch")).resolves.toBe("access");
+      const blockedProbe = await probeServerConnection(url, "tok");
+      expect(blockedProbe.ok).toBe(false);
+      if (!blockedProbe.ok) {
+        expect(blockedProbe.error.block).toBe("access");
+      }
+
+      await expect(requestHostPermission(url)).resolves.toBe(true);
+      expect(requestedOrigins).toEqual(["https://remote.example.com:3773/*"]);
+      await expect(hasHostPermission(url)).resolves.toBe(true);
+      await expect(classifyConnectionBlock(url, "TypeError: Failed to fetch")).resolves.toBe(
+        "network",
+      );
+      const okProbe = await probeServerConnection(
+        url,
+        "tok",
+        async () => new Response("{}", { status: 200 }),
+      );
+      expect(okProbe).toEqual({ ok: true });
+    } finally {
+      if (originalChrome === undefined) {
+        delete (globalThis as { chrome?: unknown }).chrome;
+      } else {
+        (globalThis as { chrome?: unknown }).chrome = originalChrome;
+      }
+    }
+  });
+
+  it("opens popout panel window on non-normal windows and disables sidePanel on popup tabs", async () => {
+    resetPanelWindowStateForTests();
+    const createdWindows: Array<Record<string, unknown>> = [];
+    const focusedWindows: number[] = [];
+    const sidePanelOptions: Array<Record<string, unknown>> = [];
+    const openSidePanelCalls: Array<Record<string, unknown>> = [];
+    let notifySidePanelOpen: (() => void) | null = null;
+    const sidePanelOpened = new Promise<void>((resolve) => {
+      notifySidePanelOpen = resolve;
+    });
+    let existingPopupTab = false;
+    const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      runtime: {
+        getURL: (path: string) => `chrome-extension://test-id/${path}`,
+      },
+      windows: {
+        WINDOW_ID_NONE: -1,
+        get: async (id: number) => ({
+          id,
+          focused: true,
+          type: id === 2 ? "popup" : "normal",
+        }),
+        getLastFocused: async () => ({ id: 2, focused: true, type: "popup" }),
+        create: async (data: Record<string, unknown>) => {
+          createdWindows.push(data);
+          existingPopupTab = true;
+          return { id: 99, focused: true, type: "popup" };
+        },
+        update: async (id: number) => {
+          focusedWindows.push(id);
+          return { id, focused: true, type: "popup" };
+        },
+      },
+      tabs: {
+        query: async () => (existingPopupTab ? [{ id: 10, windowId: 2, active: true }] : []),
+      },
+      sidePanel: {
+        setOptions: async (opts: Record<string, unknown>) => {
+          sidePanelOptions.push(opts);
+        },
+        getOptions: async () => ({ enabled: false }),
+        open: async (opts: Record<string, unknown>) => {
+          openSidePanelCalls.push(opts);
+          notifySidePanelOpen?.();
+        },
+      },
+    };
+    try {
+      await fitPanelToTab(7, 2);
+      expect(sidePanelOptions).toEqual([{ tabId: 7, enabled: false }]);
+
+      await openPanelWindow();
+      expect(createdWindows).toEqual([
+        {
+          url: `chrome-extension://test-id/${PANEL_PAGE}`,
+          type: "popup",
+          focused: true,
+          ...PANEL_WINDOW_SIZE,
+        },
+      ]);
+
+      // Second call focuses existing popout window instead of creating another.
+      await openPanelWindow();
+      expect(createdWindows).toHaveLength(1);
+      expect(focusedWindows).toEqual([2]);
+
+      openPanel(1);
+      await sidePanelOpened;
+      expect(openSidePanelCalls).toEqual([{ windowId: 1 }]);
+    } finally {
+      resetPanelWindowStateForTests();
+      if (originalChrome === undefined) {
+        delete (globalThis as { chrome?: unknown }).chrome;
+      } else {
+        (globalThis as { chrome?: unknown }).chrome = originalChrome;
+      }
+    }
+  });
+
+  it("persists and syncs icon-animations preference matching OpenBot", async () => {
+    const store: Record<string, unknown> = { [ICON_ANIMATIONS_KEY]: false };
+    const storageListeners = new Set<
+      (changes: Record<string, { newValue?: unknown }>, area: string) => void
+    >();
+    const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      storage: {
+        local: {
+          get: async (key: string) => ({ [key]: store[key] }),
+          set: async (entries: Record<string, unknown>) => {
+            Object.assign(store, entries);
+          },
+        },
+        onChanged: {
+          addListener: (
+            fn: (changes: Record<string, { newValue?: unknown }>, area: string) => void,
+          ) => storageListeners.add(fn),
+          removeListener: (
+            fn: (changes: Record<string, { newValue?: unknown }>, area: string) => void,
+          ) => storageListeners.delete(fn),
+        },
+      },
+    };
+    try {
+      let notifySynced: (() => void) | null = null;
+      const synced = new Promise<void>((resolve) => {
+        notifySynced = resolve;
+      });
+      const stopChange = onIconAnimationsChange(() => notifySynced?.());
+      const stop = syncIconAnimations();
+      await synced;
+      stopChange();
+      expect(getIconAnimations()).toBe(false);
+
+      setIconAnimations(true);
+      expect(getIconAnimations()).toBe(true);
+      expect(store[ICON_ANIMATIONS_KEY]).toBe(true);
+
+      for (const listener of storageListeners) {
+        listener({ [ICON_ANIMATIONS_KEY]: { newValue: false } }, "local");
+      }
+      expect(getIconAnimations()).toBe(false);
+      stop();
+    } finally {
+      setIconAnimations(true);
+      if (originalChrome === undefined) {
+        delete (globalThis as { chrome?: unknown }).chrome;
+      } else {
+        (globalThis as { chrome?: unknown }).chrome = originalChrome;
+      }
+    }
+  });
+
+  it("loads all 18 locales with complete real translations and RTL detection", async () => {
+    expect(SUPPORTED_LOCALES).toHaveLength(18);
+    expect(LOCALE_OPTIONS).toHaveLength(19);
+    expect(localeDirection("ar")).toBe("rtl");
+    expect(localeDirection("he")).toBe("rtl");
+    expect(localeDirection("en")).toBe("ltr");
+    expect(resolveExtensionLocale("system", ["zh-TW", "en-US"])).toBe("zh-Hant");
+    expect(resolveExtensionLocale("system", ["pt-PT"])).toBe("pt-BR");
+    expect(resolveExtensionLocale("system", ["sv-SE"])).toBe("sv");
+    expect(resolveExtensionLocale("system", ["unknown"])).toBe("en");
+
+    const enKeys = Object.keys(enMessages) as Array<keyof typeof enMessages>;
+    for (const locale of SUPPORTED_LOCALES) {
+      const catalog = await loadLocaleCatalog(locale);
+      for (const key of enKeys) {
+        expect(typeof catalog[key]).toBe("string");
+        expect(catalog[key].trim().length).toBeGreaterThan(0);
+      }
+      if (locale !== "en") {
+        expect(catalog["signIn.title"]).not.toBe(enMessages["signIn.title"]);
+        expect(catalog["settings.iconAnimationsTitle"]).not.toBe(
+          enMessages["settings.iconAnimationsTitle"],
+        );
+      }
+    }
+
+    await applyLocalePreference("ja");
+    expect(t("common.settings")).toBe("設定");
+    expect(t("server.connectingTo", { server: "Mac" })).toBe("Mac に接続中…");
+    await applyLocalePreference("en");
+  });
+
+  it("persists multiple saved servers, migrates legacy config, switches, signs out, and removes servers", async () => {
+    const store: Record<string, unknown> = {
+      [CONFIG_KEY]: {
+        serverUrl: "http://localhost:3773",
+        authToken: "tok-local",
+        sessionId: "chrome-1",
+        sharingEnabled: true,
+        xAgentId: "",
+      },
+    };
+    const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      storage: {
+        local: {
+          get: async (keys: string | string[]) => {
+            if (Array.isArray(keys)) {
+              return Object.fromEntries(keys.map((k) => [k, store[k]]));
+            }
+            return { [keys]: store[keys] };
+          },
+          set: async (entries: Record<string, unknown>) => {
+            Object.assign(store, entries);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) {
+              delete store[k];
+            }
+          },
+        },
+      },
+    };
+    try {
+      // Migrates legacy CONFIG_KEY into saved servers.
+      const migrated = await readSavedServers();
+      expect(migrated).toHaveLength(1);
+      expect(migrated[0]?.serverUrl).toBe("http://localhost:3773");
+      const firstId = migrated[0]!.id;
+      await expect(readActiveServerId()).resolves.toBe(firstId);
+
+      // Add a second remote server.
+      const added = await upsertSavedServer({
+        name: "Work Box",
+        serverUrl: "https://work.example.ts.net/",
+        authToken: "tok-work",
+      });
+      expect(added?.servers).toHaveLength(2);
+      expect(added?.server.name).toBe("Work Box");
+      expect((await readConfig()).serverUrl).toBe("https://work.example.ts.net");
+
+      // Switch back to the first server.
+      const switched = await selectSavedServer(firstId);
+      expect(switched?.serverUrl).toBe("http://localhost:3773");
+      expect((await readConfig()).authToken).toBe("tok-local");
+
+      // Sign out of first server keeps it in the list with empty authToken.
+      await signOutSavedServer(firstId);
+      const afterSignOut = await readSavedServers();
+      expect(afterSignOut.find((s) => s.id === firstId)?.authToken).toBe("");
+      expect((await readConfig()).authToken).toBe("");
+
+      // Removing first server falls back to the signed-in Work Box server.
+      const removed = await removeSavedServer(firstId);
+      expect(removed.servers).toHaveLength(1);
+      expect(removed.activeServer?.name).toBe("Work Box");
+      expect((await readConfig()).serverUrl).toBe("https://work.example.ts.net");
+    } finally {
+      if (originalChrome === undefined) {
+        delete (globalThis as { chrome?: unknown }).chrome;
+      } else {
+        (globalThis as { chrome?: unknown }).chrome = originalChrome;
+      }
+    }
   });
 });

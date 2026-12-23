@@ -18,9 +18,13 @@ import * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Socket from "effect/socket/Socket";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { WebSocket as UndiciWebSocket } from "undici";
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 import {
@@ -32,7 +36,13 @@ import {
 import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
-import { collectComputerActivityReport } from "./BotExtensions.ts";
+import {
+  collectComputerActivityReport,
+  OPENBOT_REMOTE_DESKTOP_SESSIONS_PREFIX,
+  OPENBOT_REMOTE_DESKTOP_V1_SESSIONS_PREFIX,
+} from "./BotExtensions.ts";
+import { OPENBOT_ROUTINE_FEED_PATH_PREFIX } from "./BotRoutineFeed.ts";
+import { receiveGitHubDelivery } from "./githubRelay.ts";
 import {
   OPENBOT_CLIENT_BROWSER_DISCONNECT_PATH,
   OPENBOT_CLIENT_BROWSER_POLL_PATH,
@@ -191,6 +201,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
       outlook,
       mobileBridge,
       clientBrowser,
+      routineFeed,
       safeMode,
     } = yield* OpenBotChannels;
     const random = yield* SecureRandom.SecureRandom;
@@ -198,8 +209,261 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
     const maybeAuth = yield* Effect.serviceOption(EnvironmentAuth.EnvironmentAuth);
     const maybeConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
     const maybePath = yield* Effect.serviceOption(Path.Path);
+    const maybeEnv = yield* Effect.serviceOption(HostProcess.Environment);
     const windows = new Map<string, { since: number; count: number }>();
     const publishedPagePostWindows = new Map<string, { since: number; count: number }>();
+
+    const resolvePublicHttpOrigin = (): string | null => {
+      const envRecord = Option.isSome(maybeEnv) ? maybeEnv.value : process.env;
+      const candidates = [
+        envRecord.OPENBOT_PUBLIC_ORIGIN,
+        envRecord.T3CODE_PUBLIC_URL,
+        mcpAccess?.snapshot?.()?.publicOrigin,
+      ];
+      for (const candidate of candidates) {
+        const trimmed = candidate?.trim();
+        if (!trimmed) continue;
+        const parsed = URL.parse(trimmed);
+        if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+          return parsed.origin;
+        }
+      }
+      return null;
+    };
+
+    if (routineFeed?.bindPublicOrigin) {
+      routineFeed.bindPublicOrigin(resolvePublicHttpOrigin);
+    }
+    if (extensions?.bindRemoteDesktopRouter) {
+      extensions.bindRemoteDesktopRouter(resolvePublicHttpOrigin);
+    }
+
+    // ── Routine Calendar (.ics) Feed on Main Single-Origin HTTP/Relay Router (P1-1) ──
+    const serveRoutineFeed = Effect.fn("OpenBotWebhookRoute.serveRoutineFeed")(
+      function* (request: HttpServerRequest.HttpServerRequest) {
+        if (!routineFeed?.handleFeedRequest) return answer(404);
+        if (request.headers["origin"]) {
+          return HttpServerResponse.text("Forbidden", {
+            status: 403,
+            headers: { "cache-control": "no-store" },
+          });
+        }
+        const { feedFile } = yield* HttpRouter.params;
+        const match = feedFile ? /^([A-Za-z0-9_-]+)\.ics$/u.exec(feedFile) : null;
+        if (!match?.[1]) return answer(404);
+        const url = new URL(request.url, "http://localhost");
+        const outcome = yield* routineFeed.handleFeedRequest(
+          match[1],
+          url.searchParams.get("agent"),
+        );
+        if (outcome.status !== 200) return answer(outcome.status);
+        const bytes = new TextEncoder().encode(outcome.body);
+        const headers = {
+          "content-type": "text/calendar; charset=utf-8",
+          "content-length": String(bytes.byteLength),
+          "cache-control": "no-store",
+        };
+        if (request.method.toUpperCase() === "HEAD") {
+          return HttpServerResponse.empty({ status: 200, headers });
+        }
+        return HttpServerResponse.uint8Array(bytes, {
+          status: 200,
+          contentType: "text/calendar; charset=utf-8",
+          headers,
+        });
+      },
+      Effect.catchCause(() => Effect.succeed(answer(500))),
+    );
+
+    yield* router.add("GET", `${OPENBOT_ROUTINE_FEED_PATH_PREFIX}/:feedFile`, serveRoutineFeed, {
+      redactedParams: ["feedFile"],
+    });
+    yield* router.add("GET", "/routines/:feedFile", serveRoutineFeed, {
+      redactedParams: ["feedFile"],
+    });
+
+    // ── Remote Desktop Moonlight Single-Origin HTTP & WebSocket Proxy (P1-23) ──
+    const REMOTE_DESKTOP_PROXY_MAX_BYTES = 1024 * 1024;
+    const serveRemoteDesktopProxy = Effect.fn("OpenBotWebhookRoute.serveRemoteDesktopProxy")(
+      function* (request: HttpServerRequest.HttpServerRequest, pathPrefix: string) {
+        if (!extensions?.handleRemoteDesktopHttpRequest) return answer(503);
+        const { sessionId } = yield* HttpRouter.params;
+        if (!sessionId || !/^[A-Za-z0-9-]+$/u.test(sessionId)) return answer(404);
+        const parsed = new URL(request.url, "http://localhost");
+        const prefixWithSession = `${pathPrefix}/${sessionId}/`;
+        const route = parsed.pathname.startsWith(prefixWithSession)
+          ? parsed.pathname.slice(prefixWithSession.length)
+          : "";
+        if (!route) return answer(404);
+
+        const isWebSocketUpgrade =
+          request.method.toUpperCase() === "GET" &&
+          request.headers["upgrade"]?.toLowerCase() === "websocket" &&
+          (route === "stream" || route === "moonlight/api/host/stream");
+
+        if (isWebSocketUpgrade) {
+          if (!extensions.resolveRemoteDesktopStreamUpgrade) return answer(503);
+          const target = extensions.resolveRemoteDesktopStreamUpgrade({
+            sessionId,
+            search: parsed.search,
+            cookieHeader: request.headers["cookie"],
+          });
+          if (!target) return answer(401);
+
+          const clientSocket = yield* request.upgrade;
+          const clientWriter = yield* clientSocket.writer;
+          const upstream = new UndiciWebSocket(target.targetWsUrl, {
+            headers: { [target.authHeader]: target.slotUser },
+          });
+          upstream.binaryType = "arraybuffer";
+
+          const openResult = yield* Effect.callback<boolean>((resume) => {
+            const onOpen = () => {
+              cleanup();
+              resume(Effect.succeed(true));
+            };
+            const onFail = () => {
+              cleanup();
+              resume(Effect.succeed(false));
+            };
+            const cleanup = () => {
+              upstream.removeEventListener("open", onOpen);
+              upstream.removeEventListener("error", onFail);
+              upstream.removeEventListener("close", onFail);
+            };
+            upstream.addEventListener("open", onOpen);
+            upstream.addEventListener("error", onFail);
+            upstream.addEventListener("close", onFail);
+          });
+
+          if (!openResult) {
+            yield* clientWriter
+              .write(new Socket.CloseEvent(1011, "upstream unavailable"))
+              .pipe(Effect.ignore);
+            return HttpServerResponse.empty();
+          }
+
+          target.onOpen();
+          const runFork = Effect.runForkWith(yield* Effect.context<never>());
+          let closed = false;
+          const finish = () => {
+            if (closed) return;
+            closed = true;
+            target.onClose();
+            try {
+              if (
+                upstream.readyState === UndiciWebSocket.OPEN ||
+                upstream.readyState === UndiciWebSocket.CONNECTING
+              ) {
+                upstream.close();
+              }
+            } catch {
+              // ignore close race
+            }
+          };
+
+          const upstreamClosed = Effect.callback<void>((resume) => {
+            const onMessage = (event: { readonly data?: unknown }) => {
+              const data =
+                typeof event.data === "string"
+                  ? event.data
+                  : event.data instanceof ArrayBuffer
+                    ? new Uint8Array(event.data)
+                    : null;
+              if (data !== null) {
+                runFork(clientWriter.write(data).pipe(Effect.ignore));
+              }
+            };
+            const onEnd = () => {
+              upstream.onmessage = null;
+              upstream.onclose = null;
+              upstream.onerror = null;
+              runFork(clientWriter.write(new Socket.CloseEvent(1000)).pipe(Effect.ignore));
+              resume(Effect.void);
+            };
+            upstream.onmessage = onMessage;
+            upstream.onclose = onEnd;
+            upstream.onerror = onEnd;
+          });
+
+          const clientReader = yield* clientSocket.reader;
+          const clientLoop = Effect.forever(
+            Effect.gen(function* () {
+              const batch = yield* clientReader.pull;
+              for (const chunk of batch) {
+                if (upstream.readyState === UndiciWebSocket.OPEN) {
+                  upstream.send(chunk);
+                }
+              }
+            }),
+          ).pipe(Effect.ignore);
+
+          const upstreamFiber = yield* Effect.forkScoped(upstreamClosed);
+          yield* Effect.ensuring(
+            Effect.raceFirst(clientLoop, Fiber.join(upstreamFiber)).pipe(Effect.ignore),
+            Effect.sync(finish),
+          );
+          return HttpServerResponse.empty();
+        }
+
+        let body: Uint8Array | null = null;
+        const upperMethod = request.method.toUpperCase();
+        if (upperMethod !== "GET" && upperMethod !== "HEAD" && upperMethod !== "OPTIONS") {
+          const length = Number(request.headers["content-length"] ?? "0");
+          if (!Number.isFinite(length) || length > REMOTE_DESKTOP_PROXY_MAX_BYTES) {
+            return answer(413);
+          }
+          const raw = yield* request.arrayBuffer.pipe(
+            Effect.provideService(
+              HttpIncomingMessage.MaxBodySize,
+              ByteSize.bytes(REMOTE_DESKTOP_PROXY_MAX_BYTES),
+            ),
+            Effect.option,
+          );
+          if (Option.isNone(raw) || raw.value.byteLength > REMOTE_DESKTOP_PROXY_MAX_BYTES) {
+            return answer(413);
+          }
+          body = new Uint8Array(raw.value);
+        }
+
+        const outcome = yield* extensions.handleRemoteDesktopHttpRequest({
+          sessionId,
+          route,
+          search: parsed.search,
+          method: upperMethod,
+          headers: request.headers,
+          body,
+          pathPrefix,
+        });
+        if (outcome.body.byteLength === 0 || upperMethod === "HEAD") {
+          return HttpServerResponse.empty({
+            status: outcome.status,
+            headers: outcome.headers,
+          });
+        }
+        return HttpServerResponse.uint8Array(outcome.body, {
+          status: outcome.status,
+          contentType: outcome.headers["content-type"] ?? "application/octet-stream",
+          headers: outcome.headers,
+        });
+      },
+      Effect.catchCause(() => Effect.succeed(answer(502))),
+    );
+
+    for (const method of ["GET", "POST", "PUT", "DELETE", "OPTIONS"] as const) {
+      yield* router.add(
+        method,
+        `${OPENBOT_REMOTE_DESKTOP_SESSIONS_PREFIX}/:sessionId/*`,
+        (request) => serveRemoteDesktopProxy(request, OPENBOT_REMOTE_DESKTOP_SESSIONS_PREFIX),
+        { redactedParams: ["sessionId"] },
+      );
+      yield* router.add(
+        method,
+        `${OPENBOT_REMOTE_DESKTOP_V1_SESSIONS_PREFIX}/:sessionId/*`,
+        (request) => serveRemoteDesktopProxy(request, OPENBOT_REMOTE_DESKTOP_V1_SESSIONS_PREFIX),
+        { redactedParams: ["sessionId"] },
+      );
+    }
 
     const servePublishedPage = Effect.fn("OpenBotWebhookRoute.servePublishedPage")(
       function* (request: HttpServerRequest.HttpServerRequest) {
@@ -1110,6 +1374,338 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
         }
         return answer(202);
       }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
+    );
+
+    yield* router.add("POST", "/api/openbot/github/relay", (request) =>
+      Effect.gen(function* () {
+        if (safeMode.isActive()) return answer(503);
+        const envRecord = Option.isSome(maybeEnv) ? maybeEnv.value : process.env;
+        const expectedHostToken =
+          envRecord.OPENBOT_HOST_TOKEN?.trim() || envRecord.T3CODE_HOST_TOKEN?.trim() || null;
+        const providedHostToken =
+          request.headers["openbot-host-token"]?.trim() ||
+          bearerToken(request.headers["authorization"]);
+        const authed =
+          expectedHostToken !== null &&
+          providedHostToken !== null &&
+          providedHostToken === expectedHostToken;
+        if (!authed) return answer(401);
+        const length = Number(request.headers["content-length"] ?? "0");
+        if (!Number.isFinite(length) || length > maxBytes) return answer(413);
+        const body = yield* request.arrayBuffer.pipe(
+          Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBytes)),
+          Effect.option,
+        );
+        if (Option.isNone(body) || body.value.byteLength > maxBytes) return answer(413);
+        const event = request.headers["x-github-event"] ?? "";
+        const deliveryId = request.headers["x-github-delivery"] ?? "";
+        if (!event || !deliveryId) return answer(400);
+        const result = yield* receiveGitHubDelivery(workflows.runtime, {
+          event,
+          deliveryId,
+          body: new Uint8Array(body.value),
+        });
+        return answer(result.status);
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
+    );
+
+    // ── Slack / Discord OAuth & Telegram Link-a-Chat Endpoints (P0-8) ──
+    const requireMessagingWriteAuth = Effect.fn("OpenBotWebhookRoute.requireMessagingWriteAuth")(
+      function* (request: HttpServerRequest.HttpServerRequest) {
+        if (Option.isNone(maybeAuth)) return 503 as const;
+        const session = yield* maybeAuth.value.authenticateHttpRequest(request).pipe(Effect.option);
+        if (Option.isNone(session)) return 401 as const;
+        if (!session.value.scopes.includes(AuthAccessWriteScope)) return 403 as const;
+        return 200 as const;
+      },
+    );
+
+    yield* router.add("POST", "/api/openbot/messaging/slack/oauth/start", (request) =>
+      Effect.gen(function* () {
+        const authStatus = yield* requireMessagingWriteAuth(request);
+        if (authStatus !== 200) return answer(authStatus);
+        if (!messaging?.startSlackOAuth) return answer(503);
+        const raw = yield* readJsonBody(request, 16 * 1024).pipe(
+          Effect.orElseSucceed(() => ({ ok: true as const, value: {} })),
+        );
+        const rec =
+          raw.ok && raw.value && typeof raw.value === "object"
+            ? (raw.value as Record<string, unknown>)
+            : {};
+        const origin = resolvePublicHttpOrigin();
+        const defaultRedirect = origin
+          ? `${origin}/api/openbot/messaging/slack/oauth/callback`
+          : null;
+        const outcome = yield* messaging
+          .startSlackOAuth({
+            redirectUri: typeof rec.redirectUri === "string" ? rec.redirectUri : defaultRedirect,
+            botId: typeof rec.botId === "string" ? rec.botId : null,
+            channelId: typeof rec.channelId === "string" ? rec.channelId : null,
+          })
+          .pipe(
+            Effect.map((result) => ({ ok: true as const, result })),
+            Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+          );
+        if (!outcome.ok) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: outcome.message },
+            { status: 400, headers: { "cache-control": "no-store" } },
+          );
+        }
+        return HttpServerResponse.jsonUnsafe(outcome.result, {
+          status: 200,
+          headers: { "cache-control": "no-store" },
+        });
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("GET", "/api/openbot/messaging/slack/oauth/callback", (request) =>
+      Effect.gen(function* () {
+        if (!messaging?.completeSlackOAuth) return answer(503);
+        const url = new URL(request.url, "http://localhost");
+        const errorParam = url.searchParams.get("error");
+        if (errorParam) {
+          return HttpServerResponse.text(
+            `<!doctype html><html><body><h2>Slack Sign-In Cancelled</h2><p>${errorParam.replace(/[<>&"]/gu, "")}</p></body></html>`,
+            {
+              status: 400,
+              contentType: "text/html; charset=utf-8",
+              headers: { "cache-control": "no-store" },
+            },
+          );
+        }
+        const nonce = url.searchParams.get("nonce")?.trim() || undefined;
+        const grant = url.searchParams.get("grant")?.trim() || undefined;
+        const code = url.searchParams.get("code")?.trim() || undefined;
+        const state = url.searchParams.get("state")?.trim() || undefined;
+        const outcome = yield* messaging
+          .completeSlackOAuth({
+            ...(nonce ? { nonce } : {}),
+            ...(grant ? { grant } : {}),
+            ...(code ? { code } : {}),
+            ...(state ? { state } : {}),
+          })
+          .pipe(
+            Effect.map(() => ({ ok: true as const })),
+            Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+          );
+        if (!outcome.ok) {
+          return HttpServerResponse.text(
+            `<!doctype html><html><body><h2>Slack Connection Failed</h2><p>${outcome.message.replace(/[<>&"]/gu, "")}</p></body></html>`,
+            {
+              status: 400,
+              contentType: "text/html; charset=utf-8",
+              headers: { "cache-control": "no-store" },
+            },
+          );
+        }
+        return HttpServerResponse.text(
+          "<!doctype html><html><body><h2>Slack Connected</h2><p>You can close this window and return to OpenBot.</p><script>window.close();</script></body></html>",
+          {
+            status: 200,
+            contentType: "text/html; charset=utf-8",
+            headers: { "cache-control": "no-store" },
+          },
+        );
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("POST", "/api/openbot/messaging/slack/oauth/complete", (request) =>
+      Effect.gen(function* () {
+        const authStatus = yield* requireMessagingWriteAuth(request);
+        if (authStatus !== 200) return answer(authStatus);
+        if (!messaging?.completeSlackOAuth) return answer(503);
+        const raw = yield* readJsonBody(request, 64 * 1024);
+        if (!raw.ok) return answer(raw.status);
+        const rec =
+          raw.value && typeof raw.value === "object" ? (raw.value as Record<string, unknown>) : {};
+        const outcome = yield* messaging
+          .completeSlackOAuth({
+            ...(typeof rec.nonce === "string" ? { nonce: rec.nonce } : {}),
+            ...(typeof rec.grant === "string" ? { grant: rec.grant } : {}),
+            ...(typeof rec.code === "string" ? { code: rec.code } : {}),
+            ...(typeof rec.state === "string" ? { state: rec.state } : {}),
+            ...(typeof rec.name === "string" ? { name: rec.name } : {}),
+          })
+          .pipe(
+            Effect.map((result) => ({ ok: true as const, result })),
+            Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+          );
+        if (!outcome.ok) {
+          return HttpServerResponse.jsonUnsafe(
+            { accepted: false, error: outcome.message },
+            { status: 400, headers: { "cache-control": "no-store" } },
+          );
+        }
+        return HttpServerResponse.jsonUnsafe(
+          { accepted: true, ...outcome.result },
+          { status: 200, headers: { "cache-control": "no-store" } },
+        );
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("POST", "/api/openbot/messaging/discord/oauth/start", (request) =>
+      Effect.gen(function* () {
+        const authStatus = yield* requireMessagingWriteAuth(request);
+        if (authStatus !== 200) return answer(authStatus);
+        if (!messaging?.startDiscordOAuth) return answer(503);
+        const raw = yield* readJsonBody(request, 16 * 1024).pipe(
+          Effect.orElseSucceed(() => ({ ok: true as const, value: {} })),
+        );
+        const rec =
+          raw.ok && raw.value && typeof raw.value === "object"
+            ? (raw.value as Record<string, unknown>)
+            : {};
+        const origin = resolvePublicHttpOrigin();
+        const defaultRedirect = origin
+          ? `${origin}/api/openbot/messaging/discord/oauth/callback`
+          : null;
+        const outcome = yield* messaging
+          .startDiscordOAuth({
+            redirectUri: typeof rec.redirectUri === "string" ? rec.redirectUri : defaultRedirect,
+            botId: typeof rec.botId === "string" ? rec.botId : null,
+            channelId: typeof rec.channelId === "string" ? rec.channelId : null,
+          })
+          .pipe(
+            Effect.map((result) => ({ ok: true as const, result })),
+            Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+          );
+        if (!outcome.ok) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: outcome.message },
+            { status: 400, headers: { "cache-control": "no-store" } },
+          );
+        }
+        return HttpServerResponse.jsonUnsafe(outcome.result, {
+          status: 200,
+          headers: { "cache-control": "no-store" },
+        });
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("GET", "/api/openbot/messaging/discord/oauth/callback", (request) =>
+      Effect.gen(function* () {
+        if (!messaging?.completeDiscordOAuth) return answer(503);
+        const url = new URL(request.url, "http://localhost");
+        const errorParam = url.searchParams.get("error");
+        if (errorParam) {
+          return HttpServerResponse.text(
+            `<!doctype html><html><body><h2>Discord Sign-In Cancelled</h2><p>${errorParam.replace(/[<>&"]/gu, "")}</p></body></html>`,
+            {
+              status: 400,
+              contentType: "text/html; charset=utf-8",
+              headers: { "cache-control": "no-store" },
+            },
+          );
+        }
+        const nonce = url.searchParams.get("nonce")?.trim() || undefined;
+        const grant = url.searchParams.get("grant")?.trim() || undefined;
+        const code = url.searchParams.get("code")?.trim() || undefined;
+        const state = url.searchParams.get("state")?.trim() || undefined;
+        const guildId = url.searchParams.get("guild_id")?.trim() || undefined;
+        const outcome = yield* messaging
+          .completeDiscordOAuth({
+            ...(nonce ? { nonce } : {}),
+            ...(grant ? { grant } : {}),
+            ...(code ? { code } : {}),
+            ...(state ? { state } : {}),
+            ...(guildId ? { guildId } : {}),
+          })
+          .pipe(
+            Effect.map(() => ({ ok: true as const })),
+            Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+          );
+        if (!outcome.ok) {
+          return HttpServerResponse.text(
+            `<!doctype html><html><body><h2>Discord Connection Failed</h2><p>${outcome.message.replace(/[<>&"]/gu, "")}</p></body></html>`,
+            {
+              status: 400,
+              contentType: "text/html; charset=utf-8",
+              headers: { "cache-control": "no-store" },
+            },
+          );
+        }
+        return HttpServerResponse.text(
+          "<!doctype html><html><body><h2>Discord Connected</h2><p>You can close this window and return to OpenBot.</p><script>window.close();</script></body></html>",
+          {
+            status: 200,
+            contentType: "text/html; charset=utf-8",
+            headers: { "cache-control": "no-store" },
+          },
+        );
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("POST", "/api/openbot/messaging/discord/oauth/complete", (request) =>
+      Effect.gen(function* () {
+        const authStatus = yield* requireMessagingWriteAuth(request);
+        if (authStatus !== 200) return answer(authStatus);
+        if (!messaging?.completeDiscordOAuth) return answer(503);
+        const raw = yield* readJsonBody(request, 64 * 1024);
+        if (!raw.ok) return answer(raw.status);
+        const rec =
+          raw.value && typeof raw.value === "object" ? (raw.value as Record<string, unknown>) : {};
+        const outcome = yield* messaging
+          .completeDiscordOAuth({
+            ...(typeof rec.nonce === "string" ? { nonce: rec.nonce } : {}),
+            ...(typeof rec.grant === "string" ? { grant: rec.grant } : {}),
+            ...(typeof rec.code === "string" ? { code: rec.code } : {}),
+            ...(typeof rec.state === "string" ? { state: rec.state } : {}),
+            ...(typeof rec.guildId === "string" ? { guildId: rec.guildId } : {}),
+            ...(typeof rec.name === "string" ? { name: rec.name } : {}),
+          })
+          .pipe(
+            Effect.map((result) => ({ ok: true as const, result })),
+            Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+          );
+        if (!outcome.ok) {
+          return HttpServerResponse.jsonUnsafe(
+            { accepted: false, error: outcome.message },
+            { status: 400, headers: { "cache-control": "no-store" } },
+          );
+        }
+        return HttpServerResponse.jsonUnsafe(
+          { accepted: true, ...outcome.result },
+          { status: 200, headers: { "cache-control": "no-store" } },
+        );
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("POST", "/api/openbot/messaging/telegram/link", (request) =>
+      Effect.gen(function* () {
+        const authStatus = yield* requireMessagingWriteAuth(request);
+        if (authStatus !== 200) return answer(authStatus);
+        if (!messaging?.createTelegramLink) return answer(503);
+        const raw = yield* readJsonBody(request, 16 * 1024).pipe(
+          Effect.orElseSucceed(() => ({ ok: true as const, value: {} })),
+        );
+        const rec =
+          raw.ok && raw.value && typeof raw.value === "object"
+            ? (raw.value as Record<string, unknown>)
+            : {};
+        const place = rec.place === "direct" ? ("direct" as const) : ("group" as const);
+        const outcome = yield* messaging
+          .createTelegramLink({
+            ...(typeof rec.connectionId === "string" ? { connectionId: rec.connectionId } : {}),
+            place,
+            ...(typeof rec.botId === "string" ? { botId: rec.botId } : {}),
+            ...(typeof rec.channelId === "string" ? { channelId: rec.channelId } : {}),
+          })
+          .pipe(
+            Effect.map((result) => ({ ok: true as const, result })),
+            Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+          );
+        if (!outcome.ok) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: outcome.message },
+            { status: 400, headers: { "cache-control": "no-store" } },
+          );
+        }
+        return HttpServerResponse.jsonUnsafe(outcome.result, {
+          status: 200,
+          headers: { "cache-control": "no-store" },
+        });
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
     );
 
     const handleSlackIngress = Effect.fn("OpenBotWebhookRoute.handleSlackIngress")(

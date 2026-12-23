@@ -3851,59 +3851,36 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         const linkStatus = channels.vault.snapshot().linkAccount;
         if (linkStatus?.state !== "connected") {
           return yield* invalid(
-            "Link account is not connected. Ask the user to connect Link in Settings → Secrets & Vault.",
+            "Link is not connected. Ask the user to connect Link in Settings → Secrets & Vault, or use a saved card.",
           );
         }
         const agentId = scope.openbotBotId ?? "code";
-        const agentName = scope.openbotBotId
-          ? (channels.bots.get(scope.openbotBotId)?.name ?? agentId)
-          : agentId;
-        const currency = (input.currency ?? "USD").toUpperCase();
-        const formattedAmount = `${(input.amount / 100).toFixed(2)} ${currency}`;
-        const askUi = deps?.askUi ?? channels.askUi;
-        const decision = yield* askUi
-          .requestInput({
-            kind: "ask_ui",
+        const result = yield* channels.vault
+          .requestLinkPayment({
             agentId,
-            agentName,
-            threadId: scope.thread?.threadId ?? null,
-            title: `Approve Link payment (${formattedAmount} at ${input.merchantName})`,
-            message: `${input.merchantName} (${parsedUrl.origin})\nAmount: ${formattedAmount}\nAccount: ${linkStatus.email ?? "Connected Link account"}\n\n${input.context}`,
-            danger: true,
-            confirmHold: 1_000,
-            timeoutMs: 300_000,
-            actions: [
-              { id: "approve", label: "Approve payment", style: "danger", confirm: true },
-              { id: "deny", label: "Decline", style: "secondary" },
-            ],
+            amount: input.amount,
+            ...(input.currency !== undefined ? { currency: input.currency } : {}),
+            merchantName: input.merchantName,
+            merchantUrl: parsedUrl.href,
+            context: input.context,
           })
-          .pipe(Effect.mapError((error) => invalid(error.message)));
-        if (decision.status !== "answered" || decision.actionId !== "approve") {
+          .pipe(Effect.mapError((error) => invalid(`Link payment failed: ${error.message}`)));
+        if (result.status !== "approved") {
           return {
             approved: false as const,
-            status: decision.status === "answered" ? "declined" : decision.status,
+            ...result,
+            next: "Do not ask Link again for this purchase. Tell the user.",
           };
         }
-        const randomOpt = yield* Effect.serviceOption(SecureRandom.SecureRandom);
-        const suffix = Option.isSome(randomOpt)
-          ? (yield* randomOpt.value.uuidV4()).replaceAll("-", "").slice(0, 16)
-          : `${(yield* Random.nextIntBetween(0x1000_0000, 0x7fff_ffff)).toString(16)}${(yield* Random.nextIntBetween(0x1000_0000, 0x7fff_ffff)).toString(16)}`;
-        const cardId = `link_card_${suffix}`;
-        channels.vault.registerLinkPaymentCard?.({
-          cardId,
-          agentId,
-          merchantName: input.merchantName,
-          merchantUrl: parsedUrl.href,
-          amount: input.amount,
-          currency,
-        });
+        const currency = (input.currency ?? "USD").toUpperCase();
         return {
           approved: true as const,
-          cardId,
+          ...result,
           amount: input.amount,
           currency,
           merchantName: input.merchantName,
           merchantUrl: parsedUrl.href,
+          next: "Take a fresh snapshot of the checkout and call fill_card with this cardId.",
         };
       }),
     ),

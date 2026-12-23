@@ -104,6 +104,36 @@ import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
+import {
+  alwaysLocationKey,
+  BROWSER_LOCATION_DEFAULT_ACCURACY,
+  BrowserLocationRequests,
+  EVERY_LOCATION_OWNER,
+  locationOrigin,
+  locationOwner,
+  type BrowserLocation,
+  type BrowserPermissionAnswer,
+  type BrowserPermissionRequest,
+} from "../openbot/browserLocation.ts";
+import {
+  diagnosticUrl,
+  isAllowedBrowserPermission,
+  isAllowedMainUrl,
+  logUrlHost,
+  normalizeBrowserUrl,
+  withoutFragment,
+} from "../openbot/browserPolicy.ts";
+import {
+  browserClickMovedMessage,
+  cdpSessionSendCommand,
+  CLICK_PRESS_ATTEMPTS,
+  guardedPress,
+} from "../openbot/browserPressGuard.ts";
+import {
+  installUserEditsWatcher,
+  pageHoldsUnsentText,
+  UNSENT_TEXT_CHECK_MS,
+} from "../openbot/browserUnsentText.ts";
 
 type ServerBrowserContextsLike = Pick<
   ServerBrowserContexts,
@@ -1263,6 +1293,41 @@ export class ServerBrowser extends Context.Service<
       | ServerBrowserLaunchError
       | ServerBrowserPage.ServerBrowserOperationError
     >;
+
+    readonly requestLocationPermission?: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+    }) => Effect.Effect<boolean, ServerBrowserTabNotFoundError | ServerBrowserLaunchError>;
+
+    readonly answerLocationPermission?: (
+      answer: BrowserPermissionAnswer & { readonly threadId?: string | undefined },
+    ) => Effect.Effect<
+      void,
+      | ServerBrowserTabNotFoundError
+      | ServerBrowserLaunchError
+      | ServerBrowserPage.ServerBrowserOperationError
+    >;
+
+    readonly getLocationPermissionRequest?: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+    }) => Effect.Effect<BrowserPermissionRequest | undefined>;
+
+    readonly isLocationAllowed?: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+    }) => Effect.Effect<boolean>;
+
+    readonly isBrowserPermissionAllowed?: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+      readonly permission: string;
+    }) => Effect.Effect<boolean>;
+
+    readonly tabHoldsUnsentText?: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+    }) => Effect.Effect<boolean>;
   }
 >()("t3/preview/ServerBrowser") {}
 
@@ -1425,6 +1490,8 @@ interface ServerTab {
   readonly secretScrubValues: Set<string>;
   readonly snapshotRefs: Map<string, string>;
   lastMainDocumentUrl: string;
+  unsentText: boolean | undefined;
+  permissionRequest: BrowserPermissionRequest | undefined;
   elementNotes: {
     picking: boolean;
     labels: ServerBrowserElementPickerLabels | null;
@@ -1815,6 +1882,7 @@ const make = Effect.gen(function* () {
     } finally {
       if (tab.dialog !== dialog) {
         ServerBrowserPage.invalidateRefs(tab.page);
+        tab.snapshotRefs.clear();
         broadcastControl(tab);
       }
     }
@@ -2191,6 +2259,7 @@ const make = Effect.gen(function* () {
     const key = tabKey(tab.threadId, tab.tabId);
     if (tabs.get(key) !== tab) return;
     tabs.delete(key);
+    forgetTabLocation(key);
     if (takeovers.blocks(tab.threadId)) runFork(takeovers.close(tab));
     tab.closing = true;
     tab.viewerAttached?.resolve();
@@ -2321,9 +2390,11 @@ const make = Effect.gen(function* () {
     const cdp = await context.newCDPSession(page);
     page.setDefaultTimeout(NAVIGATION_TIMEOUT_MS);
     page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
-    const control = new SessionControl(snapshot.automationOwner ?? null, () =>
-      ServerBrowserPage.invalidateRefs(page),
-    );
+    let tabRef: ServerTab | undefined;
+    const control = new SessionControl(snapshot.automationOwner ?? null, () => {
+      ServerBrowserPage.invalidateRefs(page);
+      tabRef?.snapshotRefs.clear();
+    });
     let pendingFileChooserOffer = Promise.resolve();
     const tab: ServerTab = {
       threadId: ThreadId.make(snapshot.threadId),
@@ -2400,8 +2471,11 @@ const make = Effect.gen(function* () {
       secretScrubValues: new Set(),
       snapshotRefs: new Map(),
       lastMainDocumentUrl: documentUrlWithoutHash(page.url()),
+      unsentText: undefined,
+      permissionRequest: undefined,
       elementNotes: null,
     };
+    tabRef = tab;
     if (!desktop)
       cdp.on("Fetch.authRequired", (event) =>
         requestAuth(tab, event.requestId, event.authChallenge),
@@ -2411,7 +2485,10 @@ const make = Effect.gen(function* () {
     // The desktop's page is already a normal browser. A popup's first request
     // precedes this override, so its Sec-CH-UA brands still name HeadlessChrome.
     if (!desktop) await contextsProvider.presentAsChrome(cdp, host);
-    if (!desktop) await recordCopies(cdp);
+    if (!desktop) {
+      await recordCopies(cdp);
+      await installUserEditsWatcher(cdp);
+    }
     cdp.on("Runtime.bindingCalled", ({ name, executionContextId }) => {
       if (name === TITLE_BINDING) return titleChanged(tab, executionContextId);
     });
@@ -2445,6 +2522,7 @@ const make = Effect.gen(function* () {
         return remeasure();
       });
       await cdp.send("Page.enable");
+      await installUserEditsWatcher(cdp);
     }
     // Playwright's `request.frame()` throws for a request issued before its frame exists, and a
     // throw from a page listener is uncaught, so such a request is not a main-frame navigation.
@@ -2515,9 +2593,11 @@ const make = Effect.gen(function* () {
     // frameNavigated is cross-document only; a select's handle dies with its document.
     cdp.on("Page.frameNavigated", ({ frame }) => {
       if (!frame.parentId) {
+        const nextUrl = frame.url || page.url();
+        handleLocationNavigated(tab, nextUrl);
         clearSecretLockout(tab);
         tab.snapshotRefs.clear();
-        tab.lastMainDocumentUrl = documentUrlWithoutHash(frame.url || page.url());
+        tab.lastMainDocumentUrl = documentUrlWithoutHash(nextUrl);
         for (const viewer of tab.viewers) withdrawSelectMenu(viewer);
         void elementNotesPageChanged(tab);
       }
@@ -2530,9 +2610,11 @@ const make = Effect.gen(function* () {
         });
       }
       if (frame === page.mainFrame()) {
-        const nextDocUrl = documentUrlWithoutHash(page.url());
+        const currentUrl = page.url();
+        const nextDocUrl = documentUrlWithoutHash(currentUrl);
         if (nextDocUrl !== tab.lastMainDocumentUrl) {
           tab.lastMainDocumentUrl = nextDocUrl;
+          handleLocationNavigated(tab, currentUrl);
           clearSecretLockout(tab);
           tab.snapshotRefs.clear();
         }
@@ -2545,14 +2627,16 @@ const make = Effect.gen(function* () {
     if (adopted) for (const frame of page.frames()) void recordFrameCopies(tab, frame);
     page.on("requestfailed", (request) => {
       const errorText = request.failure()?.errorText ?? "";
-      pushBounded(tab.networkEntries, {
-        url: ServerBrowserPage.withoutDataPayload(request.url()),
-        method: request.method(),
-        status: null,
-        failed: true,
-        errorText,
-        timestamp: new Date().toISOString(),
-      });
+      if (!tab.secretLocked) {
+        pushBounded(tab.networkEntries, {
+          url: safeDiagnosticUrl(request.url()),
+          method: request.method(),
+          status: null,
+          failed: true,
+          errorText,
+          timestamp: new Date().toISOString(),
+        });
+      }
       if (!isMainNavigation(request)) return;
       // Newer navigations own status; untracked initial popup requests yield to any tracked navigation.
       const generation = navigationGenerations.get(request) ?? 0;
@@ -2584,13 +2668,15 @@ const make = Effect.gen(function* () {
       report(tab, { _tag: "LoadFailed", url, title: "", code, description });
     });
     page.on("response", (response) => {
-      pushBounded(tab.networkEntries, {
-        url: ServerBrowserPage.withoutDataPayload(response.url()),
-        method: response.request().method(),
-        status: response.status(),
-        failed: false,
-        timestamp: new Date().toISOString(),
-      });
+      if (!tab.secretLocked) {
+        pushBounded(tab.networkEntries, {
+          url: safeDiagnosticUrl(response.url()),
+          method: response.request().method(),
+          status: response.status(),
+          failed: false,
+          timestamp: new Date().toISOString(),
+        });
+      }
       if (!desktop && !tab.isolatedContext && tab.profileId !== INCOGNITO_BROWSER_PROFILE_ID) {
         void maybePersistSessionCookiesFromResponse(tab, response);
       }
@@ -2967,11 +3053,11 @@ const make = Effect.gen(function* () {
   };
 
   const adoptPopup = async (opener: ServerTab, popup: Page) => {
-    if (opener.closing) {
+    const url = popup.url();
+    if (opener.closing || opener.secretLocked || !isAllowedMainUrl(url)) {
       await popup.close().catch(constVoid);
       return;
     }
-    const url = popup.url();
 
     const controller = [...opener.viewers].find(
       (viewer) => viewer.id === opener.control.controller,
@@ -3015,7 +3101,12 @@ const make = Effect.gen(function* () {
         runFork(
           Effect.logWarning(
             isHostSetupError(cause) ? cause.message : "server preview tab failed to start",
-            { cause },
+            {
+              cause,
+              ...(snapshot.navStatus._tag === "Loading"
+                ? { host: logUrlHost(snapshot.navStatus.url) }
+                : {}),
+            },
           ),
         );
         throw cause;
@@ -3080,20 +3171,29 @@ const make = Effect.gen(function* () {
   // The desktop app renders every server tab, so idle desktop agent tabs would otherwise
   // hold the server's budget forever. Hidden ones give up their slots, longest idle first,
   // only when an agent needs one and has room for it.
-  const freeIdleAgentSlot = async (agentSessionId: string) => {
-    if (!serverAtTabLimit() || agentAtTabLimit(agentSessionId)) return;
-    const longestIdle = idleAgentTabs().sort((left, right) => left.usedAt - right.usedAt)[0];
-    if (longestIdle) {
-      reclaimingTabs.add(longestIdle);
+  const freeIdleAgentSlot = async (agentSessionId: string): Promise<boolean> => {
+    if (!serverAtTabLimit() || agentAtTabLimit(agentSessionId)) return false;
+    const candidates = idleAgentTabs().sort((left, right) => left.usedAt - right.usedAt);
+    for (const candidate of candidates) {
+      if (await checkTabUnsentText(candidate)) continue;
+      if (
+        candidate.closing ||
+        reclaimingTabs.has(candidate) ||
+        isVisible(candidate) ||
+        takeovers.blocks(candidate.threadId)
+      ) {
+        continue;
+      }
+      reclaimingTabs.add(candidate);
       try {
-        await runPromise(
-          manager.close({ threadId: longestIdle.threadId, tabId: longestIdle.tabId }),
-        );
-        dropTab(longestIdle, false);
+        await runPromise(manager.close({ threadId: candidate.threadId, tabId: candidate.tabId }));
+        dropTab(candidate, false);
+        return true;
       } finally {
-        reclaimingTabs.delete(longestIdle);
+        reclaimingTabs.delete(candidate);
       }
     }
+    return false;
   };
 
   // A Playwright launch must settle before its capacity can be released.
@@ -3113,7 +3213,7 @@ const make = Effect.gen(function* () {
               !agentAtTabLimit(input.automationOwner) &&
               idleAgentTabs().length > 0
             ) {
-              await freeIdleAgentSlot(input.automationOwner);
+              if (!(await freeIdleAgentSlot(input.automationOwner))) break;
             }
             assertTabCapacity(input.automationOwner);
           }
@@ -3155,8 +3255,13 @@ const make = Effect.gen(function* () {
 
   // Desktop browsing bypasses streamed viewers and server input tracking,
   // so these idle signals only apply to headless tabs.
-  const closeIdleAgentTabs = () => {
-    for (const tab of idleAgentTabs()) if (tab.desktop === null) dropTab(tab, true);
+  const closeIdleAgentTabs = async () => {
+    for (const tab of idleAgentTabs()) {
+      if (tab.desktop !== null) continue;
+      if (await checkTabUnsentText(tab)) continue;
+      if (tab.closing || isVisible(tab) || takeovers.blocks(tab.threadId)) continue;
+      dropTab(tab, true);
+    }
   };
 
   const latestThreadTab = (threadId: string, agentSessionId?: string) => {
@@ -3440,13 +3545,18 @@ const make = Effect.gen(function* () {
     };
   };
 
+  const normalizeManagedBrowserUrl = (rawUrl: string): string =>
+    normalizeBrowserUrl(normalizePreviewUrl(rawUrl));
+
   const resolveNavigationUrl = (input: PreviewAutomationNavigateInput) => {
-    if (input.url !== undefined) return normalizePreviewUrl(input.url);
+    if (input.url !== undefined) return normalizeManagedBrowserUrl(input.url);
     const target = input.target!;
-    if (target.kind === "url") return normalizePreviewUrl(target.url);
+    if (target.kind === "url") return normalizeManagedBrowserUrl(target.url);
 
     const path = target.path ?? "";
-    return `${target.protocol ?? "http"}://localhost:${target.port}${path.startsWith("/") || path === "" ? path : `/${path}`}`;
+    return normalizeManagedBrowserUrl(
+      `${target.protocol ?? "http"}://localhost:${target.port}${path.startsWith("/") || path === "" ? path : `/${path}`}`,
+    );
   };
 
   /** A pending dialog also leaves the probe unanswered, but its script is waiting, not stuck. */
@@ -3459,6 +3569,12 @@ const make = Effect.gen(function* () {
     readiness: "load" | "domContentLoaded" | "none",
     timeout: number,
   ) => {
+    if (!isAllowedMainUrl(url)) {
+      throw new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: "Only HTTP(S) browser URLs are allowed.",
+      });
+    }
     tab.pendingInitialRequestUrl = null;
     const startedAt = performance.now();
     const remaining = () => Math.max(1, timeout - (performance.now() - startedAt));
@@ -3943,7 +4059,7 @@ const make = Effect.gen(function* () {
             message: "The agent session is missing. Reconnect the provider.",
           });
         const open = input as PreviewAutomationOpenInput;
-        const url = open.url === undefined ? undefined : normalizePreviewUrl(open.url);
+        const url = open.url === undefined ? undefined : normalizeManagedBrowserUrl(open.url);
         const reuse = open.reuseExistingTab ?? true;
         if (
           reuse &&
@@ -3989,7 +4105,7 @@ const make = Effect.gen(function* () {
             : undefined;
         const navigationTimeout = Math.min(request.timeoutMs, NAVIGATION_TIMEOUT_MS);
         const profileId = existing ? undefined : resolveOpenProfile(open.profileId);
-        if (!existing) closeIdleAgentTabs();
+        if (!existing) await closeIdleAgentTabs();
         const tab =
           existing ??
           (await runPromise(
@@ -4172,7 +4288,10 @@ const make = Effect.gen(function* () {
         } finally {
           tab.agentOperating = false;
           updateFileChooserInterception(tab);
-          if (generation !== tab.control.generation) ServerBrowserPage.invalidateRefs(tab.page);
+          if (generation !== tab.control.generation) {
+            ServerBrowserPage.invalidateRefs(tab.page);
+            tab.snapshotRefs.clear();
+          }
         }
       },
       deadlineMs,
@@ -4322,9 +4441,51 @@ const make = Effect.gen(function* () {
           ...(input as PreviewAutomationClickInput),
           timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
         };
-        await recordAction(tab, "click", () =>
-          ServerBrowserPage.click(tab.page, clickInput, pointerFor(tab)),
-        );
+        await recordAction(tab, "click", async () => {
+          const hasElementTarget =
+            clickInput.locator !== undefined || clickInput.selector !== undefined;
+          if (!hasElementTarget) {
+            await ServerBrowserPage.click(tab.page, clickInput, pointerFor(tab));
+            return;
+          }
+          for (let attempt = 1; ; attempt += 1) {
+            const attemptInput = {
+              ...clickInput,
+              timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
+            };
+            const guardTarget = await resolveClickGuardTarget(tab, attemptInput);
+            if (!guardTarget) {
+              await ServerBrowserPage.click(tab.page, attemptInput, pointerFor(tab));
+              return;
+            }
+            let clickError: unknown;
+            let hasClickError = false;
+            const missed = await runPromise(
+              guardedPress(
+                cdpSessionSendCommand(guardTarget.cdp),
+                guardTarget.backendNodeId,
+                guardTarget.executionContextId,
+                undefined,
+                Effect.promise(async () => {
+                  try {
+                    await ServerBrowserPage.click(tab.page, attemptInput, pointerFor(tab));
+                  } catch (cause) {
+                    clickError = cause;
+                    hasClickError = true;
+                  }
+                }),
+              ),
+            );
+            if (hasClickError) throw clickError;
+            if (missed === undefined) return;
+            if (attempt >= CLICK_PRESS_ATTEMPTS) {
+              throw new ServerBrowserPage.ServerBrowserOperationError({
+                tag: "PreviewAutomationExecutionError",
+                message: browserClickMovedMessage(missed),
+              });
+            }
+          }
+        });
         return undefined;
       }
       case "hover":
@@ -4694,7 +4855,7 @@ const make = Effect.gen(function* () {
       // bounded wait for a page script that never yields comes first.
       case "navigate":
         if (typeof message.url === "string") {
-          const url = normalizePreviewUrl(message.url);
+          const url = normalizeManagedBrowserUrl(message.url);
           tab.pendingInitialRequestUrl = null;
           await leaveBusyPage(tab, session);
           tab.control.trackUntilHandoff(
@@ -5296,7 +5457,7 @@ const make = Effect.gen(function* () {
     ),
     Effect.forkScoped,
   );
-  yield* Effect.sync(closeIdleAgentTabs).pipe(
+  yield* Effect.promise(closeIdleAgentTabs).pipe(
     Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)),
     Effect.forkScoped,
   );
@@ -5335,6 +5496,9 @@ const make = Effect.gen(function* () {
   );
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
+      locationRequests.clear();
+      sharedLocations.clear();
+      alwaysLocations.clear();
       await contexts.close();
     }),
   );
@@ -5345,11 +5509,238 @@ const make = Effect.gen(function* () {
       catch: (cause) => new PreviewClearProfileError({ profileId, cause }),
     });
 
-  const documentUrlWithoutHash = (rawUrl: string): string => {
-    const clean = ServerBrowserPage.withoutDataPayload(rawUrl);
-    const hash = clean.indexOf("#");
-    return (hash === -1 ? clean : clean.slice(0, hash)).slice(0, BROWSER_ELEMENT_NOTE_LIMITS.url);
+  const safeDiagnosticUrl = (rawUrl: string): string => {
+    const withoutData = ServerBrowserPage.withoutDataPayload(rawUrl);
+    return diagnosticUrl(withoutData) ?? withoutData;
   };
+
+  const documentUrlWithoutHash = (rawUrl: string): string =>
+    withoutFragment(ServerBrowserPage.withoutDataPayload(rawUrl)).slice(
+      0,
+      BROWSER_ELEMENT_NOTE_LIMITS.url,
+    );
+
+  const checkTabUnsentText = async (tab: ServerTab): Promise<boolean> => {
+    if (tab.dialog !== null) return tab.unsentText === true;
+    const answer = await pageHoldsUnsentText({
+      cdp: tab.cdp,
+      page: tab.page,
+      timeoutMs: UNSENT_TEXT_CHECK_MS,
+    });
+    if (answer !== undefined) tab.unsentText = answer;
+    return answer ?? tab.unsentText === true;
+  };
+
+  const locationRequests = new BrowserLocationRequests((key) => {
+    const tab = tabs.get(key);
+    if (tab) tab.permissionRequest = locationRequests.request(key);
+  });
+  const sharedLocations = new Map<string, BrowserLocation>();
+  const alwaysLocations = new Map<string, BrowserLocation>();
+  const answeringLocations = new Set<string>();
+
+  const setTabLocation = async (
+    tab: ServerTab,
+    location: BrowserLocation | null,
+  ): Promise<void> => {
+    if (location !== null) {
+      await tab.cdp.send("Emulation.setGeolocationOverride", {
+        latitude: location.latitude,
+        longitude: location.longitude,
+        accuracy: location.accuracyMeters ?? BROWSER_LOCATION_DEFAULT_ACCURACY,
+      });
+      const origin = locationOrigin(tab.page.url());
+      if (origin !== null) {
+        await tab.page.context().grantPermissions(["geolocation"], { origin }).catch(constVoid);
+      }
+      return;
+    }
+    await tab.cdp.send("Emulation.clearGeolocationOverride").catch(constVoid);
+  };
+
+  const locationAsker = (
+    tab: ServerTab | undefined,
+  ): {
+    readonly tab: ServerTab;
+    readonly key: string;
+    readonly owner: string;
+    readonly origin: string;
+  } | null => {
+    if (!tab || tab.secretLocked || tab.closing) return null;
+    const owner = locationOwner({
+      ownerAgentId: tab.control.agentId,
+      ownerThreadId: tab.threadId,
+    });
+    if (!owner) return null;
+    const origin = locationOrigin(tab.page.url());
+    return origin ? { tab, key: tabKey(tab.threadId, tab.tabId), owner, origin } : null;
+  };
+
+  const handleLocationNavigated = (tab: ServerTab, url: string) => {
+    const key = tabKey(tab.threadId, tab.tabId);
+    if (locationRequests.navigated(key, locationOrigin(url)) && sharedLocations.delete(key)) {
+      void setTabLocation(tab, null).catch(constVoid);
+    }
+  };
+
+  const forgetTabLocation = (key: string) => {
+    locationRequests.forget(key);
+    sharedLocations.delete(key);
+  };
+
+  const resolveClickGuardTarget = async (
+    tab: ServerTab,
+    clickInput: PreviewAutomationClickInput,
+  ): Promise<{
+    readonly cdp: CDPSession;
+    readonly backendNodeId: number;
+    readonly executionContextId: number;
+  } | null> => {
+    const rawTarget = clickInput.locator ?? clickInput.selector;
+    if (rawTarget === undefined) return null;
+    const ariaRef = /^\s*aria-ref\s*=\s*(\S+)\s*$/u.exec(rawTarget)?.[1];
+    if (ariaRef !== undefined && !tab.snapshotRefs.has(ariaRef)) return null;
+    const resolved = await resolveIsolatedTarget(
+      tab,
+      rawTarget,
+      Math.min(clickInput.timeoutMs ?? 150, 150),
+    ).catch(() => null);
+    if (!resolved) return null;
+    await releaseIsolatedElements([resolved]);
+    if (resolved.backendNodeId === null) return null;
+    return {
+      cdp: resolved.cdp,
+      backendNodeId: resolved.backendNodeId,
+      executionContextId: resolved.contextId,
+    };
+  };
+
+  const requestLocationPermission: NonNullable<
+    ServerBrowser["Service"]["requestLocationPermission"]
+  > = Effect.fn("ServerBrowser.requestLocationPermission")(function* (input) {
+    const tab = yield* findTab(input.threadId, input.tabId);
+    const asker = locationAsker(tab);
+    if (!asker) return false;
+    const { key, owner, origin } = asker;
+    return yield* Effect.callback<boolean>((resume) => {
+      locationRequests.ask(key, owner, origin, (granted) => {
+        const shared = granted
+          ? (sharedLocations.get(key) ?? alwaysLocations.get(alwaysLocationKey(owner, origin)))
+          : undefined;
+        if (!shared) {
+          resume(Effect.succeed(granted));
+          return;
+        }
+        sharedLocations.set(key, shared);
+        void setTabLocation(tab, shared).then(
+          () => resume(Effect.succeed(sharedLocations.get(key) === shared)),
+          () => resume(Effect.succeed(false)),
+        );
+      });
+    });
+  });
+
+  const answerLocationPermission: NonNullable<
+    ServerBrowser["Service"]["answerLocationPermission"]
+  > = Effect.fn("ServerBrowser.answerLocationPermission")(function* (answer) {
+    const resolvedThreadId =
+      answer.threadId ??
+      [...tabs.values()].find((candidate) => candidate.tabId === answer.tabId)?.threadId;
+    if (resolvedThreadId === undefined) {
+      return yield* new ServerBrowserTabNotFoundError({ threadId: "", tabId: answer.tabId });
+    }
+    const tab = yield* findTab(resolvedThreadId, answer.tabId);
+    const key = tabKey(tab.threadId, tab.tabId);
+    const origin = locationRequests.pendingOrigin(key, answer.requestId);
+    if (origin === null || answeringLocations.has(answer.requestId)) return;
+    answeringLocations.add(answer.requestId);
+    yield* Effect.tryPromise({
+      try: async () => {
+        const location = answer.allow ? answer.location : undefined;
+        if (location) {
+          const applied = await setTabLocation(tab, location).then(
+            () => true,
+            () => false,
+          );
+          if (!applied) {
+            locationRequests.decide(key, answer.requestId, false);
+            throw new ServerBrowserPage.ServerBrowserOperationError({
+              tag: "PreviewAutomationExecutionError",
+              message: "Could not set the location for the page.",
+            });
+          }
+          sharedLocations.set(key, location);
+        } else if (sharedLocations.delete(key)) {
+          await setTabLocation(tab, null);
+        }
+        const owner = locationOwner({
+          ownerAgentId: tab.control.agentId,
+          ownerThreadId: tab.threadId,
+        });
+        const alwaysOwner =
+          answer.allow && answer.always === true && owner
+            ? location
+              ? owner
+              : EVERY_LOCATION_OWNER
+            : null;
+        const alwaysKey = alwaysOwner && location ? alwaysLocationKey(alwaysOwner, origin) : null;
+        const alwaysBefore = alwaysKey ? alwaysLocations.get(alwaysKey) : undefined;
+        if (alwaysKey && location) alwaysLocations.set(alwaysKey, location);
+        if (locationRequests.decide(key, answer.requestId, answer.allow, alwaysOwner)) return;
+        if (alwaysKey && alwaysLocations.get(alwaysKey) === location) {
+          if (alwaysBefore) alwaysLocations.set(alwaysKey, alwaysBefore);
+          else alwaysLocations.delete(alwaysKey);
+        }
+        if (location && sharedLocations.get(key) === location) {
+          sharedLocations.delete(key);
+          await setTabLocation(tab, null);
+        }
+      },
+      catch: ServerBrowserPage.toOperationError,
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          answeringLocations.delete(answer.requestId);
+        }),
+      ),
+    );
+  });
+
+  const getLocationPermissionRequest: NonNullable<
+    ServerBrowser["Service"]["getLocationPermissionRequest"]
+  > = Effect.fn("ServerBrowser.getLocationPermissionRequest")((input) =>
+    Effect.sync(() => locationRequests.request(tabKey(input.threadId, input.tabId))),
+  );
+
+  const isLocationAllowed: NonNullable<ServerBrowser["Service"]["isLocationAllowed"]> = Effect.fn(
+    "ServerBrowser.isLocationAllowed",
+  )((input) =>
+    Effect.sync(() => {
+      const asker = locationAsker(tabs.get(tabKey(input.threadId, input.tabId)));
+      return asker !== null && locationRequests.allowed(asker.key, asker.owner, asker.origin);
+    }),
+  );
+
+  const isBrowserPermissionAllowed: NonNullable<
+    ServerBrowser["Service"]["isBrowserPermissionAllowed"]
+  > = Effect.fn("ServerBrowser.isBrowserPermissionAllowed")((input) =>
+    Effect.sync(() => {
+      if (input.permission === "geolocation") {
+        const asker = locationAsker(tabs.get(tabKey(input.threadId, input.tabId)));
+        return asker !== null && locationRequests.allowed(asker.key, asker.owner, asker.origin);
+      }
+      return isAllowedBrowserPermission(input.permission);
+    }),
+  );
+
+  const tabHoldsUnsentText: NonNullable<ServerBrowser["Service"]["tabHoldsUnsentText"]> = Effect.fn(
+    "ServerBrowser.tabHoldsUnsentText",
+  )((input) =>
+    Effect.promise(async () => {
+      const tab = tabs.get(tabKey(input.threadId, input.tabId));
+      return tab ? checkTabUnsentText(tab) : false;
+    }),
+  );
 
   const clearSecretLockout = (tab: ServerTab) => {
     const wasLocked = tab.secretLocked;
@@ -6631,6 +7022,12 @@ const make = Effect.gen(function* () {
     getElementNotes,
     isTabSecretLocked,
     importSignIn,
+    requestLocationPermission,
+    answerLocationPermission,
+    getLocationPermissionRequest,
+    isLocationAllowed,
+    isBrowserPermissionAllowed,
+    tabHoldsUnsentText,
   });
 });
 

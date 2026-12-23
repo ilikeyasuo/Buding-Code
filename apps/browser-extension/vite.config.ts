@@ -3,76 +3,76 @@ import extPackage from "./package.json" with { type: "json" };
 
 const X_CONTENT_SCRIPT = "x-content.js";
 const X_PAGES = ["https://x.com/*", "https://twitter.com/*"];
-const EXTERNALLY_CONNECTABLE_MATCHES = [
+const SERVER_API_ORIGINS = [
   "https://app.t3.codes/*",
   "https://*.t3.codes/*",
   "http://localhost/*",
   "http://127.0.0.1/*",
   "http://[::1]/*",
 ];
+const EXTERNALLY_CONNECTABLE_MATCHES = [...SERVER_API_ORIGINS];
+const OPTIONAL_HOST_PERMISSIONS = ["https://*/*", "http://*/*"];
+
+export function buildExtensionManifest(development: boolean) {
+  return {
+    manifest_version: 3,
+    name: development ? "Buding-Code Browser Bridge (Dev)" : "Buding-Code Browser Bridge",
+    description:
+      "Chat with Buding-Code OpenBot agents in Chrome's side panel, capture X replies, and share browser tabs safely.",
+    version: extPackage.version,
+    icons: {
+      16: "icons/icon-16.png",
+      32: "icons/icon-32.png",
+      48: "icons/icon-48.png",
+      128: "icons/icon-128.png",
+    },
+    action: {
+      default_title: "Buding-Code Browser Bridge",
+      default_icon: {
+        16: "icons/icon-16.png",
+        32: "icons/icon-32.png",
+      },
+    },
+    side_panel: {
+      default_path: "sidepanel.html",
+    },
+    background: {
+      service_worker: "background.js",
+      type: "module",
+    },
+    permissions: [
+      "sidePanel",
+      "storage",
+      "offscreen",
+      "alarms",
+      "notifications",
+      "tabs",
+      "tabGroups",
+      "debugger",
+      "downloads",
+      "scripting",
+    ],
+    host_permissions: [...SERVER_API_ORIGINS, ...X_PAGES],
+    optional_host_permissions: OPTIONAL_HOST_PERMISSIONS,
+    externally_connectable: {
+      matches: EXTERNALLY_CONNECTABLE_MATCHES,
+    },
+    content_scripts: [
+      {
+        matches: [...X_PAGES, ...(development ? ["http://127.0.0.1/x-fixture/*"] : [])],
+        js: [X_CONTENT_SCRIPT],
+        css: ["x-content.css"],
+        run_at: "document_idle",
+      },
+    ],
+  };
+}
 
 function budingCodeExtensionManifest(development: boolean): Plugin {
   return {
     name: "buding-code-extension-manifest",
     generateBundle() {
-      const manifest = {
-        manifest_version: 3,
-        name: development ? "Buding-Code Browser Bridge (Dev)" : "Buding-Code Browser Bridge",
-        description:
-          "Chat with Buding-Code OpenBot agents in Chrome's side panel, capture X replies, and share browser tabs safely.",
-        version: extPackage.version,
-        icons: {
-          16: "icons/icon-16.png",
-          32: "icons/icon-32.png",
-          48: "icons/icon-48.png",
-          128: "icons/icon-128.png",
-        },
-        action: {
-          default_title: "Buding-Code Browser Bridge",
-          default_popup: "popup.html",
-          default_icon: {
-            16: "icons/icon-16.png",
-            32: "icons/icon-32.png",
-          },
-        },
-        side_panel: {
-          default_path: "sidepanel.html",
-        },
-        background: {
-          service_worker: "background.js",
-          type: "module",
-        },
-        permissions: [
-          "storage",
-          "tabs",
-          "tabGroups",
-          "debugger",
-          "downloads",
-          "notifications",
-          "alarms",
-          "scripting",
-          "sidePanel",
-          "offscreen",
-        ],
-        host_permissions: [
-          "http://localhost/*",
-          "http://127.0.0.1/*",
-          "https://*/*",
-          "http://*/*",
-          ...X_PAGES,
-        ],
-        externally_connectable: {
-          matches: EXTERNALLY_CONNECTABLE_MATCHES,
-        },
-        content_scripts: [
-          {
-            matches: [...X_PAGES, ...(development ? ["http://127.0.0.1/x-fixture/*"] : [])],
-            js: [X_CONTENT_SCRIPT],
-            css: ["x-content.css"],
-            run_at: "document_idle",
-          },
-        ],
-      };
+      const manifest = buildExtensionManifest(development);
       this.emitFile({
         type: "asset",
         fileName: "manifest.json",
@@ -121,7 +121,6 @@ export default defineConfig(({ mode }) => {
       sourcemap: development,
       rolldownOptions: {
         input: {
-          popup: "popup.html",
           sidepanel: "sidepanel.html",
           offscreen: "offscreen.html",
           microphone: "microphone.html",

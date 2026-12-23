@@ -1,7 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Streaming Proton Pass CLI runner mirrors upstream proton-pass-driver.ts.
 import * as NodeChildProcess from "node:child_process";
 import {
-  DISCONNECTED_OPENBOT_LINK_ACCOUNT,
   OpenBotChannelError,
   type OpenBotLinkAccountStatus,
   type OpenBotOnePasswordStatus,
@@ -9,6 +8,7 @@ import {
   type OpenBotVaultAction,
   type OpenBotVaultCardBrand,
   type OpenBotVaultResult,
+  type OpenBotVaultSecretField,
   type OpenBotVaultSecretRequest,
   type OpenBotVaultSecretRequestKind,
   type OpenBotVaultSnapshot,
@@ -21,10 +21,13 @@ import {
   VaultStore,
   decodeVaultSaveInput,
   decodeVaultSecretRequest,
+  parseLoginCsv,
   passwordVaultRouter,
+  redactRoutineError as redactText,
   unzipSync,
   websiteMatchesOrigin,
 } from "@t3tools/openbot-vendor";
+import { registerSecretValue, registerSecretValues } from "@t3tools/openbot-vendor/mcp-access";
 import {
   EncryptedRecordStore,
   OnePasswordConnectorService,
@@ -37,6 +40,7 @@ import {
   type OnePasswordCliRunner,
   type ProtonPassCliResult,
   type ProtonPassCliRunner,
+  type SecretCipher,
   downloadArchive,
   installOnePasswordCli,
   installedManagedCli,
@@ -46,19 +50,26 @@ import {
   type ProtonPassRecord,
   type RuntimeTarget,
 } from "@t3tools/openbot-vendor/password-managers";
+import { twoStepKeySecret } from "@t3tools/openbot-vendor/vault";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import { getDomain } from "tldts";
+import { z } from "zod";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import type { AppendAuditInput } from "./BotAdminPolicies.ts";
@@ -69,7 +80,528 @@ const VAULT_SECRET_TTL_MS = 30 * 60_000;
 const LINK_CARD_TTL_MS = 15 * 60_000;
 const VAULT_SECRET_CLEANUP_INTERVAL = Duration.minutes(15);
 export const VAULT_CSV_LIMIT = 4 * 1024 * 1024;
+const VAULT_IMPORT_CSV_LIMIT = 1_048_576;
 const PROTON_PASS_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+
+export const LINK_CARD_ID_PREFIX = "link:";
+const LINK_AUTH_URL = "https://login.link.com";
+const LINK_API_URL = "https://api.link.com";
+const LINK_CLIENT_ID = "lwlpk_U7Qy7ThG69STZk";
+const LINK_CLIENT_HINT = "OpenBot";
+const LINK_SCOPE = "userinfo:read payment_methods.agentic";
+const LINK_DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+const LINK_SLOW_DOWN_MS = 5_000;
+const LINK_REQUEST_TIMEOUT_MS = 30_000;
+const LINK_REFRESH_MARGIN_MS = 60_000;
+const LINK_APPROVAL_POLL_MS = 2_000;
+const LINK_APPROVAL_TIMEOUT_MS = 5 * 60_000;
+const LINK_ENVELOPE_MAX_BYTES = 64 * 1024;
+const LINK_WAITING_STATES = new Set(["created", "pending_approval"]);
+
+type LinkFetch = (url: string, init: RequestInit) => Promise<Response>;
+
+interface LinkDeviceCode {
+  readonly deviceCode: string;
+  readonly verificationUrl: string;
+  readonly expiresAt: number;
+  readonly intervalMs: number;
+}
+
+interface LinkTokenSet {
+  readonly accessToken: string;
+  readonly accessTokenExpiresAt: number | null;
+  readonly refreshToken: string | null;
+}
+
+interface LinkAccountRecord extends LinkTokenSet {
+  readonly email: string | null;
+}
+
+class LinkAuthError extends Schema.TaggedError<LinkAuthError>()("LinkAuthError", {
+  failure: Schema.Literals(["denied", "expired", "refresh_rejected", "unreachable", "unexpected"]),
+  message: Schema.String,
+}) {}
+
+const isLinkAuthError = Schema.is(LinkAuthError);
+
+class LinkOperationError extends Schema.TaggedError<LinkOperationError>()("LinkOperationError", {
+  cause: Schema.Defect(),
+}) {}
+
+export class LinkWalletError extends Schema.TaggedError<LinkWalletError>()("LinkWalletError", {
+  message: Schema.String,
+}) {}
+
+export interface LinkPaymentRequest {
+  readonly amount: number;
+  readonly currency?: string | undefined;
+  readonly merchantName: string;
+  readonly merchantUrl: string;
+  readonly context: string;
+}
+
+export type LinkPaymentResult =
+  | {
+      readonly status: "approved";
+      readonly cardId: string;
+      readonly brand: string | null;
+      readonly last4: string;
+      readonly expMonth: number;
+      readonly expYear: number;
+      readonly validUntil: string | null;
+    }
+  | {
+      readonly status: "denied" | "expired" | "requires_action" | "failed";
+      readonly detail: string | null;
+    };
+
+export interface LinkCardSecret {
+  readonly number: string;
+  readonly securityCode: string;
+  readonly expMonth: number;
+  readonly expYear: number;
+  readonly nameOnCard: string;
+}
+
+export interface LinkCard {
+  readonly secret: LinkCardSecret;
+  readonly merchantUrl: string;
+  readonly brand?: string | null;
+  readonly validUntil?: string | null;
+}
+
+export interface RequestLinkPaymentInput extends LinkPaymentRequest {
+  readonly agentId: string;
+}
+
+export type BotVaultScope = "local" | "host";
+
+export interface BotVaultRemoteHostBridge {
+  readonly supportsCapability: (serverId: string, capability: string) => boolean;
+  readonly list: (serverId: string) => Effect.Effect<OpenBotVaultSnapshot, OpenBotChannelError>;
+  readonly save: (
+    serverId: string,
+    item: unknown,
+  ) => Effect.Effect<OpenBotVaultSnapshot, OpenBotChannelError>;
+  readonly delete: (
+    serverId: string,
+    id: string,
+  ) => Effect.Effect<OpenBotVaultSnapshot, OpenBotChannelError>;
+  readonly reveal: (
+    serverId: string,
+    request: { readonly id: string; readonly field: OpenBotVaultSecretField },
+  ) => Effect.Effect<string, OpenBotChannelError>;
+  readonly codes: (serverId: string) => Effect.Effect<
+    {
+      readonly codes: ReadonlyArray<{
+        readonly id: string;
+        readonly code: string;
+        readonly period: number;
+        readonly remainingMs: number;
+      }>;
+    },
+    OpenBotChannelError
+  >;
+  readonly importCsv: (
+    serverId: string,
+    csv: string,
+  ) => Effect.Effect<
+    {
+      readonly imported: number;
+      readonly skipped: number;
+      readonly snapshot: OpenBotVaultSnapshot;
+    },
+    OpenBotChannelError
+  >;
+  readonly reset: (serverId: string) => Effect.Effect<OpenBotVaultSnapshot, OpenBotChannelError>;
+}
+
+const linkOAuthText = z.string().min(1).optional().catch(undefined);
+const linkOAuthCount = z
+  .union([z.number().finite(), z.string().regex(/^\d+$/u).transform(Number)])
+  .optional()
+  .catch(undefined);
+
+const linkOAuthAnswerSchema = z.object({
+  error: linkOAuthText,
+  error_description: linkOAuthText,
+  device_code: linkOAuthText,
+  verification_uri_complete: linkOAuthText,
+  expires_in: linkOAuthCount,
+  interval: linkOAuthCount,
+  access_token: linkOAuthText,
+  refresh_token: linkOAuthText,
+});
+type LinkOAuthAnswer = z.infer<typeof linkOAuthAnswerSchema>;
+
+const linkAccountRecordSchema = z.object({
+  accessToken: z.string().min(1),
+  accessTokenExpiresAt: z.number().nullable(),
+  refreshToken: z.string().min(1).nullable(),
+  email: z.string().nullable(),
+});
+const linkEnvelopeSchema = z.object({ version: z.literal(1), record: z.string() });
+const linkUserInfoSchema = z.object({ email: z.string().nullish() });
+const linkPaymentDetailsSchema = z.object({
+  payment_details: z.array(z.object({ id: z.string().min(1), is_default: z.boolean().nullish() })),
+});
+const linkSpendRequestSchema = z.object({
+  id: z.string().min(1),
+  status: z.string(),
+  approval_url: z.string().nullish(),
+  merchant_url: z.string().nullish(),
+});
+const linkApprovalLinkSchema = z.object({ approval_link: z.string() });
+const linkCardSchema = z.object({
+  number: z.string().regex(/^\d{12,19}$/u),
+  cvc: z.string().nullish(),
+  brand: z.string().nullish(),
+  exp_month: z.coerce.number().int().min(1).max(12),
+  exp_year: z.coerce.number().int(),
+  valid_until: z.string().nullish(),
+  billing_address: z.object({ name: z.string().nullish() }).nullish(),
+});
+const linkSpendRequestWithCardSchema = linkSpendRequestSchema.extend({
+  card: linkCardSchema.nullish(),
+});
+const linkApiErrorSchema = z.object({
+  error: z.union([
+    z.string(),
+    z.object({ message: z.string().optional(), code: z.string().optional() }),
+  ]),
+});
+
+const isLinkPage = (address: string): boolean => {
+  try {
+    const url = new URL(address);
+    return (
+      url.protocol === "https:" &&
+      (url.hostname === "link.com" || url.hostname.endsWith(".link.com"))
+    );
+  } catch {
+    return false;
+  }
+};
+
+const httpsHost = (address: string): string | null => {
+  try {
+    const url = new URL(address);
+    return url.protocol === "https:" ? url.hostname.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+};
+
+const sameSite = (address: string, merchantHost: string): boolean => {
+  const host = httpsHost(address);
+  if (!host) return false;
+  const domain = getDomain(host, { allowPrivateDomains: true });
+  return domain !== null && domain === getDomain(merchantHost, { allowPrivateDomains: true });
+};
+
+const isOnLinkMerchant = (merchantUrl: string, address: string): boolean => {
+  const merchantHost = httpsHost(merchantUrl);
+  if (!merchantHost) return false;
+  if (sameSite(address, merchantHost)) return true;
+  const addressHost = httpsHost(address);
+  if (!addressHost) return false;
+  return websiteMatchesOrigin({ url: merchantUrl, autofill: "anywhere" }, address);
+};
+
+const normalizeLinkCardBrand = (brand: string | null | undefined): OpenBotVaultCardBrand | null => {
+  const normalized =
+    brand
+      ?.trim()
+      .toLowerCase()
+      .replace(/[\s_-]+/gu, "") ?? "";
+  if (normalized === "visa") return "visa";
+  if (normalized === "mastercard") return "mastercard";
+  if (normalized === "amex" || normalized === "americanexpress") return "amex";
+  if (normalized === "discover") return "discover";
+  return null;
+};
+
+const registerCardNumberSecrets = (number: string): void => {
+  const digits = number.replace(/[^0-9]/gu, "");
+  if (!digits) return;
+  registerSecretValues([
+    digits,
+    digits.replace(/(\d{4})(?=\d)/gu, "$1 "),
+    digits.replace(/(\d{4})(?=\d)/gu, "$1-"),
+  ]);
+};
+
+const registerTokenSecrets = (tokens: Pick<LinkTokenSet, "accessToken" | "refreshToken">): void => {
+  registerSecretValue(tokens.accessToken);
+  if (tokens.refreshToken) registerSecretValue(tokens.refreshToken);
+};
+
+const linkUnreachable = (cause: unknown): LinkAuthError =>
+  new LinkAuthError({
+    failure: "unreachable",
+    message: `OpenBot cannot reach Link: ${cause instanceof Error ? cause.message : String(cause)}`,
+  });
+
+const linkUnexpected = (detail: string): LinkAuthError =>
+  new LinkAuthError({
+    failure: "unexpected",
+    message: `Link sent an unexpected answer: ${detail}`,
+  });
+
+const linkFlowError = (code: string, body: LinkOAuthAnswer | null): LinkAuthError => {
+  switch (code) {
+    case "access_denied":
+    case "authorization_failed":
+      return new LinkAuthError({ failure: "denied", message: "The Link sign-in was refused." });
+    case "expired_token":
+      return new LinkAuthError({
+        failure: "expired",
+        message: "The Link sign-in expired. Connect Link again.",
+      });
+    case "refresh_rejected":
+      return new LinkAuthError({
+        failure: "refresh_rejected",
+        message: "The Link connection expired. Connect Link again.",
+      });
+    default:
+      return linkUnexpected([code, body?.error_description].filter(Boolean).join(": "));
+  }
+};
+
+const linkTokenSet = (body: LinkOAuthAnswer, now: number): LinkTokenSet => {
+  const accessToken = body.access_token;
+  if (!accessToken) throw linkUnexpected("token");
+  return {
+    accessToken,
+    accessTokenExpiresAt: body.expires_in === undefined ? null : now + body.expires_in * 1_000,
+    refreshToken: body.refresh_token ?? null,
+  };
+};
+
+const linkApiMessage = (data: unknown): string => {
+  const parsed = linkApiErrorSchema.safeParse(data);
+  if (!parsed.success) return "";
+  const error = parsed.data.error;
+  const message = typeof error === "string" ? error : (error.message ?? error.code);
+  return message ? `, ${message}` : "";
+};
+
+const linkCall = <T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+): Effect.Effect<T, LinkOperationError> =>
+  Effect.tryPromise({
+    try: operation,
+    catch: (cause) => new LinkOperationError({ cause }),
+  });
+
+const linkDecode = <T>(operation: () => T): Effect.Effect<T, LinkOperationError> =>
+  Effect.try({
+    try: operation,
+    catch: (cause) => new LinkOperationError({ cause }),
+  });
+
+const linkPostForm = Effect.fn("Link.postForm")(function* (
+  fetchFn: LinkFetch,
+  url: string,
+  fields: Record<string, string>,
+): Effect.fn.Return<LinkOAuthAnswer, LinkOperationError> {
+  const timeout = AbortSignal.timeout(LINK_REQUEST_TIMEOUT_MS);
+  const response = yield* linkCall((fiberSignal) =>
+    fetchFn(url, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams(fields).toString(),
+      signal: AbortSignal.any([timeout, fiberSignal]),
+    }),
+  ).pipe(Effect.mapError(({ cause }) => new LinkOperationError({ cause: linkUnreachable(cause) })));
+  const json = yield* linkCall(() => response.json()).pipe(Effect.orElseSucceed(() => null));
+  const answer = linkOAuthAnswerSchema.safeParse(json);
+  if (!answer.success) {
+    return yield* new LinkOperationError({ cause: linkUnexpected(`HTTP ${response.status}`) });
+  }
+  if (!response.ok && !answer.data.error) {
+    return { ...answer.data, error: `HTTP ${response.status}` };
+  }
+  return answer.data;
+});
+
+const requestLinkDeviceCode = Effect.fn("Link.requestDeviceCode")(function* (options: {
+  readonly fetch: LinkFetch;
+  readonly hostname: string;
+  readonly now: () => number;
+  readonly pollIntervalOverrideMs?: number;
+}): Effect.fn.Return<LinkDeviceCode, LinkOperationError> {
+  const body = yield* linkPostForm(options.fetch, `${LINK_AUTH_URL}/device/code`, {
+    client_id: LINK_CLIENT_ID,
+    scope: LINK_SCOPE,
+    connection_label: `${LINK_CLIENT_HINT} on ${options.hostname}`,
+    client_hint: LINK_CLIENT_HINT,
+  });
+  if (body.error) {
+    return yield* new LinkOperationError({ cause: linkFlowError(body.error, body) });
+  }
+  const {
+    device_code: deviceCode,
+    verification_uri_complete: verificationUrl,
+    expires_in: expiresIn,
+  } = body;
+  if (!deviceCode || !verificationUrl || !isLinkPage(verificationUrl) || expiresIn === undefined) {
+    return yield* new LinkOperationError({ cause: linkUnexpected("device code") });
+  }
+  return {
+    deviceCode,
+    verificationUrl,
+    expiresAt: options.now() + expiresIn * 1_000,
+    intervalMs: options.pollIntervalOverrideMs ?? Math.max(1, body.interval ?? 5) * 1_000,
+  };
+});
+
+const pollLinkDeviceToken = Effect.fn("Link.pollDeviceToken")(function* (options: {
+  readonly fetch: LinkFetch;
+  readonly now: () => number;
+  readonly device: LinkDeviceCode;
+  readonly slowDownMs?: number;
+}): Effect.fn.Return<LinkTokenSet, LinkOperationError> {
+  let intervalMs = options.device.intervalMs;
+  const slowDownMs = options.slowDownMs ?? LINK_SLOW_DOWN_MS;
+  for (;;) {
+    if (intervalMs > 0) {
+      yield* Effect.sleep(Duration.millis(intervalMs));
+    } else {
+      yield* Effect.yieldNow;
+    }
+    if (options.now() >= options.device.expiresAt) {
+      return yield* new LinkOperationError({ cause: linkFlowError("expired_token", null) });
+    }
+    const result = yield* linkPostForm(options.fetch, `${LINK_AUTH_URL}/device/token`, {
+      grant_type: LINK_DEVICE_GRANT,
+      device_code: options.device.deviceCode,
+      client_id: LINK_CLIENT_ID,
+    }).pipe(Effect.result);
+    if (Result.isFailure(result)) {
+      const error = result.failure.cause;
+      if (isLinkAuthError(error) && error.failure === "unreachable") continue;
+      return yield* result.failure;
+    }
+    const body = result.success;
+    if (body.error === "authorization_pending") continue;
+    if (body.error === "slow_down") {
+      intervalMs += slowDownMs;
+      continue;
+    }
+    if (body.error) {
+      return yield* new LinkOperationError({ cause: linkFlowError(body.error, body) });
+    }
+    return yield* linkDecode(() => linkTokenSet(body, options.now()));
+  }
+});
+
+const refreshLinkToken = Effect.fn("Link.refreshToken")(function* (options: {
+  readonly fetch: LinkFetch;
+  readonly now: () => number;
+  readonly refreshToken: string;
+}): Effect.fn.Return<LinkTokenSet, LinkOperationError> {
+  const body = yield* linkPostForm(options.fetch, `${LINK_AUTH_URL}/device/token`, {
+    grant_type: "refresh_token",
+    refresh_token: options.refreshToken,
+    client_id: LINK_CLIENT_ID,
+  });
+  if (body.error) {
+    const failure = body.error === "invalid_grant" ? "refresh_rejected" : body.error;
+    return yield* new LinkOperationError({ cause: linkFlowError(failure, body) });
+  }
+  return yield* linkDecode(() => linkTokenSet(body, options.now()));
+});
+
+const revokeLinkToken = Effect.fn("Link.revokeToken")(function* (options: {
+  readonly fetch: LinkFetch;
+  readonly token: string;
+}): Effect.fn.Return<void, LinkOperationError> {
+  const body = yield* linkPostForm(options.fetch, `${LINK_AUTH_URL}/device/revoke`, {
+    client_id: LINK_CLIENT_ID,
+    token: options.token,
+  });
+  if (body.error) {
+    return yield* new LinkOperationError({ cause: linkFlowError(body.error, body) });
+  }
+});
+
+interface LinkHttpResponse {
+  readonly status: number;
+  readonly data: unknown;
+}
+
+const parseLinkAnswer = <T>(
+  schema: z.ZodType<T>,
+  response: LinkHttpResponse,
+  what: string,
+): Effect.Effect<T, LinkOperationError> =>
+  linkDecode(() => {
+    if (response.status < 200 || response.status >= 300) {
+      if (response.status === 401) {
+        throw new Error("The Link connection expired. Connect Link again.");
+      }
+      throw linkUnexpected(`${what}: HTTP ${response.status}${linkApiMessage(response.data)}`);
+    }
+    const parsed = schema.safeParse(response.data);
+    if (!parsed.success) throw linkUnexpected(what);
+    return parsed.data;
+  });
+
+const isLinkUnreachable = (error: LinkOperationError): boolean =>
+  isLinkAuthError(error.cause) && error.cause.failure === "unreachable";
+
+const toLinkWalletError = (error: LinkOperationError): LinkWalletError => {
+  const cause = error.cause;
+  return new LinkWalletError({
+    message: redactText(cause instanceof Error ? cause.message : String(cause)),
+  });
+};
+
+const registerVaultSaveSecrets = (input: ReturnType<typeof decodeVaultSaveInput>): void => {
+  if (input.kind === "login") {
+    if (input.password !== null) {
+      registerSecretValue(input.password, { allowShort: true });
+    }
+    const totpSecret = input.twoStepKey ? twoStepKeySecret(input.twoStepKey) : null;
+    if (totpSecret) registerSecretValue(totpSecret);
+    return;
+  }
+  if (input.kind === "card" && input.number !== null) {
+    registerCardNumberSecrets(input.number);
+    return;
+  }
+  if (input.kind === "apiKey" && input.key !== null) {
+    registerSecretValue(input.key, { allowShort: true });
+  }
+};
+
+const registerVaultRevealSecret = (field: OpenBotVaultSecretField, value: string): void => {
+  if (field === "securityCode") return;
+  if (field === "number") {
+    registerCardNumberSecrets(value);
+    return;
+  }
+  registerSecretValue(value, { allowShort: field === "password" || field === "key" });
+};
+
+const registerVaultCsvSecrets = (csv: string): void => {
+  try {
+    const { logins } = parseLoginCsv(csv);
+    registerSecretValues(
+      logins.map((login) => login.password),
+      { allowShort: true },
+    );
+    registerSecretValues(
+      logins.flatMap(({ twoStepKey }) => [twoStepKey, twoStepKeySecret(twoStepKey) ?? ""]),
+    );
+  } catch {
+    // Let VaultService.importCsv report parse failures.
+  }
+};
 
 export interface RegisterLinkPaymentCardInput {
   readonly cardId: string;
@@ -105,7 +637,7 @@ interface EphemeralLinkCard {
 }
 
 const isLinkCardId = (itemId: string): boolean =>
-  itemId.startsWith("link_card_") || itemId.startsWith("link:");
+  itemId.startsWith("link_card_") || itemId.startsWith(LINK_CARD_ID_PREFIX);
 
 const runProtonPassCliStream = (baseEnv: NodeJS.ProcessEnv): ProtonPassCliRunner => {
   return (executable, args, runOpts) => {
@@ -157,35 +689,6 @@ const runProtonPassCliStream = (baseEnv: NodeJS.ProcessEnv): ProtonPassCliRunner
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-
-const parseLinkAccountFile = (rawLink: string): OpenBotLinkAccountStatus => {
-  try {
-    const parsed = parseJsonUnknown(rawLink);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      !Array.isArray(parsed) &&
-      (parsed as { state?: unknown }).state !== undefined
-    ) {
-      const rec = parsed as { state?: unknown; email?: unknown; error?: unknown };
-      if (
-        rec.state === "disconnected" ||
-        rec.state === "pending" ||
-        rec.state === "connected" ||
-        rec.state === "expired"
-      ) {
-        return {
-          state: rec.state,
-          email: typeof rec.email === "string" ? rec.email : null,
-          error: typeof rec.error === "string" ? rec.error : null,
-        };
-      }
-    }
-  } catch {
-    // Ignore corrupt Link account file and default to disconnected.
-  }
-  return { ...DISCONNECTED_OPENBOT_LINK_ACCOUNT };
-};
 
 export interface RequestSecretApprovalInput {
   readonly kind: OpenBotVaultSecretRequestKind;
@@ -357,6 +860,40 @@ const runtimeTargetFor = (
   return null;
 };
 
+const normalizeArch = (arch: string): string => {
+  const lower = arch.trim().toLowerCase();
+  if (lower === "aarch64") return "arm64";
+  if (lower === "x86_64" || lower === "amd64") return "x64";
+  return lower;
+};
+
+// Candidate Proton Pass CLI targets in preference order (native first, then emulation fallback where vendor ships a compatible x64 build).
+const protonPassTargetsFor = (
+  platform: NodeJS.Platform,
+  arch: string,
+): readonly RuntimeTarget[] => {
+  const normalized = normalizeArch(arch);
+  if (platform === "darwin") {
+    if (normalized === "arm64") return ["darwin-arm64", "darwin-x64"];
+    return ["darwin-x64"];
+  }
+  if (platform === "win32") {
+    if (normalized === "x64" || normalized === "arm64") return ["win32-x64"];
+    return [];
+  }
+  if (platform === "linux") {
+    if (normalized === "arm64") return ["linux-arm64"];
+    if (normalized === "x64") return ["linux-x64"];
+    return [];
+  }
+  return [];
+};
+
+const protonPassManualInstallInstructions = (platform: NodeJS.Platform, arch: string): string => {
+  const binary = platform === "win32" ? "pass-cli.exe" : "pass-cli";
+  return `Automatic Proton Pass CLI install is not available for ${platform}/${arch}. Download ${binary} manually from https://protonpass.github.io/pass-cli/ (or https://proton.me/pass/download), place it in PATH, or configure a custom cliPath in Proton Pass settings.`;
+};
+
 const onePasswordInstallHintForPlatform = (platform: NodeJS.Platform): string => {
   switch (platform) {
     case "darwin":
@@ -488,6 +1025,643 @@ const stated = (cause: unknown): string => {
   return cause instanceof Error ? cause.message : String(cause);
 };
 
+type LinkPaymentWithSecretOutcome =
+  | {
+      readonly approved: true;
+      readonly result: Extract<LinkPaymentResult, { readonly status: "approved" }>;
+      readonly card: LinkCard;
+    }
+  | {
+      readonly approved: false;
+      readonly result: Exclude<LinkPaymentResult, { readonly status: "approved" }>;
+    };
+
+interface LinkAccountServiceHandle {
+  readonly load: () => Effect.Effect<void>;
+  readonly status: () => OpenBotLinkAccountStatus;
+  readonly pendingVerificationUrl: () => string | null;
+  readonly onChanged: (listener: (status: OpenBotLinkAccountStatus) => void) => () => void;
+  readonly connected: () => boolean;
+  readonly connect: () => Effect.Effect<OpenBotLinkAccountStatus>;
+  readonly cancel: () => Effect.Effect<OpenBotLinkAccountStatus>;
+  readonly disconnect: () => Effect.Effect<OpenBotLinkAccountStatus, LinkOperationError>;
+  readonly dispose: () => Effect.Effect<void>;
+  readonly requestPaymentWithSecret: (
+    request: LinkPaymentRequest,
+  ) => Effect.Effect<LinkPaymentWithSecretOutcome, LinkWalletError>;
+  readonly requestPayment: (
+    request: LinkPaymentRequest,
+  ) => Effect.Effect<LinkPaymentResult, LinkWalletError>;
+  readonly card: (cardId: string) => Effect.Effect<LinkCard | null, LinkWalletError>;
+}
+
+const makeLinkAccountStore = (options: {
+  readonly fs: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly random: SecureRandom.SecureRandom["Service"];
+  readonly filePath: string;
+  readonly cipher: SecretCipher;
+}) => {
+  const { fs, path, random, filePath, cipher } = options;
+  let record: LinkAccountRecord | null = null;
+  const queue = Semaphore.makeUnsafe(1);
+
+  const readEffect = Effect.fn("LinkAccountStore.read")(function* (): Effect.fn.Return<
+    LinkAccountRecord | null,
+    LinkOperationError
+  > {
+    const exists = yield* fs
+      .exists(filePath)
+      .pipe(Effect.mapError((cause) => new LinkOperationError({ cause })));
+    if (!exists) return null;
+    const source = yield* fs
+      .readFileString(filePath)
+      .pipe(Effect.mapError((cause) => new LinkOperationError({ cause })));
+    if (source.length > LINK_ENVELOPE_MAX_BYTES) {
+      return yield* new LinkOperationError({
+        cause: new Error("The Link account file is too large."),
+      });
+    }
+    return yield* linkDecode(() => {
+      const envelope = linkEnvelopeSchema.parse(JSON.parse(source));
+      return linkAccountRecordSchema.parse(
+        JSON.parse(cipher.decrypt(Buffer.from(envelope.record, "base64"))),
+      );
+    }).pipe(
+      Effect.mapError(
+        () =>
+          new LinkOperationError({ cause: new Error("The Link account file could not be read.") }),
+      ),
+    );
+  });
+
+  const load = Effect.fn("LinkAccountStore.load")(function* () {
+    record = null;
+    const result = yield* readEffect().pipe(Effect.result);
+    if (Result.isFailure(result)) {
+      const error = result.failure.cause;
+      return error instanceof Error ? error : new Error("The Link account file could not be read.");
+    }
+    record = result.success;
+    return null;
+  });
+
+  const write = Effect.fn("LinkAccountStore.write")(function* (
+    next: LinkAccountRecord,
+  ): Effect.fn.Return<void, LinkOperationError> {
+    const encrypted = yield* linkDecode(() =>
+      cipher.encrypt(JSON.stringify(next)).toString("base64"),
+    );
+    const dir = path.dirname(filePath);
+    const suffix = (yield* random.uuidV4()).slice(0, 12);
+    const tmpPath = `${filePath}.${suffix}.tmp`;
+    yield* queue
+      .withPermits(1)(
+        Effect.gen(function* () {
+          yield* fs
+            .makeDirectory(dir, { recursive: true })
+            .pipe(Effect.mapError((cause) => new LinkOperationError({ cause })));
+          yield* fs
+            .writeFileString(tmpPath, `${encodeJsonUnknown({ version: 1, record: encrypted })}\n`)
+            .pipe(Effect.mapError((cause) => new LinkOperationError({ cause })));
+          yield* fs.chmod(tmpPath, 0o600).pipe(Effect.ignore);
+          yield* fs
+            .rename(tmpPath, filePath)
+            .pipe(Effect.mapError((cause) => new LinkOperationError({ cause })));
+          record = next;
+        }).pipe(Effect.ensuring(fs.remove(tmpPath, { force: true }).pipe(Effect.ignore))),
+      )
+      .pipe(Effect.uninterruptible);
+  });
+
+  const clear = Effect.fn("LinkAccountStore.clear")(function* (): Effect.fn.Return<
+    void,
+    LinkOperationError
+  > {
+    yield* queue
+      .withPermits(1)(
+        Effect.gen(function* () {
+          yield* fs
+            .remove(filePath, { force: true })
+            .pipe(Effect.mapError((cause) => new LinkOperationError({ cause })));
+          record = null;
+        }),
+      )
+      .pipe(Effect.uninterruptible);
+  });
+
+  return {
+    load,
+    read: (): LinkAccountRecord | null => record,
+    write,
+    clear,
+  };
+};
+
+const makeLinkAccountService = (options: {
+  readonly store: ReturnType<typeof makeLinkAccountStore>;
+  readonly openExternal: (url: string) => Promise<void>;
+  readonly fetch: LinkFetch;
+  readonly hostname: string;
+  readonly now: () => number;
+  readonly pollIntervalOverrideMs?: number;
+  readonly approvalPollMs?: number;
+  readonly approvalTimeoutMs?: number;
+}): LinkAccountServiceHandle => {
+  const { store, openExternal, fetch: fetchFn, hostname, now } = options;
+  const approvalPollMs = options.approvalPollMs ?? LINK_APPROVAL_POLL_MS;
+  const approvalTimeoutMs = options.approvalTimeoutMs ?? LINK_APPROVAL_TIMEOUT_MS;
+  const serviceScope = Scope.makeUnsafe();
+  const listeners = new Set<(status: OpenBotLinkAccountStatus) => void>();
+  let pending: { readonly scope: Scope.Closeable; verificationUrl: string | null } | null = null;
+  let expired = false;
+  let errorText: string | null = null;
+  let generation = 0;
+  let disposed = false;
+  const queue = Semaphore.makeUnsafe(1);
+  const refreshQueue = Semaphore.makeUnsafe(1);
+
+  const accessTokenExpired = (rec: LinkAccountRecord, margin = 0): boolean =>
+    rec.accessTokenExpiresAt !== null && rec.accessTokenExpiresAt - margin <= now();
+
+  const currentState = (): OpenBotLinkAccountStatus["state"] => {
+    if (pending) return "pending";
+    if (!store.read()) return "disconnected";
+    return expired ? "expired" : "connected";
+  };
+
+  const status = (): OpenBotLinkAccountStatus => ({
+    state: currentState(),
+    email: store.read()?.email ?? null,
+    error: errorText,
+  });
+
+  const emitStatus = (): void => {
+    const next = status();
+    for (const listener of listeners) listener(next);
+  };
+
+  const closePendingScope = (current: NonNullable<typeof pending>): Effect.Effect<void> =>
+    Scope.close(current.scope, Exit.void).pipe(Effect.ignore);
+
+  const failPending = Effect.fn("LinkAccount.failPending")(function* (
+    current: NonNullable<typeof pending>,
+    cause: unknown,
+  ) {
+    pending = null;
+    errorText = redactText(cause instanceof Error ? cause.message : String(cause));
+    yield* closePendingScope(current);
+    emitStatus();
+  });
+
+  const serialize = <T>(
+    change: () => Effect.Effect<T, LinkOperationError>,
+  ): Effect.Effect<T, LinkOperationError> =>
+    queue.withPermits(1)(Effect.suspend(change)).pipe(Effect.uninterruptible);
+
+  const openPage = Effect.fn("LinkAccount.open")(function* (url: string) {
+    yield* linkCall(() => openExternal(url)).pipe(Effect.ignore);
+  });
+
+  const send = Effect.fn("LinkAccount.send")(function* (
+    method: "GET" | "POST",
+    apiPath: string,
+    body: Readonly<Record<string, string | number | boolean>> | undefined,
+    accessToken: string,
+  ): Effect.fn.Return<LinkHttpResponse, LinkOperationError> {
+    const timeout = AbortSignal.timeout(LINK_REQUEST_TIMEOUT_MS);
+    const response = yield* linkCall((signal) =>
+      fetchFn(`${LINK_API_URL}${apiPath}`, {
+        method,
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${accessToken}`,
+          ...(body ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.any([signal, timeout]),
+      }),
+    ).pipe(
+      Effect.mapError(({ cause }) => new LinkOperationError({ cause: linkUnreachable(cause) })),
+    );
+    const text = yield* linkCall(() => response.text()).pipe(Effect.orElseSucceed(() => ""));
+    const data = yield* linkDecode((): unknown => JSON.parse(text)).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    return { status: response.status, data };
+  });
+
+  const markExpired = Effect.fn("LinkAccount.markExpired")(function* (): Effect.fn.Return<
+    never,
+    LinkOperationError
+  > {
+    const message = "The Link connection expired. Connect Link again.";
+    if (!expired) {
+      expired = true;
+      errorText = message;
+      emitStatus();
+    }
+    return yield* new LinkOperationError({ cause: new Error(message) });
+  });
+
+  const refresh = Effect.fn("LinkAccount.refresh")(function* (
+    stale: LinkAccountRecord,
+  ): Effect.fn.Return<LinkAccountRecord, LinkOperationError> {
+    const work = Effect.gen(function* () {
+      const rec = store.read();
+      if (!rec || expired) {
+        return yield* new LinkOperationError({
+          cause: new Error("Link is not connected. Connect it in Server settings > Vault > Cards."),
+        });
+      }
+      if (rec.accessToken !== stale.accessToken) return rec;
+      const refreshToken = rec.refreshToken;
+      if (!refreshToken) {
+        return yield* new LinkOperationError({
+          cause: new Error("The Link connection expired. Connect Link again."),
+        });
+      }
+      const currentGeneration = generation;
+      const tokens = yield* refreshLinkToken({ fetch: fetchFn, now, refreshToken }).pipe(
+        Effect.result,
+      );
+      if (Result.isFailure(tokens)) {
+        const cause = tokens.failure.cause;
+        if (isLinkAuthError(cause) && cause.failure === "refresh_rejected") {
+          yield* serialize(() =>
+            Effect.gen(function* () {
+              if (currentGeneration !== generation) return;
+              const currentNow = now();
+              yield* store.write({
+                ...rec,
+                accessTokenExpiresAt: Math.min(rec.accessTokenExpiresAt ?? currentNow, currentNow),
+                refreshToken: null,
+              });
+              expired = true;
+              errorText = "The Link connection expired. Connect Link again.";
+            }),
+          );
+          emitStatus();
+        }
+        return yield* tokens.failure;
+      }
+      registerTokenSecrets(tokens.success);
+      const next: LinkAccountRecord = {
+        ...rec,
+        ...tokens.success,
+        refreshToken: tokens.success.refreshToken ?? rec.refreshToken,
+      };
+      const committed = yield* serialize(() =>
+        Effect.gen(function* () {
+          if (currentGeneration !== generation) return false;
+          yield* store.write(next);
+          return true;
+        }),
+      );
+      if (!committed) {
+        return yield* new LinkOperationError({
+          cause: new Error("Link is not connected. Connect it in Server settings > Vault > Cards."),
+        });
+      }
+      return next;
+    });
+    return yield* refreshQueue.withPermits(1)(work).pipe(Effect.uninterruptible);
+  });
+
+  const api = Effect.fn("LinkAccount.api")(function* (
+    method: "GET" | "POST",
+    apiPath: string,
+    body?: Readonly<Record<string, string | number | boolean>>,
+  ): Effect.fn.Return<LinkHttpResponse, LinkOperationError> {
+    let rec = store.read();
+    if (!rec || expired) {
+      return yield* new LinkOperationError({
+        cause: new Error("Link is not connected. Connect it in Server settings > Vault > Cards."),
+      });
+    }
+    if (!rec.refreshToken && accessTokenExpired(rec)) return yield* markExpired();
+    if (accessTokenExpired(rec, LINK_REFRESH_MARGIN_MS) && rec.refreshToken) {
+      rec = yield* refresh(rec);
+    }
+    const first = yield* send(method, apiPath, body, rec.accessToken);
+    if (first.status === 401 && !rec.refreshToken) return yield* markExpired();
+    if (first.status !== 401 || !rec.refreshToken) return first;
+    rec = yield* refresh(rec);
+    return yield* send(method, apiPath, body, rec.accessToken);
+  });
+
+  const readEmail = Effect.fn("LinkAccount.readEmail")(function* (accessToken: string) {
+    const read = yield* send("GET", "/userinfo", undefined, accessToken).pipe(Effect.result);
+    if (Result.isFailure(read) || read.success.status !== 200) return null;
+    const parsed = linkUserInfoSchema.safeParse(read.success.data);
+    return parsed.success ? (parsed.data.email ?? null) : null;
+  });
+
+  const readCard = Effect.fn("LinkAccount.readCard")(function* (id: string) {
+    const read = yield* api("GET", `/spend_requests/${encodeURIComponent(id)}?include=card`);
+    if (read.status === 404) return null;
+    const spend = yield* parseLinkAnswer(linkSpendRequestWithCardSchema, read, "card");
+    const card = spend.card;
+    if (spend.status !== "approved" || !card) return null;
+    registerCardNumberSecrets(card.number);
+    return {
+      secret: {
+        number: card.number,
+        securityCode: card.cvc ?? "",
+        expMonth: card.exp_month,
+        expYear: card.exp_year,
+        nameOnCard: card.billing_address?.name ?? "",
+      },
+      brand: card.brand ?? null,
+      validUntil: card.valid_until ?? null,
+      merchantUrl: spend.merchant_url ?? "",
+    };
+  });
+
+  const finishSignIn = Effect.fn("LinkAccount.finishSignIn")(function* (
+    current: NonNullable<typeof pending>,
+    device: LinkDeviceCode,
+  ) {
+    const signIn = Effect.gen(function* () {
+      const tokens = yield* pollLinkDeviceToken({
+        device,
+        fetch: fetchFn,
+        now,
+        ...(options.pollIntervalOverrideMs !== undefined
+          ? { slowDownMs: options.pollIntervalOverrideMs }
+          : {}),
+      });
+      registerTokenSecrets(tokens);
+      const email = yield* readEmail(tokens.accessToken);
+      const rec: LinkAccountRecord = { ...tokens, email };
+      const committed = yield* serialize(() =>
+        Effect.gen(function* () {
+          if (pending !== current || disposed) return false;
+          yield* store.write(rec);
+          generation += 1;
+          pending = null;
+          expired = false;
+          errorText = null;
+          return true;
+        }),
+      );
+      if (committed) emitStatus();
+    });
+    yield* signIn.pipe(
+      Effect.catch(({ cause }) =>
+        Effect.gen(function* () {
+          if (pending !== current) return;
+          yield* failPending(current, cause);
+        }),
+      ),
+    );
+  });
+
+  const load = Effect.fn("LinkAccount.load")(function* () {
+    const err = yield* store.load();
+    if (err) return;
+    const rec = store.read();
+    if (!rec) return;
+    registerTokenSecrets(rec);
+    expired = rec.refreshToken === null && accessTokenExpired(rec);
+  });
+
+  const connect = Effect.fn("LinkAccount.connect")(
+    function* (): Effect.fn.Return<OpenBotLinkAccountStatus> {
+      if (disposed) return status();
+      const previous = pending;
+      pending = null;
+      if (previous) {
+        yield* closePendingScope(previous);
+      }
+      const current = { scope: Scope.makeUnsafe(), verificationUrl: null as string | null };
+      pending = current;
+      errorText = null;
+      emitStatus();
+      const device = yield* requestLinkDeviceCode({
+        fetch: fetchFn,
+        hostname,
+        now,
+        ...(options.pollIntervalOverrideMs !== undefined
+          ? { pollIntervalOverrideMs: options.pollIntervalOverrideMs }
+          : {}),
+      }).pipe(Effect.result);
+      if (Result.isFailure(device)) {
+        if (pending === current) {
+          yield* failPending(current, device.failure.cause);
+        }
+        return status();
+      }
+      if (pending !== current) {
+        yield* closePendingScope(current);
+        return status();
+      }
+      current.verificationUrl = device.success.verificationUrl;
+      yield* Effect.forkIn(openPage(device.success.verificationUrl), serviceScope);
+      yield* Effect.forkIn(finishSignIn(current, device.success), current.scope);
+      return status();
+    },
+  );
+
+  const cancel = Effect.fn("LinkAccount.cancel")(
+    function* (): Effect.fn.Return<OpenBotLinkAccountStatus> {
+      const previous = pending;
+      pending = null;
+      errorText = null;
+      if (previous) {
+        yield* closePendingScope(previous);
+      }
+      emitStatus();
+      return status();
+    },
+  );
+
+  const disconnect = Effect.fn("LinkAccount.disconnect")(function* (): Effect.fn.Return<
+    OpenBotLinkAccountStatus,
+    LinkOperationError
+  > {
+    const previous = pending;
+    pending = null;
+    if (previous) {
+      yield* closePendingScope(previous);
+    }
+    generation += 1;
+    const rec = store.read();
+    yield* serialize(() => store.clear());
+    expired = false;
+    errorText = null;
+    emitStatus();
+    const token = rec?.refreshToken ?? rec?.accessToken;
+    if (token) {
+      yield* Effect.forkIn(
+        revokeLinkToken({ fetch: fetchFn, token }).pipe(Effect.ignore),
+        serviceScope,
+      );
+    }
+    return status();
+  });
+
+  const dispose = Effect.fn("LinkAccount.dispose")(function* () {
+    disposed = true;
+    const previous = pending;
+    pending = null;
+    if (previous) {
+      yield* closePendingScope(previous);
+    }
+    listeners.clear();
+    yield* Scope.close(serviceScope, Exit.void);
+  });
+
+  const requestPaymentWithSecret = Effect.fn("LinkAccount.requestPayment")(
+    function* (
+      request: LinkPaymentRequest,
+    ): Effect.fn.Return<LinkPaymentWithSecretOutcome, LinkOperationError> {
+      const methods = yield* api("GET", "/payment-details");
+      const listed = yield* parseLinkAnswer(linkPaymentDetailsSchema, methods, "payment-details");
+      const method =
+        listed.payment_details.find((candidate) => candidate.is_default) ??
+        listed.payment_details[0] ??
+        null;
+      if (!method) {
+        return yield* new LinkOperationError({
+          cause: new Error("The Link account has no card. Add a card in Link."),
+        });
+      }
+      const created = yield* api("POST", "/spend_requests", {
+        payment_details: method.id,
+        credential_type: "card",
+        amount: request.amount,
+        ...(request.currency ? { currency: request.currency.toLowerCase() } : {}),
+        context: request.context,
+        merchant_name: request.merchantName,
+        merchant_url: request.merchantUrl,
+        request_approval: true,
+      });
+      let spend = yield* parseLinkAnswer(linkSpendRequestSchema, created, "spend request");
+      let approvalUrl = spend.approval_url ?? null;
+      if (!approvalUrl && LINK_WAITING_STATES.has(spend.status)) {
+        const asked = yield* api(
+          "POST",
+          `/spend_requests/${encodeURIComponent(spend.id)}/request_approval`,
+        );
+        approvalUrl = (yield* parseLinkAnswer(linkApprovalLinkSchema, asked, "approval"))
+          .approval_link;
+      }
+      if (approvalUrl && isLinkPage(approvalUrl)) {
+        yield* Effect.forkIn(openPage(approvalUrl), serviceScope);
+      }
+      const deadline = now() + approvalTimeoutMs;
+      while (LINK_WAITING_STATES.has(spend.status)) {
+        if (now() >= deadline) {
+          return {
+            approved: false,
+            result: {
+              status: "expired",
+              detail: "The user did not answer in Link within 5 minutes.",
+            },
+          };
+        }
+        if (approvalPollMs > 0) {
+          yield* Effect.sleep(Duration.millis(approvalPollMs));
+        } else {
+          yield* Effect.yieldNow;
+        }
+        const read = yield* api("GET", `/spend_requests/${encodeURIComponent(spend.id)}`).pipe(
+          Effect.result,
+        );
+        if (Result.isFailure(read)) {
+          if (isLinkUnreachable(read.failure)) continue;
+          return yield* read.failure;
+        }
+        if (read.success.status >= 500) continue;
+        spend = yield* parseLinkAnswer(linkSpendRequestSchema, read.success, "spend request");
+      }
+      if (spend.status !== "approved") {
+        const terminalStatus: "denied" | "expired" | "requires_action" | "failed" =
+          spend.status === "denied" ||
+          spend.status === "expired" ||
+          spend.status === "requires_action"
+            ? spend.status
+            : "failed";
+        return {
+          approved: false,
+          result: {
+            status: terminalStatus,
+            detail: terminalStatus === "failed" ? `Link answered ${spend.status}.` : null,
+          },
+        };
+      }
+      const cardId = `${LINK_CARD_ID_PREFIX}${spend.id}`;
+      const loaded = yield* readCard(spend.id);
+      if (!loaded) {
+        return yield* new LinkOperationError({ cause: linkUnexpected("card") });
+      }
+      return {
+        approved: true,
+        result: {
+          status: "approved",
+          cardId,
+          brand: loaded.brand,
+          last4: loaded.secret.number.slice(-4),
+          expMonth: loaded.secret.expMonth,
+          expYear: loaded.secret.expYear,
+          validUntil: loaded.validUntil,
+        },
+        card: {
+          secret: loaded.secret,
+          merchantUrl: loaded.merchantUrl || request.merchantUrl,
+          brand: loaded.brand,
+          validUntil: loaded.validUntil,
+        },
+      };
+    },
+    (operation) => operation.pipe(Effect.mapError(toLinkWalletError)),
+  );
+
+  const requestPayment = Effect.fn("LinkAccount.requestPaymentResult")(function* (
+    request: LinkPaymentRequest,
+  ): Effect.fn.Return<LinkPaymentResult, LinkWalletError> {
+    const outcome = yield* requestPaymentWithSecret(request);
+    return outcome.result;
+  });
+
+  const card = Effect.fn("LinkAccount.card")(
+    function* (cardId: string): Effect.fn.Return<LinkCard | null, LinkOperationError> {
+      if (!cardId.startsWith(LINK_CARD_ID_PREFIX)) return null;
+      const loaded = yield* readCard(cardId.slice(LINK_CARD_ID_PREFIX.length));
+      return loaded
+        ? {
+            secret: loaded.secret,
+            merchantUrl: loaded.merchantUrl,
+            brand: loaded.brand,
+            validUntil: loaded.validUntil,
+          }
+        : null;
+    },
+    (operation) => operation.pipe(Effect.mapError(toLinkWalletError)),
+  );
+
+  return {
+    load,
+    status,
+    pendingVerificationUrl: () => pending?.verificationUrl ?? null,
+    onChanged: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    connected: () => store.read() !== null && !expired,
+    connect,
+    cancel,
+    disconnect,
+    dispose,
+    requestPaymentWithSecret,
+    requestPayment,
+    card,
+  };
+};
+
 export interface BotVaultCliCommandResult {
   readonly code: number | null;
   readonly stdout: string;
@@ -502,6 +1676,11 @@ export interface BotVaultOptions {
     approved: boolean,
   ) => Effect.Effect<void>;
   readonly protonPassRunCli?: ProtonPassCliRunner;
+  readonly protonPassInstallCli?: (options: {
+    readonly directory: string;
+    readonly target: RuntimeTarget;
+    readonly signal: AbortSignal;
+  }) => Effect.Effect<string, PasswordManagerError>;
   readonly runBitwardenCli?: (
     executable: string,
     args: readonly string[],
@@ -511,6 +1690,14 @@ export interface BotVaultOptions {
   readonly onePasswordRunCli?: OnePasswordCliRunner;
   readonly onePasswordCreateClient?: (token: string) => Promise<OnePasswordClient>;
   readonly onePasswordOpenExternal?: (url: string) => Promise<void>;
+  readonly linkFetch?: LinkFetch;
+  readonly linkOpenExternal?: (url: string) => Promise<void>;
+  readonly linkPollIntervalMs?: number;
+  readonly linkApprovalPollMs?: number;
+  readonly linkApprovalTimeoutMs?: number;
+  readonly localVaultDir?: string;
+  readonly separateLocalVault?: boolean;
+  readonly remoteHost?: BotVaultRemoteHostBridge;
   readonly now?: () => number;
 }
 
@@ -558,25 +1745,57 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     );
   };
 
+  const nowMs = (): number =>
+    options?.now ? options.now() : DateTime.toEpochMillis(DateTime.nowUnsafe());
+
   const store = new VaultStore(path.join(stateDir, "openbot-vault.json"), cipher);
   const service = new VaultService({ store, canPersist: () => true });
   yield* service.load();
 
-  const linkAccountPath = path.join(stateDir, "openbot-link-account-v1.json");
-  let linkAccountState: OpenBotLinkAccountStatus = { ...DISCONNECTED_OPENBOT_LINK_ACCOUNT };
-  if (yield* fs.exists(linkAccountPath).pipe(Effect.orElseSucceed(() => false))) {
-    const rawLink = yield* fs.readFileString(linkAccountPath).pipe(Effect.orElseSucceed(() => ""));
-    if (rawLink) {
-      linkAccountState = parseLinkAccountFile(rawLink);
-    }
+  const hasSeparateLocalVault =
+    options?.separateLocalVault === true || options?.localVaultDir !== undefined;
+  const localService = hasSeparateLocalVault
+    ? new VaultService({
+        store: new VaultStore(
+          path.join(options?.localVaultDir ?? stateDir, "openbot-local-vault.json"),
+          cipher,
+        ),
+        canPersist: () => true,
+      })
+    : service;
+  if (hasSeparateLocalVault) {
+    yield* localService.load();
   }
-  const persistLinkAccount = Effect.fn("OpenBot.persistLinkAccount")(function* (
-    next: OpenBotLinkAccountStatus,
-  ) {
-    linkAccountState = next;
-    yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(Effect.ignore);
-    yield* fs.writeFileString(linkAccountPath, `${encodeJsonUnknown(next)}\n`).pipe(Effect.ignore);
+
+  const linkAccountStore = makeLinkAccountStore({
+    fs,
+    path,
+    random,
+    filePath: path.join(stateDir, "openbot-link-account-v1.json"),
+    cipher,
   });
+  const linkAccount = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      makeLinkAccountService({
+        store: linkAccountStore,
+        openExternal: options?.linkOpenExternal ?? openExternal,
+        fetch: options?.linkFetch ?? ((url, init) => fetchImpl(url, init)),
+        hostname,
+        now: nowMs,
+        ...(options?.linkPollIntervalMs !== undefined
+          ? { pollIntervalOverrideMs: options.linkPollIntervalMs }
+          : {}),
+        ...(options?.linkApprovalPollMs !== undefined
+          ? { approvalPollMs: options.linkApprovalPollMs }
+          : {}),
+        ...(options?.linkApprovalTimeoutMs !== undefined
+          ? { approvalTimeoutMs: options.linkApprovalTimeoutMs }
+          : {}),
+      }),
+    ),
+    (connector) => connector.dispose().pipe(Effect.ignore),
+  );
+  yield* linkAccount.load();
 
   const bitwardenDataDir = path.join(stateDir, "openbot-bitwarden-cli");
   const bitwardenCliDir = path.join(stateDir, "openbot-tools", "bitwarden");
@@ -821,43 +2040,57 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     : (yield* findManagedProtonPassCli(fs, path, protonPassCliDir, platform)) !== null ||
       (yield* executableOnPath(fs, path, defaultPassBinary, env, platform));
 
+  const protonPassTargets = protonPassTargetsFor(platform, arch);
+  const runProtonPassInstaller =
+    options?.protonPassInstallCli ??
+    ((installOpts: {
+      readonly directory: string;
+      readonly target: RuntimeTarget;
+      readonly signal: AbortSignal;
+    }) => managedProtonPassCli(installOpts));
+
   const installProtonPassManaged = (
     signal: AbortSignal,
   ): Effect.Effect<string, PasswordManagerError> => {
-    if (!target) {
-      return Effect.fail(
-        passwordManagerFailure("Automatic Proton Pass CLI install is not supported on this host."),
-      );
+    if (protonPassTargets.length === 0) {
+      const message = protonPassManualInstallInstructions(platform, arch);
+      protonPassLocalError = message;
+      changed();
+      return Effect.fail(passwordManagerFailure(message));
     }
     return Effect.gen(function* () {
       protonPassInstallingCli = true;
       protonPassLocalError = null;
       changed();
-      return yield* managedProtonPassCli({
-        directory: protonPassCliDir,
-        target,
-        signal,
-      }).pipe(
-        Effect.tap(() =>
-          Effect.sync(() => {
-            protonPassCliAvailable = true;
-          }),
-        ),
-        Effect.tapError((cause) =>
-          Effect.sync(() => {
-            if (!signal.aborted) {
-              protonPassLocalError = stated(cause);
-            }
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            protonPassInstallingCli = false;
-            changed();
-          }),
-        ),
-      );
-    });
+      let lastError: PasswordManagerError | null = null;
+      for (const candidateTarget of protonPassTargets) {
+        if (signal.aborted) {
+          return yield* passwordManagerFailure("Proton Pass CLI install was cancelled.");
+        }
+        const attempt = yield* runProtonPassInstaller({
+          directory: protonPassCliDir,
+          target: candidateTarget,
+          signal,
+        }).pipe(Effect.result);
+        if (Result.isSuccess(attempt)) {
+          protonPassCliAvailable = true;
+          return attempt.success;
+        }
+        lastError = attempt.failure;
+      }
+      const message = `${stated(lastError ?? new Error("Proton Pass CLI install failed."))} ${protonPassManualInstallInstructions(platform, arch)}`;
+      if (!signal.aborted) {
+        protonPassLocalError = message;
+      }
+      return yield* passwordManagerFailure(message);
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          protonPassInstallingCli = false;
+          changed();
+        }),
+      ),
+    );
   };
 
   const baseProtonPassRunCli: ProtonPassCliRunner =
@@ -883,13 +2116,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     installCli: (signal) =>
       protonPassCustomCliPath
         ? Effect.succeed(protonPassCustomCliPath)
-        : target
-          ? installProtonPassManaged(signal)
-          : Effect.fail(
-              passwordManagerFailure(
-                "Automatic Proton Pass CLI install is not supported on this host.",
-              ),
-            ),
+        : installProtonPassManaged(signal),
     ...(protonPassRunCli ? { runCli: protonPassRunCli } : {}),
   });
   const passwordManagers = yield* Effect.acquireRelease(
@@ -901,9 +2128,6 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
   const pendingRequests = new Map<string, PendingSecretEntry>();
   const linkPaymentCards = new Map<string, EphemeralLinkCard>();
   const vaultSecretsDir = path.join(stateDir, "vault-secrets");
-
-  const nowMs = (): number =>
-    options?.now ? options.now() : DateTime.toEpochMillis(DateTime.nowUnsafe());
 
   const pruneExpiredLinkCards = (): void => {
     const now = nowMs();
@@ -919,6 +2143,9 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     const now = nowMs();
     const ttlMs = Math.max(1_000, Math.min(60 * 60_000, input.ttlMs ?? LINK_CARD_TTL_MS));
     const merchantOrigin = normalizeOrigin(input.merchantUrl);
+    if (input.secret) {
+      registerCardNumberSecrets(input.secret.number);
+    }
     linkPaymentCards.set(input.cardId, {
       cardId: input.cardId,
       agentId: input.agentId,
@@ -933,6 +2160,69 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
       approvedFrames: new Map(),
     });
   };
+
+  const requestLinkPayment = Effect.fn("OpenBot.requestLinkPayment")(function* (
+    input: RequestLinkPaymentInput,
+  ): Effect.fn.Return<LinkPaymentResult, OpenBotChannelError> {
+    if (!linkAccount.connected()) {
+      return yield* refused(
+        "Link is not connected. Ask the user to connect Link in Settings → Secrets & Vault, or use a saved card.",
+      );
+    }
+    const outcome = yield* linkAccount
+      .requestPaymentWithSecret({
+        amount: input.amount,
+        ...(input.currency ? { currency: input.currency } : {}),
+        merchantName: input.merchantName,
+        merchantUrl: input.merchantUrl,
+        context: input.context,
+      })
+      .pipe(Effect.mapError((error) => refused(error.message)));
+    const currency = (input.currency ?? "USD").toUpperCase();
+    if (!outcome.approved) {
+      yield* audit({
+        actor: `agent:${input.agentId}`,
+        action: "vault.link-payment",
+        target: normalizeOrigin(input.merchantUrl) || input.merchantName,
+        summary: `Link payment for ${input.merchantName} ended with status "${outcome.result.status}"`,
+        outcome: outcome.result.status === "denied" ? "denied" : "failed",
+      });
+      return outcome.result;
+    }
+    const parsedValidUntil = outcome.result.validUntil
+      ? Date.parse(outcome.result.validUntil)
+      : NaN;
+    const ttlMs =
+      Number.isFinite(parsedValidUntil) && parsedValidUntil > nowMs()
+        ? parsedValidUntil - nowMs()
+        : LINK_CARD_TTL_MS;
+    registerLinkPaymentCard({
+      cardId: outcome.result.cardId,
+      agentId: input.agentId,
+      merchantName: input.merchantName,
+      merchantUrl: outcome.card.merchantUrl || input.merchantUrl,
+      amount: input.amount,
+      currency,
+      ttlMs,
+      secret: {
+        number: outcome.card.secret.number,
+        nameOnCard: outcome.card.secret.nameOnCard,
+        expMonth: outcome.card.secret.expMonth,
+        expYear: outcome.card.secret.expYear,
+        securityCode: outcome.card.secret.securityCode,
+        brand: normalizeLinkCardBrand(outcome.result.brand),
+        last4: outcome.result.last4,
+      },
+    });
+    yield* audit({
+      actor: `agent:${input.agentId}`,
+      action: "vault.link-payment",
+      target: outcome.result.cardId,
+      summary: `Approved Link virtual card •••• ${outcome.result.last4} for ${input.merchantName}`,
+      outcome: "succeeded",
+    });
+    return outcome.result;
+  });
 
   const getLinkPaymentCard = (cardId: string, agentId: string): EphemeralLinkCard | null => {
     pruneExpiredLinkCards();
@@ -971,15 +2261,19 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
   );
 
   const stopVault = service.onChanged(() => changed());
+  const stopLocalVault = hasSeparateLocalVault ? localService.onChanged(() => changed()) : null;
   const stopBitwarden = bitwarden.onChanged(() => changed());
   const stopOnePassword = onePassword.onChanged(() => changed());
   const stopPasswordManagers = passwordManagers.onChanged(() => changed());
+  const stopLinkAccount = linkAccount.onChanged(() => changed());
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
       stopVault();
+      stopLocalVault?.();
       stopBitwarden();
       stopOnePassword();
       stopPasswordManagers();
+      stopLinkAccount();
       for (const entry of pendingRequests.values()) {
         yield* Deferred.fail(entry.deferred, refused("Vault is shutting down.")).pipe(
           Effect.ignore,
@@ -1055,7 +2349,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
       methods: [...pmStatus.methods],
       cliAvailable: protonPassCliAvailable || connected,
       installingCli: protonPassInstallingCli,
-      canInstallCli: target !== null,
+      canInstallCli: protonPassTargets.length > 0,
       signInUrl: pmStatus.signInUrl,
       vaultNames,
       loginCount: pmStatus.loginCount,
@@ -1090,7 +2384,25 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         ? null
         : onePasswordInstallHintForPlatform(platform),
       protonPass: protonPassStatus(),
-      linkAccount: linkAccountState,
+      linkAccount: linkAccount.status(),
+      pendingSecretRequests: Array.from(pendingRequests.values(), (entry) => entry.request),
+    };
+  };
+
+  const localSnapshot = (): OpenBotVaultSnapshot => {
+    const state = localService.state();
+    const opStatus = onePasswordStatus();
+    return {
+      status: state.status,
+      items: state.items,
+      agentScope: hasSeparateLocalVault ? false : (state.agentScope ?? true),
+      bitwarden: bitwardenStatus(),
+      onePassword: opStatus,
+      onePasswordInstallHint: opStatus.cliAvailable
+        ? null
+        : onePasswordInstallHintForPlatform(platform),
+      protonPass: protonPassStatus(),
+      linkAccount: linkAccount.status(),
       pendingSecretRequests: Array.from(pendingRequests.values(), (entry) => entry.request),
     };
   };
@@ -1317,29 +2629,98 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
 
     if (input.itemId && isLinkCardId(input.itemId)) {
       pruneExpiredLinkCards();
-      const entry = linkPaymentCards.get(input.itemId);
+      let entry = linkPaymentCards.get(input.itemId);
+      if (entry && entry.agentId !== input.agentId) {
+        return yield* refused("Link card is not accessible to this agent.");
+      }
+      if (!entry && input.itemId.startsWith(LINK_CARD_ID_PREFIX)) {
+        if (!linkAccount.connected()) {
+          return yield* refused(
+            "Link is not connected. Ask the user to connect Link in Server settings > Vault > Cards, or use a saved card.",
+          );
+        }
+        const liveCard = yield* linkAccount
+          .card(input.itemId)
+          .pipe(Effect.mapError((error) => refused(`Link card failed: ${error.message}`)));
+        if (!liveCard) {
+          return yield* refused(
+            "Link has no approved card with this id. Call request_link_payment first.",
+          );
+        }
+        const parsedValidUntil = liveCard.validUntil ? Date.parse(liveCard.validUntil) : NaN;
+        const ttlMs =
+          Number.isFinite(parsedValidUntil) && parsedValidUntil > nowMs()
+            ? parsedValidUntil - nowMs()
+            : LINK_CARD_TTL_MS;
+        registerLinkPaymentCard({
+          cardId: input.itemId,
+          agentId: input.agentId,
+          merchantName: normalizeOrigin(liveCard.merchantUrl) || "Link merchant",
+          merchantUrl: liveCard.merchantUrl,
+          amount: 0,
+          currency: "USD",
+          ttlMs,
+          secret: {
+            number: liveCard.secret.number,
+            nameOnCard: liveCard.secret.nameOnCard,
+            expMonth: liveCard.secret.expMonth,
+            expYear: liveCard.secret.expYear,
+            securityCode: liveCard.secret.securityCode,
+            brand: normalizeLinkCardBrand(liveCard.brand),
+            last4: liveCard.secret.number.slice(-4),
+          },
+        });
+        entry = linkPaymentCards.get(input.itemId);
+      }
       if (!entry) {
         return yield* refused(
           "Link has no approved card with this id. Call request_link_payment first.",
         );
       }
-      if (entry.agentId !== input.agentId) {
-        return yield* refused("Link card is not accessible to this agent.");
-      }
-      if (!page || !websiteMatchesOrigin({ url: entry.merchantUrl, autofill: "anywhere" }, page)) {
+      if (!page || !isOnLinkMerchant(entry.merchantUrl, page)) {
         return yield* refused(
           `Link card is only approved for ${entry.merchantOrigin}, not ${page || input.website}.`,
         );
       }
-      if (!entry.secret) {
+      let secret = entry.secret;
+      if (!secret && input.itemId.startsWith(LINK_CARD_ID_PREFIX) && linkAccount.connected()) {
+        const liveCard = yield* linkAccount
+          .card(input.itemId)
+          .pipe(Effect.mapError((error) => refused(`Link card failed: ${error.message}`)));
+        if (liveCard) {
+          secret = {
+            number: liveCard.secret.number,
+            nameOnCard: liveCard.secret.nameOnCard,
+            expMonth: liveCard.secret.expMonth,
+            expYear: liveCard.secret.expYear,
+            securityCode: liveCard.secret.securityCode,
+            brand: normalizeLinkCardBrand(liveCard.brand),
+            last4: liveCard.secret.number.slice(-4),
+          };
+          registerLinkPaymentCard({
+            cardId: entry.cardId,
+            agentId: entry.agentId,
+            merchantName: entry.merchantName,
+            merchantUrl: liveCard.merchantUrl || entry.merchantUrl,
+            amount: entry.amount,
+            currency: entry.currency,
+            ttlMs: Math.max(1_000, entry.expiresAtMs - nowMs()),
+            secret,
+          });
+          entry = linkPaymentCards.get(entry.cardId) ?? entry;
+        }
+      }
+      if (!secret) {
         return yield* refused(
           `Link payment for ${entry.merchantName} was approved, but live Stripe Link virtual card details are unavailable on this host. Complete checkout with request_takeover or use a saved Vault card.`,
         );
       }
+      const digits = secret.number.replace(/[^0-9]/gu, "");
+      const last4 = secret.last4 ?? digits.slice(-4);
       const unapprovedFrames = frames.filter(
         (frame) =>
           frame !== page &&
-          !websiteMatchesOrigin({ url: entry.merchantUrl, autofill: "anywhere" }, frame) &&
+          !isOnLinkMerchant(entry.merchantUrl, frame) &&
           entry.approvedFrames.get(page)?.has(frame) !== true,
       );
       if (unapprovedFrames.length > 0) {
@@ -1351,7 +2732,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
           label: `Link card for ${entry.merchantName}`,
           reason:
             input.reason ??
-            `Allow filling Link virtual card into payment frames (${unapprovedFrames.join(", ")}) on ${page}`,
+            `Fill the one-time Link card •••• ${last4} on ${page}. You approved this payment in Link for ${entry.merchantUrl || entry.merchantName}. The card fields are in frames from ${unapprovedFrames.join(", ")}.`,
           fields: ["number", "nameOnCard", "expMonth", "expYear", "securityCode"],
           ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
         });
@@ -1359,21 +2740,20 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         for (const frame of unapprovedFrames) approvedForPage.add(frame);
         entry.approvedFrames.set(page, approvedForPage);
       }
-      const digits = entry.secret.number.replace(/[^0-9]/gu, "");
       return {
         itemId: entry.cardId,
         website: page,
         label: `Link (${entry.merchantName})`,
-        brand: entry.secret.brand ?? null,
-        last4: entry.secret.last4 ?? digits.slice(-4),
-        expMonth: entry.secret.expMonth,
-        expYear: entry.secret.expYear,
+        brand: secret.brand ?? null,
+        last4,
+        expMonth: secret.expMonth,
+        expYear: secret.expYear,
         injectValues: {
-          number: entry.secret.number,
-          nameOnCard: entry.secret.nameOnCard,
-          expMonth: entry.secret.expMonth,
-          expYear: entry.secret.expYear,
-          securityCode: entry.secret.securityCode,
+          number: secret.number,
+          nameOnCard: secret.nameOnCard,
+          expMonth: secret.expMonth,
+          expYear: secret.expYear,
+          securityCode: secret.securityCode,
         },
       };
     }
@@ -1642,6 +3022,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
           try: () => decodeVaultSaveInput(normalizeVaultSaveItem(input.item)),
           catch: (cause) => refused(stated(cause)),
         });
+        registerVaultSaveSecrets(parsed);
         yield* service.save(parsed).pipe(Effect.mapError((cause) => refused(stated(cause))));
         if (parsed.kind === "login" && requestedAutofill !== null) {
           const savedId =
@@ -1690,6 +3071,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
           try: () => service.reveal(parsed),
           catch: (cause) => refused(stated(cause)),
         });
+        registerVaultRevealSecret(input.field, value);
         yield* audit({
           actor: "owner",
           action: "vault.reveal",
@@ -1709,6 +3091,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         if (Buffer.byteLength(input.csv, "utf8") > VAULT_CSV_LIMIT) {
           return yield* refused("CSV import exceeds the 4 MB size limit.");
         }
+        registerVaultCsvSecrets(input.csv);
         const imported = yield* service
           .importCsv(input.csv)
           .pipe(Effect.mapError((cause) => refused(stated(cause))));
@@ -2094,25 +3477,27 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         return { _tag: "state", snapshot: snapshot() };
       }
       case "linkAccountConnect": {
-        const email = input.email?.trim() || null;
-        yield* persistLinkAccount({
-          state: email ? "connected" : "pending",
-          email,
-          error: null,
-        });
+        const nextStatus = yield* linkAccount.connect();
         yield* audit({
           actor: "owner",
           action: "vault.link-connect",
-          target: email ?? "link",
-          summary: email ? `Connected Link account (${email})` : "Started Link account connection",
-          outcome: "succeeded",
+          target: nextStatus.email ?? "link",
+          summary:
+            nextStatus.state === "connected"
+              ? `Connected Link account (${nextStatus.email ?? "link"})`
+              : nextStatus.state === "pending"
+                ? "Started Stripe Link device authorization"
+                : `Stripe Link connection failed (${nextStatus.error ?? "unknown error"})`,
+          outcome: nextStatus.error ? "failed" : "succeeded",
         });
         changed();
         return { _tag: "state", snapshot: snapshot() };
       }
       case "linkAccountDisconnect": {
         linkPaymentCards.clear();
-        yield* persistLinkAccount({ ...DISCONNECTED_OPENBOT_LINK_ACCOUNT });
+        yield* linkAccount
+          .disconnect()
+          .pipe(Effect.mapError((cause) => refused(stated(cause.cause))));
         yield* audit({
           actor: "owner",
           action: "vault.link-disconnect",
@@ -2124,30 +3509,213 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         return { _tag: "state", snapshot: snapshot() };
       }
       case "linkAccountSetStatus": {
-        yield* persistLinkAccount({
-          state: input.state,
-          email: input.email !== undefined ? input.email : linkAccountState.email,
-          error: input.error !== undefined ? input.error : null,
-        });
-        changed();
-        return { _tag: "state", snapshot: snapshot() };
+        if (input.state === "disconnected") {
+          yield* linkAccount.cancel();
+          changed();
+          return { _tag: "state", snapshot: snapshot() };
+        }
+        return yield* refused(
+          "Link account status is managed by Stripe Link OAuth; use linkAccountConnect or linkAccountDisconnect.",
+        );
       }
+    }
+  });
+
+  // Mirrors OpenBot's local-device vs host vault scope separation (vault-handlers.ts:78-176).
+  const scopedAction = Effect.fn("OpenBot.vaultScopedAction")(function* (
+    scope: BotVaultScope,
+    input: OpenBotVaultAction,
+    serverId?: string | null,
+  ): Effect.fn.Return<OpenBotVaultResult, OpenBotChannelError> {
+    if (scope === "local") {
+      if (serverId) {
+        return yield* refused("Local vault scope cannot target a remote server.");
+      }
+      if (!hasSeparateLocalVault) {
+        switch (input._tag) {
+          case "save":
+          case "delete":
+          case "reveal":
+          case "codes":
+          case "importCsv":
+          case "reset":
+          case "reload":
+            return yield* action(input);
+          default:
+            return yield* refused("This vault action requires host scope.");
+        }
+      }
+      switch (input._tag) {
+        case "reload": {
+          yield* localService.reload();
+          return { _tag: "state", snapshot: localSnapshot() };
+        }
+        case "save": {
+          const parsed = yield* Effect.try({
+            try: () => decodeVaultSaveInput(normalizeVaultSaveItem(input.item)),
+            catch: (cause) => refused(stated(cause)),
+          });
+          registerVaultSaveSecrets(parsed);
+          yield* localService.save(parsed).pipe(Effect.mapError((cause) => refused(stated(cause))));
+          yield* audit({
+            actor: "owner",
+            action: "vault.local.save",
+            target: parsed.id ?? parsed.kind,
+            summary: `Saved local-device vault ${parsed.kind} item`,
+            outcome: "succeeded",
+          });
+          return { _tag: "state", snapshot: localSnapshot() };
+        }
+        case "delete": {
+          yield* localService
+            .delete(input.id)
+            .pipe(Effect.mapError((cause) => refused(stated(cause))));
+          yield* audit({
+            actor: "owner",
+            action: "vault.local.delete",
+            target: input.id,
+            summary: `Deleted local-device vault item ${input.id}`,
+            outcome: "succeeded",
+          });
+          return { _tag: "state", snapshot: localSnapshot() };
+        }
+        case "reveal": {
+          const parsed = yield* Effect.try({
+            try: () => decodeVaultSecretRequest({ id: input.id, field: input.field }),
+            catch: (cause) => refused(stated(cause)),
+          });
+          const value = yield* Effect.try({
+            try: () => localService.reveal(parsed),
+            catch: (cause) => refused(stated(cause)),
+          });
+          registerVaultRevealSecret(input.field, value);
+          yield* audit({
+            actor: "owner",
+            action: "vault.local.reveal",
+            target: input.id,
+            summary: `Revealed local-device vault field "${input.field}"`,
+            outcome: "succeeded",
+          });
+          return { _tag: "secret", value };
+        }
+        case "codes": {
+          const { codes } = yield* localService
+            .codes()
+            .pipe(Effect.mapError((cause) => refused(stated(cause))));
+          return { _tag: "codes", codes };
+        }
+        case "importCsv": {
+          if (Buffer.byteLength(input.csv, "utf8") > VAULT_CSV_LIMIT) {
+            return yield* refused("CSV import exceeds the 4 MB size limit.");
+          }
+          registerVaultCsvSecrets(input.csv);
+          const imported = yield* localService
+            .importCsv(input.csv)
+            .pipe(Effect.mapError((cause) => refused(stated(cause))));
+          return {
+            _tag: "imported",
+            imported: imported?.imported ?? 0,
+            skipped: imported?.skipped ?? 0,
+            snapshot: localSnapshot(),
+          };
+        }
+        case "reset": {
+          yield* localService.reset().pipe(Effect.mapError((cause) => refused(stated(cause))));
+          yield* audit({
+            actor: "owner",
+            action: "vault.local.reset",
+            target: "local-vault",
+            summary: "Reset local-device OpenBot vault",
+            outcome: "succeeded",
+          });
+          return { _tag: "state", snapshot: localSnapshot() };
+        }
+        default:
+          return yield* refused("This vault action requires host scope.");
+      }
+    }
+
+    if (!serverId) {
+      return yield* action(input);
+    }
+
+    const remoteHost = options?.remoteHost;
+    if (!remoteHost) {
+      return yield* refused("Remote host vault bridge is not configured on this server.");
+    }
+    switch (input._tag) {
+      case "reload": {
+        return { _tag: "state", snapshot: yield* remoteHost.list(serverId) };
+      }
+      case "save": {
+        const parsed = yield* Effect.try({
+          try: () => decodeVaultSaveInput(normalizeVaultSaveItem(input.item)),
+          catch: (cause) => refused(stated(cause)),
+        });
+        registerVaultSaveSecrets(parsed);
+        return { _tag: "state", snapshot: yield* remoteHost.save(serverId, parsed) };
+      }
+      case "delete": {
+        return { _tag: "state", snapshot: yield* remoteHost.delete(serverId, input.id) };
+      }
+      case "reveal": {
+        const parsed = yield* Effect.try({
+          try: () => decodeVaultSecretRequest({ id: input.id, field: input.field }),
+          catch: (cause) => refused(stated(cause)),
+        });
+        const value = yield* remoteHost.reveal(serverId, parsed);
+        registerVaultRevealSecret(input.field, value);
+        return { _tag: "secret", value };
+      }
+      case "codes": {
+        if (!remoteHost.supportsCapability(serverId, "vault:v3")) {
+          return { _tag: "codes", codes: [] };
+        }
+        const { codes } = yield* remoteHost.codes(serverId);
+        return { _tag: "codes", codes };
+      }
+      case "importCsv": {
+        if (!remoteHost.supportsCapability(serverId, "vault-import:v1")) {
+          return yield* refused("The remote host does not support vault CSV import.");
+        }
+        if (input.csv.length > VAULT_IMPORT_CSV_LIMIT) {
+          return yield* refused("CSV import exceeds the remote host size limit.");
+        }
+        registerVaultCsvSecrets(input.csv);
+        const imported = yield* remoteHost.importCsv(serverId, input.csv);
+        return {
+          _tag: "imported",
+          imported: imported.imported,
+          skipped: imported.skipped,
+          snapshot: imported.snapshot,
+        };
+      }
+      case "reset": {
+        return { _tag: "state", snapshot: yield* remoteHost.reset(serverId) };
+      }
+      default:
+        return yield* refused(`Action "${input._tag}" is not supported on a remote host vault.`);
     }
   });
 
   return {
     service,
+    localService,
     items: service.items,
     logins,
     bitwarden,
     onePassword,
     passwordManagers,
     protonPass,
-    linkAccountStatus: (): OpenBotLinkAccountStatus => linkAccountState,
+    linkAccount,
+    linkAccountStatus: (): OpenBotLinkAccountStatus => linkAccount.status(),
+    requestLinkPayment,
     registerLinkPaymentCard,
     getLinkPaymentCard,
     snapshot,
+    localSnapshot,
     action,
+    scopedAction,
     requestSecretApproval,
     resolveZeroExposureLogin,
     resolveZeroExposureCard,

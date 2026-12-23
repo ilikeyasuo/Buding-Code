@@ -29,13 +29,20 @@ import {
   readPendingExternalSignIn,
   writePendingExternalSignIn,
 } from "./external-auth.ts";
+import { installPanelWindows, openPanel, openPanelWindow } from "./panel-window.ts";
 import { ASK_CHOICES, type AskChoice, isBoolean, isDynamicRecord, isString } from "./protocol.ts";
 import {
   X_LABELS_KEY,
   X_RULES_KEY,
   openXChat,
+  readActiveServerId,
   readConfig,
+  readSavedServers,
   removeAllowedSite,
+  removeSavedServer,
+  selectSavedServer,
+  signOutSavedServer,
+  upsertSavedServer,
   writeConfig,
 } from "./storage.ts";
 import {
@@ -55,9 +62,14 @@ import {
 } from "./x-messages.ts";
 import { type QueuedPost, readOutbox, retryWait, stillSendable, writeOutbox } from "./x-outbox.ts";
 
+void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
+installPanelWindows();
+
 const PANEL_PAGE = "sidepanel.html";
 const OUTBOX_ALARM = "openbot-x-outbox";
+const UPDATE_ALARM_PREFIX = "openbot-update:";
 const X_SENT_NOTIFICATION = "openbot-x-sent-";
+const ASK_NOTIFICATION_PREFIX = "buding-browser-ask-";
 const RULES_CHECK_MS = 60 * 60 * 1_000;
 
 let creatingOffscreen: Promise<void> | null = null;
@@ -202,33 +214,13 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
-async function openSidePanel(windowId?: number): Promise<void> {
-  if (windowId !== undefined && Number.isSafeInteger(windowId)) {
-    const opened = await chrome.sidePanel.open({ windowId }).then(
-      () => true,
-      () => false,
-    );
-    if (opened) return;
+async function installUpdateWhenIdle(version: string): Promise<void> {
+  if (version === chrome.runtime.getManifest().version) return;
+  if (panels.size > 0 || flushing !== null) {
+    await chrome.alarms.create(`${UPDATE_ALARM_PREFIX}${version}`, { delayInMinutes: 1 });
+    return;
   }
-  const focused = await chrome.windows
-    .getLastFocused({ windowTypes: ["normal"] })
-    .catch(() => null);
-  if (focused?.id !== undefined) {
-    const opened = await chrome.sidePanel.open({ windowId: focused.id }).then(
-      () => true,
-      () => false,
-    );
-    if (opened) return;
-  }
-  await chrome.windows
-    .create({
-      url: chrome.runtime.getURL(PANEL_PAGE),
-      type: "popup",
-      focused: true,
-      width: 420,
-      height: 720,
-    })
-    .catch(() => undefined);
+  chrome.runtime.reload();
 }
 
 async function remoteRules(force = false): Promise<XPageRules | null> {
@@ -421,15 +413,23 @@ async function loadPageScriptsInOpenTabs(): Promise<void> {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === OUTBOX_ALARM) {
     void flushOutbox();
+  } else if (alarm.name.startsWith(UPDATE_ALARM_PREFIX)) {
+    void installUpdateWhenIdle(alarm.name.slice(UPDATE_ALARM_PREFIX.length)).catch(() => undefined);
   }
 });
 
+chrome.runtime.onUpdateAvailable.addListener(
+  (details) => void installUpdateWhenIdle(details.version).catch(() => undefined),
+);
+
 chrome.notifications.onClicked.addListener((id) => {
   if (id.startsWith(X_SENT_NOTIFICATION)) {
-    void openSidePanel();
+    openPanel();
     void openXChat(id.slice(X_SENT_NOTIFICATION.length)).then(() => {
       for (const port of panels) port.postMessage(OPEN_X_CHAT_MESSAGE);
     });
+  } else if (id.startsWith(ASK_NOTIFICATION_PREFIX)) {
+    openPanel();
   }
   void chrome.notifications.clear(id).catch(() => undefined);
 });
@@ -550,24 +550,104 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case "connect": {
       const serverUrl = isString(message.serverUrl) ? message.serverUrl : undefined;
       const authToken = isString(message.authToken) ? message.authToken : undefined;
+      const serverName = isString(message.serverName) ? message.serverName : undefined;
+      const accountLabel = isString(message.accountLabel) ? message.accountLabel : undefined;
       const sharingEnabled = isBoolean(message.sharingEnabled) ? message.sharingEnabled : true;
-      void bridge
-        .connect({
+      void (async () => {
+        if (serverUrl !== undefined) {
+          await upsertSavedServer({
+            serverUrl,
+            ...(authToken !== undefined ? { authToken } : {}),
+            ...(serverName !== undefined ? { name: serverName } : {}),
+            ...(accountLabel !== undefined ? { accountLabel } : {}),
+            sharingEnabled,
+            setActive: true,
+          });
+        }
+        await bridge.connect({
           ...(serverUrl !== undefined ? { serverUrl } : {}),
           ...(authToken !== undefined ? { authToken } : {}),
           sharingEnabled,
-        })
-        .then(
-          () => {
-            void remoteRules(true).catch(() => undefined);
-            sendResponse({ ok: true });
-          },
-          (error: unknown) =>
-            sendResponse({
-              ok: false,
-              error: error instanceof Error ? error.message : String(error),
-            }),
-        );
+        });
+        void remoteRules(true).catch(() => undefined);
+        sendResponse({ ok: true });
+      })().catch((error: unknown) =>
+        sendResponse({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return true;
+    }
+    case "selectServer": {
+      if (!isString(message.serverId)) return undefined;
+      void (async () => {
+        const selected = await selectSavedServer(message.serverId as string);
+        if (!selected) {
+          sendResponse({ ok: false, error: "Server not found." });
+          return;
+        }
+        if (selected.authToken) {
+          const cfg = await readConfig();
+          await bridge.connect({
+            serverUrl: selected.serverUrl,
+            authToken: selected.authToken,
+            sharingEnabled: cfg.sharingEnabled,
+          });
+          void remoteRules(true).catch(() => undefined);
+        } else {
+          await bridge.disconnect();
+        }
+        sendResponse({ ok: true, server: selected });
+      })().catch((error: unknown) =>
+        sendResponse({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return true;
+    }
+    case "signOutServer": {
+      const serverId = isString(message.serverId) ? message.serverId : null;
+      void (async () => {
+        const targetId = serverId ?? (await readActiveServerId());
+        const activeId = await readActiveServerId();
+        if (targetId) {
+          await signOutSavedServer(targetId);
+        }
+        if (!targetId || targetId === activeId) {
+          await bridge.disconnect();
+        }
+        sendResponse({ ok: true });
+      })().catch((error: unknown) =>
+        sendResponse({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return true;
+    }
+    case "removeServer": {
+      if (!isString(message.serverId)) return undefined;
+      void (async () => {
+        const { activeServer } = await removeSavedServer(message.serverId as string);
+        if (activeServer?.authToken) {
+          const cfg = await readConfig();
+          await bridge.connect({
+            serverUrl: activeServer.serverUrl,
+            authToken: activeServer.authToken,
+            sharingEnabled: cfg.sharingEnabled,
+          });
+        } else {
+          await bridge.disconnect();
+        }
+        sendResponse({ ok: true });
+      })().catch((error: unknown) =>
+        sendResponse({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
       return true;
     }
     case "setSharing": {
@@ -584,13 +664,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     case "setXAgentId": {
       if (!isString(message.agentId)) return undefined;
-      void writeConfig({ xAgentId: message.agentId }).then(
-        () => sendResponse({ ok: true }),
-        (error: unknown) =>
-          sendResponse({
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          }),
+      void (async () => {
+        const cfg = await readConfig();
+        await writeConfig({ xAgentId: message.agentId as string });
+        if (cfg.serverUrl) {
+          await upsertSavedServer({
+            serverUrl: cfg.serverUrl,
+            xAgentId: message.agentId as string,
+            setActive: false,
+          });
+        }
+        sendResponse({ ok: true });
+      })().catch((error: unknown) =>
+        sendResponse({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }),
       );
       return true;
     }
@@ -610,7 +699,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         typeof message.windowId === "number" && Number.isSafeInteger(message.windowId)
           ? message.windowId
           : undefined;
-      void openSidePanel(windowId).then(
+      openPanel(windowId);
+      sendResponse({ ok: true });
+      return undefined;
+    }
+    case "openPopoutWindow": {
+      void openPanelWindow().then(
         () => sendResponse({ ok: true }),
         (error: unknown) =>
           sendResponse({
@@ -674,6 +768,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         await clearPendingExternalSignIn();
+        await upsertSavedServer({
+          serverUrl: pending.serverUrl,
+          authToken: pending.authToken,
+          accountLabel: pending.senderOrigin,
+          sharingEnabled: pending.sharingEnabled,
+          setActive: true,
+        });
         await bridge.connect({
           serverUrl: pending.serverUrl,
           authToken: pending.authToken,
@@ -734,9 +835,12 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
 
   void (async () => {
     const existing = await readConfig();
+    const savedServers = await readSavedServers();
     const sharingEnabled = request.sharingEnabled ?? existing.sharingEnabled;
     const switchingServer =
-      Boolean(existing.serverUrl && existing.authToken) && existing.serverUrl !== request.serverUrl;
+      Boolean(existing.serverUrl && existing.authToken) &&
+      existing.serverUrl !== request.serverUrl &&
+      !savedServers.some((entry) => entry.serverUrl === request.serverUrl && !entry.authToken);
 
     if (switchingServer) {
       await writePendingExternalSignIn({
@@ -746,12 +850,19 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
         sharingEnabled,
         receivedAt: Date.now(),
       });
-      await openSidePanel(sender.tab?.windowId);
+      openPanel(sender.tab?.windowId);
       sendResponse({ ok: true, status: "pending-approval" });
       return;
     }
 
     await clearPendingExternalSignIn();
+    await upsertSavedServer({
+      serverUrl: request.serverUrl,
+      authToken: request.authToken,
+      accountLabel: request.senderOrigin,
+      sharingEnabled,
+      setActive: true,
+    });
     await bridge.connect({
       serverUrl: request.serverUrl,
       authToken: request.authToken,

@@ -4,9 +4,9 @@ Manifest V3 Chrome / Chromium extension ported from OpenBot's browser extension 
 
 It provides:
 
-- **Side Panel Chat (`sidepanel.html`)**: Browse pinned items, OpenBot channels, and agents, send/stream messages, switch agent task threads, approve browser requests, and manage settings right beside any tab.
+- **Side Panel & Popout Window (`sidepanel.html` + `panel-window.ts`)**: Clicking the toolbar icon opens Chrome's side panel directly (or a standalone popout window on non-normal windows / via the popout button). Browse pinned items, OpenBot channels, and agents, switch across multiple saved servers, send/stream messages, approve browser requests, and customize language (18 locales) and icon animations.
 - **X (Twitter) Integration (`x-content.js` + `x-content.css`)**: Mention `@openbot_` in any reply box on `x.com` / `twitter.com` to arm the reply button, capture thread context, queue offline replies with automatic retry in the outbox, and route them to your OpenBot X Desk agent.
-- **Chrome Browser Bridge (`popup.html` + `background.js`)**: Quick bridge toggle/pairing popup letting OpenBot agents inspect and interact with your shared Chrome tabs with per-site approval prompts, sensitive field guards, and a "Take over" control overlay.
+- **Chrome Browser Bridge (`background.js`)**: Scoped MV3 permissions (`host_permissions` limited to Buding-Code/loopback + `x.com`/`twitter.com`, with `optional_host_permissions` requested per custom server origin at runtime) letting OpenBot agents inspect and interact with shared Chrome tabs with per-site approval prompts, sensitive field guards, and a "Take over" control overlay.
 
 ## Build
 
@@ -22,7 +22,7 @@ Or inside `apps/browser-extension`:
 vp build
 ```
 
-This outputs the unpacked MV3 bundle into `apps/browser-extension/dist/` (including `manifest.json`, `background.js`, `popup.html`, assets, and icons).
+This outputs the unpacked MV3 bundle into `apps/browser-extension/dist/` (including `manifest.json`, `background.js`, `sidepanel.html`, `offscreen.html`, `microphone.html`, assets, and icons).
 
 For live rebuilds during development:
 
@@ -70,7 +70,7 @@ vp run --filter @t3tools/browser-extension dev
 ## Safety & Controls
 
 - Every `/api/openbot/client-browser/*` endpoint requires authentication (`Authorization: Bearer <token>` or authenticated Buding-Code session with write scope).
-- First access to each origin prompts in the extension popup (**Allow once**, **Always allow**, or **Deny**).
+- First access to each origin prompts in the side panel (**Allow once**, **Always allow**, or **Deny**).
 - Password fields, payment/card inputs, OAuth grant URLs, and downloads always require explicit approval.
 - Clicking **Take over** on the page overlay (or clicking anywhere on the page while an agent is acting) pauses agent input until you click **Done**.
-- Click **Pause** or **Disconnect** in the popup at any time to immediately detach `chrome.debugger` and stop sharing tabs.
+- Click **Pause** or **Disconnect** in Settings at any time to immediately detach `chrome.debugger` and stop sharing tabs.

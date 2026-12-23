@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/crypto-random-uuid -- Standalone Chrome MV3 extension runs outside the Effect runtime.
+// oxlint-disable effecttsgo/crypto-random-uuid, effecttsgo/global-date -- Standalone Chrome MV3 extension runs outside the Effect runtime.
 import {
   ASK_KINDS,
   type AskKind,
@@ -12,6 +12,8 @@ import {
 } from "./protocol.ts";
 
 export const CONFIG_KEY = "buding.client-browser.config.v1";
+export const SERVERS_KEY = "buding.client-browser.servers.v1";
+export const ACTIVE_SERVER_KEY = "buding.client-browser.active-server.v1";
 export const STATUS_KEY = "buding.client-browser.status.v1";
 export const SITES_KEY = "buding.client-browser.sites.v1";
 export const ASKS_KEY = "buding.client-browser.asks.v1";
@@ -23,6 +25,17 @@ export const OPEN_CHAT_KEY = "openbot.open-chat.v1";
 
 export const OPENBOT_GROUP_TITLE = "OpenBot";
 const X_CHATS_KEPT = 20;
+
+export interface SavedServer {
+  readonly id: string;
+  readonly name: string;
+  readonly serverUrl: string;
+  readonly authToken: string;
+  readonly accountLabel: string;
+  readonly xAgentId: string;
+  readonly addedAt: number;
+  readonly lastConnectedAt: number | null;
+}
 
 export type BridgeConnectionState =
   | "disconnected"
@@ -319,4 +332,210 @@ export async function takeChatToOpen(): Promise<XChatTarget | null> {
   const value = (await chrome.storage.local.get(OPEN_CHAT_KEY))[OPEN_CHAT_KEY];
   await chrome.storage.local.remove(OPEN_CHAT_KEY);
   return decodeXChatTarget(value);
+}
+
+export function deriveServerName(serverUrl: string): string {
+  const normalized = normalizeServerUrl(serverUrl);
+  if (!normalized) return "Buding-Code";
+  const parsed = new URL(normalized);
+  return parsed.host || normalized;
+}
+
+function decodeSavedServer(value: unknown): SavedServer | null {
+  if (!isDynamicRecord(value) || !isString(value.id) || !isString(value.serverUrl)) return null;
+  const serverUrl = normalizeServerUrl(value.serverUrl);
+  if (!serverUrl) return null;
+  const name =
+    isString(value.name) && value.name.trim() ? value.name.trim() : deriveServerName(serverUrl);
+  return {
+    id: value.id,
+    name,
+    serverUrl,
+    authToken: isString(value.authToken) ? value.authToken.trim() : "",
+    accountLabel: isString(value.accountLabel) ? value.accountLabel.trim() : "",
+    xAgentId: isString(value.xAgentId) ? value.xAgentId.trim() : "",
+    addedAt: isNumber(value.addedAt) ? value.addedAt : Date.now(),
+    lastConnectedAt: isNumber(value.lastConnectedAt) ? value.lastConnectedAt : null,
+  };
+}
+
+function serializeSavedServer(server: SavedServer) {
+  return {
+    id: server.id,
+    name: server.name,
+    serverUrl: server.serverUrl,
+    authToken: server.authToken,
+    accountLabel: server.accountLabel,
+    xAgentId: server.xAgentId,
+    addedAt: server.addedAt,
+    lastConnectedAt: server.lastConnectedAt,
+  };
+}
+
+export async function readActiveServerId(): Promise<string | null> {
+  const stored = (await chrome.storage.local.get(ACTIVE_SERVER_KEY))[ACTIVE_SERVER_KEY];
+  return isString(stored) && stored.trim() ? stored.trim() : null;
+}
+
+export async function writeActiveServerId(serverId: string | null): Promise<void> {
+  if (!serverId) {
+    await chrome.storage.local.remove(ACTIVE_SERVER_KEY);
+    return;
+  }
+  await chrome.storage.local.set({ [ACTIVE_SERVER_KEY]: serverId });
+}
+
+export async function writeSavedServers(servers: readonly SavedServer[]): Promise<void> {
+  await chrome.storage.local.set({
+    [SERVERS_KEY]: servers.map(serializeSavedServer),
+  });
+}
+
+export async function readSavedServers(): Promise<SavedServer[]> {
+  const raw = await chrome.storage.local.get([SERVERS_KEY, CONFIG_KEY, ACTIVE_SERVER_KEY]);
+  const stored = raw[SERVERS_KEY];
+  if (Array.isArray(stored)) {
+    const decoded: SavedServer[] = [];
+    const seenUrls = new Set<string>();
+    for (const entry of stored) {
+      const server = decodeSavedServer(entry);
+      if (server && !seenUrls.has(server.serverUrl)) {
+        seenUrls.add(server.serverUrl);
+        decoded.push(server);
+      }
+    }
+    return decoded;
+  }
+  // One-time migration from legacy single-server CONFIG_KEY.
+  const cfg = isDynamicRecord(raw[CONFIG_KEY]) ? raw[CONFIG_KEY] : null;
+  const legacyUrl = cfg && isString(cfg.serverUrl) ? normalizeServerUrl(cfg.serverUrl) : "";
+  if (!legacyUrl) return [];
+  const migrated: SavedServer = {
+    id: crypto.randomUUID(),
+    name: deriveServerName(legacyUrl),
+    serverUrl: legacyUrl,
+    authToken: cfg && isString(cfg.authToken) ? cfg.authToken.trim() : "",
+    accountLabel: "",
+    xAgentId: cfg && isString(cfg.xAgentId) ? cfg.xAgentId.trim() : "",
+    addedAt: Date.now(),
+    lastConnectedAt: null,
+  };
+  await writeSavedServers([migrated]);
+  await writeActiveServerId(migrated.id);
+  return [migrated];
+}
+
+export async function upsertSavedServer(input: {
+  readonly serverUrl: string;
+  readonly authToken?: string;
+  readonly name?: string;
+  readonly accountLabel?: string;
+  readonly xAgentId?: string;
+  readonly setActive?: boolean;
+  readonly sharingEnabled?: boolean;
+}): Promise<{ readonly server: SavedServer; readonly servers: readonly SavedServer[] } | null> {
+  const serverUrl = normalizeServerUrl(input.serverUrl);
+  if (!serverUrl) return null;
+  const existing = await readSavedServers();
+  const match = existing.find((entry) => entry.serverUrl === serverUrl);
+  const now = Date.now();
+  const nextServer: SavedServer = match
+    ? {
+        ...match,
+        name: input.name !== undefined && input.name.trim() ? input.name.trim() : match.name,
+        authToken: input.authToken !== undefined ? input.authToken.trim() : match.authToken,
+        accountLabel:
+          input.accountLabel !== undefined ? input.accountLabel.trim() : match.accountLabel,
+        xAgentId: input.xAgentId !== undefined ? input.xAgentId.trim() : match.xAgentId,
+      }
+    : {
+        id: crypto.randomUUID(),
+        name: input.name && input.name.trim() ? input.name.trim() : deriveServerName(serverUrl),
+        serverUrl,
+        authToken: input.authToken?.trim() ?? "",
+        accountLabel: input.accountLabel?.trim() ?? "",
+        xAgentId: input.xAgentId?.trim() ?? "",
+        addedAt: now,
+        lastConnectedAt: null,
+      };
+  const nextList = match
+    ? existing.map((entry) => (entry.id === match.id ? nextServer : entry))
+    : [...existing, nextServer];
+  await writeSavedServers(nextList);
+  const makeActive = input.setActive !== false;
+  if (makeActive) {
+    await writeActiveServerId(nextServer.id);
+    await writeConfig({
+      serverUrl: nextServer.serverUrl,
+      authToken: nextServer.authToken,
+      xAgentId: nextServer.xAgentId,
+      ...(input.sharingEnabled !== undefined ? { sharingEnabled: input.sharingEnabled } : {}),
+    });
+  }
+  return { server: nextServer, servers: nextList };
+}
+
+export async function selectSavedServer(serverId: string): Promise<SavedServer | null> {
+  const servers = await readSavedServers();
+  const target = servers.find((entry) => entry.id === serverId);
+  if (!target) return null;
+  await writeActiveServerId(target.id);
+  await writeConfig({
+    serverUrl: target.serverUrl,
+    authToken: target.authToken,
+    xAgentId: target.xAgentId,
+  });
+  return target;
+}
+
+export async function signOutSavedServer(serverId: string): Promise<SavedServer | null> {
+  const servers = await readSavedServers();
+  const target = servers.find((entry) => entry.id === serverId);
+  if (!target) return null;
+  const updated: SavedServer = { ...target, authToken: "" };
+  await writeSavedServers(servers.map((entry) => (entry.id === serverId ? updated : entry)));
+  const activeId = await readActiveServerId();
+  if (activeId === serverId) {
+    await writeConfig({
+      serverUrl: updated.serverUrl,
+      authToken: "",
+      sharingEnabled: false,
+    });
+  }
+  return updated;
+}
+
+export async function removeSavedServer(serverId: string): Promise<{
+  readonly servers: readonly SavedServer[];
+  readonly activeServer: SavedServer | null;
+}> {
+  const servers = await readSavedServers();
+  const remaining = servers.filter((entry) => entry.id !== serverId);
+  await writeSavedServers(remaining);
+  const activeId = await readActiveServerId();
+  if (activeId !== serverId) {
+    const active = remaining.find((entry) => entry.id === activeId) ?? null;
+    return { servers: remaining, activeServer: active };
+  }
+  const fallback = remaining.find((entry) => Boolean(entry.authToken)) ?? remaining[0] ?? null;
+  await writeActiveServerId(fallback?.id ?? null);
+  await writeConfig({
+    serverUrl: fallback?.serverUrl ?? "",
+    authToken: fallback?.authToken ?? "",
+    xAgentId: fallback?.xAgentId ?? "",
+    ...(fallback?.authToken ? {} : { sharingEnabled: false }),
+  });
+  return { servers: remaining, activeServer: fallback };
+}
+
+export async function markServerConnected(serverUrl: string): Promise<void> {
+  const normalized = normalizeServerUrl(serverUrl);
+  if (!normalized) return;
+  const servers = await readSavedServers();
+  const match = servers.find((entry) => entry.serverUrl === normalized);
+  if (!match) return;
+  const now = Date.now();
+  await writeSavedServers(
+    servers.map((entry) => (entry.id === match.id ? { ...entry, lastConnectedAt: now } : entry)),
+  );
 }

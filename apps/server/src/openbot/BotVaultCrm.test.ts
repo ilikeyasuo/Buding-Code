@@ -10,6 +10,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -1077,7 +1078,47 @@ describe("OpenBot Vault and CRM", () => {
                 },
               },
             ];
+            const linkConnectedDeferred = yield* Deferred.make<void>();
+            const linkFetch = async (url: string): Promise<Response> => {
+              if (url === "https://login.link.com/device/code") {
+                return new Response(
+                  JSON.stringify({
+                    device_code: "dev_code_ct9",
+                    verification_uri_complete: "https://login.link.com/verify?code=CT9",
+                    expires_in: 600,
+                    interval: 1,
+                  }),
+                  { status: 200, headers: { "Content-Type": "application/json" } },
+                );
+              }
+              if (url === "https://login.link.com/device/token") {
+                return new Response(
+                  JSON.stringify({
+                    access_token: "link_at_ct9_secret",
+                    refresh_token: "link_rt_ct9_secret",
+                    expires_in: 3600,
+                  }),
+                  { status: 200, headers: { "Content-Type": "application/json" } },
+                );
+              }
+              if (url === "https://api.link.com/userinfo") {
+                return new Response(JSON.stringify({ email: "alice@example.com" }), {
+                  status: 200,
+                  headers: { "Content-Type": "application/json" },
+                });
+              }
+              if (url === "https://login.link.com/device/revoke") {
+                return new Response(JSON.stringify({}), {
+                  status: 200,
+                  headers: { "Content-Type": "application/json" },
+                });
+              }
+              return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
+            };
             const vault = yield* makeBotVault(baseDir, () => {}, {
+              linkFetch,
+              linkOpenExternal: async () => {},
+              linkPollIntervalMs: 0,
               runBitwardenCli: (_bin, args) =>
                 Effect.sync(() => {
                   if (args[0] === "sync") {
@@ -1142,25 +1183,35 @@ describe("OpenBot Vault and CRM", () => {
             );
             expect(leaked).toBeNull();
 
-            // Link account status lifecycle & persistence (CT-9)
+            // Link account status lifecycle & encrypted OAuth persistence (CT-9)
             expect(vault.snapshot().linkAccount).toEqual({
               state: "disconnected",
               email: null,
               error: null,
             });
-            const connectedLink = yield* vault.action({
-              _tag: "linkAccountConnect",
-              email: "alice@example.com",
+            const stopLinkWatch = vault.linkAccount.onChanged((status) => {
+              if (status.state === "connected") {
+                Deferred.doneUnsafe(linkConnectedDeferred, Exit.void);
+              }
             });
-            expect(connectedLink._tag).toBe("state");
-            if (connectedLink._tag === "state") {
-              expect(connectedLink.snapshot.linkAccount).toEqual({
-                state: "connected",
-                email: "alice@example.com",
-                error: null,
-              });
+            const startedLink = yield* vault.action({
+              _tag: "linkAccountConnect",
+            });
+            expect(startedLink._tag).toBe("state");
+            if (startedLink._tag === "state") {
+              expect(["pending", "connected"]).toContain(startedLink.snapshot.linkAccount?.state);
             }
-            const reloadedVault = yield* makeBotVault(baseDir, () => {});
+            yield* Deferred.await(linkConnectedDeferred);
+            stopLinkWatch();
+            expect(vault.snapshot().linkAccount).toEqual({
+              state: "connected",
+              email: "alice@example.com",
+              error: null,
+            });
+            const reloadedVault = yield* makeBotVault(baseDir, () => {}, {
+              linkFetch,
+              linkOpenExternal: async () => {},
+            });
             expect(reloadedVault.snapshot().linkAccount).toEqual({
               state: "connected",
               email: "alice@example.com",

@@ -9,15 +9,82 @@
   <body>
     <main class="sp-app">
       <header class="sp-topbar">
-        <button id="sp-back-btn" type="button" class="sp-icon-btn hidden" aria-label="Back">
+        <button
+          id="sp-back-btn"
+          type="button"
+          class="sp-icon-btn hidden"
+          aria-label="Back"
+          data-i18n-aria-label="common.back"
+        >
           &larr;
         </button>
         <div class="sp-title-group">
-          <h1 id="sp-title" class="sp-title">Buding-Code</h1>
-          <p id="sp-subtitle" class="sp-subtitle">Not connected</p>
+          <div id="sp-server-switcher" class="sp-server-switcher hidden">
+            <button
+              id="sp-server-trigger"
+              type="button"
+              class="sp-server-btn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-label="Servers and account"
+              data-i18n-aria-label="server.switcherAria"
+            >
+              <span id="sp-server-mark" class="sp-server-mark" aria-hidden="true">B</span>
+              <span class="sp-server-btn-text">
+                <span id="sp-server-name" class="sp-title">Buding-Code</span>
+                <span id="sp-server-sub" class="sp-subtitle">Not connected</span>
+              </span>
+              <span class="sp-server-chevron" aria-hidden="true">&#9662;</span>
+            </button>
+            <div id="sp-server-menu" class="sp-server-menu hidden" role="menu">
+              <div id="sp-server-menu-list" class="sp-server-menu-list"></div>
+              <div class="sp-server-menu-sep" role="separator"></div>
+              <button
+                id="sp-menu-add-server"
+                type="button"
+                class="sp-server-menu-item"
+                role="menuitem"
+                data-i18n="server.addServer"
+              >
+                Add server
+              </button>
+              <button
+                id="sp-menu-sign-out"
+                type="button"
+                class="sp-server-menu-item sp-server-menu-danger hidden"
+                role="menuitem"
+                data-i18n="common.signOut"
+              >
+                Sign out
+              </button>
+            </div>
+          </div>
+          <div id="sp-static-title-group">
+            <h1 id="sp-title" class="sp-title">Buding-Code</h1>
+            <p id="sp-subtitle" class="sp-subtitle">Not connected</p>
+          </div>
         </div>
         <span id="sp-status-pill" class="sp-pill sp-pill-disconnected">Offline</span>
-        <button id="sp-settings-btn" type="button" class="sp-icon-btn" aria-label="Settings">
+        <button
+          id="sp-popout-btn"
+          type="button"
+          class="sp-icon-btn"
+          aria-label="Pop out window"
+          title="Pop out window"
+          data-i18n-aria-label="common.popout"
+          data-i18n-title="common.popout"
+        >
+          &#8599;
+        </button>
+        <button
+          id="sp-settings-btn"
+          type="button"
+          class="sp-icon-btn"
+          aria-label="Settings"
+          title="Settings"
+          data-i18n-aria-label="common.settings"
+          data-i18n-title="common.settings"
+        >
           &#9881;
         </button>
       </header>
@@ -29,7 +96,9 @@
         aria-label="Pending web sign-in request"
       >
         <div class="sp-pending-signin-text">
-          <strong id="sp-pending-signin-title">One-click sign-in request</strong>
+          <strong id="sp-pending-signin-title" data-i18n="signIn.pendingTitle">
+            One-click sign-in request
+          </strong>
           <span id="sp-pending-signin-detail" class="sp-muted-note"></span>
         </div>
         <div class="sp-row">
@@ -37,6 +106,7 @@
             id="sp-pending-signin-dismiss"
             type="button"
             class="sp-btn sp-btn-secondary sp-btn-sm"
+            data-i18n="common.dismiss"
           >
             Dismiss
           </button>
@@ -44,22 +114,274 @@
             id="sp-pending-signin-approve"
             type="button"
             class="sp-btn sp-btn-primary sp-btn-sm"
+            data-i18n="signIn.approveConnect"
           >
             Approve &amp; Connect
           </button>
         </div>
       </section>
 
+      <section id="sp-connection-notice" class="sp-conn-notice hidden" role="alert">
+        <div class="sp-conn-row">
+          <button
+            id="sp-conn-toggle"
+            type="button"
+            class="sp-conn-toggle"
+            aria-expanded="false"
+            aria-controls="sp-conn-details"
+          >
+            <span id="sp-conn-title"></span>
+            <span id="sp-conn-chevron" aria-hidden="true">&#9662;</span>
+          </button>
+          <button id="sp-conn-fix" type="button" class="sp-btn sp-btn-primary sp-btn-sm">
+            Allow
+          </button>
+        </div>
+        <div id="sp-conn-details" class="sp-conn-details hidden"></div>
+      </section>
+
       <section id="sp-asks" class="sp-asks hidden" aria-label="Pending browser approvals">
-        <div class="sp-asks-title">Pending Chrome Approvals</div>
+        <div class="sp-asks-title" data-i18n="asks.title">Pending Chrome Approvals</div>
         <div id="sp-asks-list" class="sp-stack"></div>
       </section>
 
       <section id="sp-banner" class="sp-banner hidden" role="status">
         <span id="sp-banner-text"></span>
-        <button id="sp-banner-settings" type="button" class="sp-btn sp-btn-sm sp-btn-secondary">
+        <button
+          id="sp-banner-settings"
+          type="button"
+          class="sp-btn sp-btn-sm sp-btn-secondary"
+          data-i18n="common.settings"
+        >
           Settings
         </button>
+      </section>
+
+      <!-- Sign-In / Add Server View (port of SignInScreen + AppSignInCard) -->
+      <section id="view-signin" class="sp-view hidden">
+        <div class="sp-scroll sp-signin-body">
+          <div class="sp-signin-header">
+            <div class="sp-brand-mark" aria-hidden="true">B</div>
+            <h2 id="signin-heading" class="sp-signin-title" data-i18n="signIn.title">
+              Sign in to Buding-Code
+            </h2>
+            <p class="sp-muted-note sp-signin-desc" data-i18n="signIn.description">
+              Pair with Buding-Code in Chrome or enter a server URL and auth token below.
+            </p>
+          </div>
+
+          <div id="signin-app-card" class="sp-card sp-app-signin-card">
+            <div id="signin-app-start" class="sp-stack">
+              <button
+                id="signin-web-btn"
+                type="button"
+                class="sp-btn sp-btn-primary"
+                data-i18n="signIn.withWeb"
+              >
+                Sign in with app.t3.codes
+              </button>
+            </div>
+            <div id="signin-app-waiting" class="sp-stack hidden">
+              <h3 class="sp-section-title" data-i18n="signIn.waitingTitle">
+                Approve in Buding-Code
+              </h3>
+              <p class="sp-muted-note" data-i18n="signIn.waitingBody">
+                Open Buding-Code in Chrome and approve pairing for this extension. Extension ID:
+              </p>
+              <div class="sp-row">
+                <code id="signin-ext-id" class="sp-code-pill sp-grow"></code>
+                <button
+                  id="signin-copy-ext-id"
+                  type="button"
+                  class="sp-btn sp-btn-secondary sp-btn-sm"
+                  data-i18n="common.copyId"
+                >
+                  Copy ID
+                </button>
+              </div>
+              <button
+                id="signin-app-cancel"
+                type="button"
+                class="sp-btn sp-btn-ghost sp-btn-sm"
+                data-i18n="common.cancel"
+              >
+                Cancel
+              </button>
+            </div>
+            <div id="signin-app-failed" class="sp-stack hidden" role="status">
+              <h3 id="signin-app-failed-title" class="sp-section-title"></h3>
+              <p id="signin-app-failed-body" class="sp-muted-note"></p>
+              <button
+                id="signin-app-retry"
+                type="button"
+                class="sp-btn sp-btn-secondary sp-btn-sm"
+                data-i18n="common.tryAgain"
+              >
+                Try again
+              </button>
+            </div>
+          </div>
+
+          <div class="sp-card">
+            <h3 class="sp-section-title" data-i18n="signIn.manualHeading">
+              Connect with server URL &amp; token
+            </h3>
+            <div id="signin-form-error" class="sp-inline-error hidden" role="alert"></div>
+            <form id="signin-form" class="sp-stack">
+              <label class="sp-field">
+                <span data-i18n="signIn.serverName">Server Name (optional)</span>
+                <input
+                  id="signin-server-name"
+                  class="sp-input"
+                  type="text"
+                  maxlength="80"
+                  placeholder="e.g. Local Mac"
+                  data-i18n-placeholder="signIn.serverNamePlaceholder"
+                  autocomplete="off"
+                />
+              </label>
+              <label class="sp-field">
+                <span data-i18n="signIn.serverUrl">Server URL</span>
+                <input
+                  id="signin-server-url"
+                  class="sp-input"
+                  type="url"
+                  placeholder="http://localhost:3773"
+                  autocomplete="off"
+                  required
+                />
+              </label>
+              <label class="sp-field">
+                <span data-i18n="signIn.authToken">Auth Token</span>
+                <div class="sp-row">
+                  <input
+                    id="signin-auth-token"
+                    class="sp-input sp-grow"
+                    type="password"
+                    placeholder="Bearer token"
+                    data-i18n-placeholder="signIn.authTokenPlaceholder"
+                    autocomplete="off"
+                    required
+                  />
+                  <button
+                    id="signin-toggle-token"
+                    type="button"
+                    class="sp-btn sp-btn-ghost sp-btn-sm"
+                    data-i18n="common.show"
+                  >
+                    Show
+                  </button>
+                </div>
+                <span class="sp-muted-note" data-i18n="signIn.authTokenHint">
+                  Session Bearer token for Chat, or obcb_… for Bridge
+                </span>
+              </label>
+              <div class="sp-row">
+                <button
+                  id="signin-submit"
+                  type="submit"
+                  class="sp-btn sp-btn-primary sp-grow"
+                  data-i18n="signIn.saveConnect"
+                >
+                  Save &amp; Connect
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div id="signin-saved-wrap" class="sp-card hidden">
+            <h3 class="sp-section-title" data-i18n="signIn.useSavedServer">
+              Or switch to a saved server
+            </h3>
+            <ul id="signin-saved-list" class="sp-list"></ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- No Servers Screen (port of NoServersScreen) -->
+      <section id="view-no-servers" class="sp-view hidden">
+        <div class="sp-connect-empty">
+          <div class="sp-empty-mark" aria-hidden="true">&#9776;</div>
+          <h2 class="sp-signin-title" data-i18n="server.noServersTitle">No servers available</h2>
+          <p class="sp-muted-note sp-signin-desc" data-i18n="server.noServersBody">
+            Start Buding-Code on your computer or pair from app.t3.codes, then add a server to
+            connect.
+          </p>
+          <div class="sp-row">
+            <button
+              id="no-servers-add"
+              type="button"
+              class="sp-btn sp-btn-primary"
+              data-i18n="server.addServer"
+            >
+              Add server
+            </button>
+            <button
+              id="no-servers-retry"
+              type="button"
+              class="sp-btn sp-btn-secondary"
+              data-i18n="common.tryAgain"
+            >
+              Try again
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Connecting / Server Picker Screen (port of ConnectingScreen) -->
+      <section id="view-connecting" class="sp-view hidden">
+        <div class="sp-scroll sp-connecting-body">
+          <div class="sp-card sp-connecting-head">
+            <span id="connecting-server-mark" class="sp-server-mark" aria-hidden="true">B</span>
+            <div class="sp-row-main">
+              <h2 id="connecting-server-name" class="sp-title">Buding-Code</h2>
+              <p id="connecting-server-caption" class="sp-muted-note" aria-live="polite"></p>
+            </div>
+            <button
+              id="connecting-retry-btn"
+              type="button"
+              class="sp-icon-btn"
+              aria-label="Retry"
+              data-i18n-aria-label="common.retry"
+              data-i18n-title="common.retry"
+            >
+              &#8635;
+            </button>
+          </div>
+
+          <div class="sp-card">
+            <div class="sp-row sp-between">
+              <h3 class="sp-section-title" data-i18n="server.servers">Servers</h3>
+              <button
+                id="connecting-add-server"
+                type="button"
+                class="sp-btn sp-btn-ghost sp-btn-sm"
+                data-i18n="server.addServer"
+              >
+                Add server
+              </button>
+            </div>
+            <ul id="connecting-servers-list" class="sp-list"></ul>
+          </div>
+        </div>
+        <footer class="sp-form-footer">
+          <button
+            id="connecting-signin-btn"
+            type="button"
+            class="sp-btn sp-btn-secondary sp-grow"
+            data-i18n="common.signIn"
+          >
+            Sign in
+          </button>
+          <button
+            id="connecting-signout-btn"
+            type="button"
+            class="sp-btn sp-btn-danger"
+            data-i18n="common.signOut"
+          >
+            Sign out
+          </button>
+        </footer>
       </section>
 
       <!-- Home View -->
@@ -75,24 +397,31 @@
               <ul id="sp-outbox-list" class="sp-outbox-list"></ul>
               <p id="sp-outbox-foot" class="sp-muted-note"></p>
             </div>
-            <button id="sp-outbox-send" type="button" class="sp-btn sp-btn-primary sp-btn-sm">
+            <button
+              id="sp-outbox-send"
+              type="button"
+              class="sp-btn sp-btn-primary sp-btn-sm"
+              data-i18n="outbox.sendNow"
+            >
               Send now
             </button>
           </section>
 
           <div id="home-pins-section" class="sp-section hidden">
-            <h2 class="sp-section-title">Pinned</h2>
+            <h2 class="sp-section-title" data-i18n="home.pinned">Pinned</h2>
             <div id="home-pins" class="sp-pins"></div>
           </div>
 
           <div id="home-channels-section" class="sp-section">
             <div class="sp-section-head">
-              <h2 class="sp-section-title">Channels</h2>
+              <h2 class="sp-section-title" data-i18n="home.channels">Channels</h2>
               <button
                 id="home-new-channel"
                 type="button"
                 class="sp-btn sp-btn-ghost sp-btn-sm"
                 title="Create channel"
+                data-i18n="common.new"
+                data-i18n-title="form.newChannelTitle"
               >
                 + New
               </button>
@@ -102,12 +431,14 @@
 
           <div id="home-bots-section" class="sp-section">
             <div class="sp-section-head">
-              <h2 class="sp-section-title">Agents</h2>
+              <h2 class="sp-section-title" data-i18n="home.agents">Agents</h2>
               <button
                 id="home-new-bot"
                 type="button"
                 class="sp-btn sp-btn-ghost sp-btn-sm"
                 title="Create agent"
+                data-i18n="common.new"
+                data-i18n-title="form.newAgentTitle"
               >
                 + New
               </button>
@@ -122,9 +453,12 @@
             type="text"
             class="sp-input"
             placeholder="Search or @agent message…"
+            data-i18n-placeholder="home.searchPlaceholder"
             autocomplete="off"
           />
-          <button type="submit" class="sp-btn sp-btn-secondary sp-btn-sm">Go</button>
+          <button type="submit" class="sp-btn sp-btn-secondary sp-btn-sm" data-i18n="common.go">
+            Go
+          </button>
         </form>
       </section>
 
@@ -132,7 +466,7 @@
       <section id="view-channel" class="sp-view hidden">
         <div class="sp-subbar">
           <label class="sp-inline-field">
-            <span>Route to</span>
+            <span data-i18n="channel.routeTo">Route to</span>
             <select id="channel-recipient" class="sp-select"></select>
           </label>
           <span id="channel-workers" class="sp-workers hidden"></span>
@@ -151,7 +485,9 @@
             type="button"
             class="sp-icon-btn"
             aria-label="Attach files or images"
-            title="Attach files or images (or paste)"
+            title="Attach files or images"
+            data-i18n-aria-label="composer.attach"
+            data-i18n-title="composer.attach"
           >
             +
           </button>
@@ -166,7 +502,9 @@
               type="button"
               class="sp-dictation-cancel"
               aria-label="Cancel dictation"
-              title="Cancel dictation (Esc)"
+              title="Cancel dictation"
+              data-i18n-aria-label="composer.dictateCancel"
+              data-i18n-title="composer.dictateCancel"
             >
               &times;
             </button>
@@ -176,6 +514,7 @@
             class="sp-textarea"
             rows="1"
             placeholder="Message channel… (paste or attach files)"
+            data-i18n-placeholder="channel.placeholder"
           ></textarea>
           <button
             id="channel-mic-btn"
@@ -183,7 +522,9 @@
             class="sp-icon-btn sp-mic-btn"
             aria-label="Start voice dictation"
             aria-pressed="false"
-            title="Voice dictation"
+            title="Start voice dictation"
+            data-i18n-aria-label="composer.dictateStart"
+            data-i18n-title="composer.dictateStart"
           >
             <svg
               class="sp-mic-glyph"
@@ -213,7 +554,14 @@
               <rect x="5" y="5" width="14" height="14" rx="2.5"></rect>
             </svg>
           </button>
-          <button id="channel-send" type="submit" class="sp-btn sp-btn-primary">Send</button>
+          <button
+            id="channel-send"
+            type="submit"
+            class="sp-btn sp-btn-primary"
+            data-i18n="common.send"
+          >
+            Send
+          </button>
         </form>
       </section>
 
@@ -224,8 +572,14 @@
             id="bot-thread-select"
             class="sp-select sp-select-grow"
             aria-label="Agent threads"
+            data-i18n-aria-label="bot.threadsAria"
           ></select>
-          <button id="bot-new-thread" type="button" class="sp-btn sp-btn-secondary sp-btn-sm">
+          <button
+            id="bot-new-thread"
+            type="button"
+            class="sp-btn sp-btn-secondary sp-btn-sm"
+            data-i18n="common.new"
+          >
             + New
           </button>
           <button
@@ -234,10 +588,17 @@
             class="sp-icon-btn"
             aria-label="Agent settings"
             title="Agent settings"
+            data-i18n-aria-label="bot.settings"
+            data-i18n-title="bot.settings"
           >
             &#9881;
           </button>
-          <button id="bot-stop-task" type="button" class="sp-btn sp-btn-danger sp-btn-sm hidden">
+          <button
+            id="bot-stop-task"
+            type="button"
+            class="sp-btn sp-btn-danger sp-btn-sm hidden"
+            data-i18n="common.stop"
+          >
             Stop
           </button>
         </div>
@@ -252,7 +613,9 @@
             type="button"
             class="sp-icon-btn"
             aria-label="Attach files or images"
-            title="Attach files or images (or paste)"
+            title="Attach files or images"
+            data-i18n-aria-label="composer.attach"
+            data-i18n-title="composer.attach"
           >
             +
           </button>
@@ -267,7 +630,9 @@
               type="button"
               class="sp-dictation-cancel"
               aria-label="Cancel dictation"
-              title="Cancel dictation (Esc)"
+              title="Cancel dictation"
+              data-i18n-aria-label="composer.dictateCancel"
+              data-i18n-title="composer.dictateCancel"
             >
               &times;
             </button>
@@ -277,6 +642,7 @@
             class="sp-textarea"
             rows="1"
             placeholder="Message agent… (paste or attach files)"
+            data-i18n-placeholder="bot.placeholder"
           ></textarea>
           <button
             id="bot-mic-btn"
@@ -284,7 +650,9 @@
             class="sp-icon-btn sp-mic-btn"
             aria-label="Start voice dictation"
             aria-pressed="false"
-            title="Voice dictation"
+            title="Start voice dictation"
+            data-i18n-aria-label="composer.dictateStart"
+            data-i18n-title="composer.dictateStart"
           >
             <svg
               class="sp-mic-glyph"
@@ -314,7 +682,9 @@
               <rect x="5" y="5" width="14" height="14" rx="2.5"></rect>
             </svg>
           </button>
-          <button id="bot-send" type="submit" class="sp-btn sp-btn-primary">Send</button>
+          <button id="bot-send" type="submit" class="sp-btn sp-btn-primary" data-i18n="common.send">
+            Send
+          </button>
         </form>
       </section>
 
@@ -324,9 +694,9 @@
           <div class="sp-scroll">
             <div id="new-bot-error" class="sp-inline-error hidden" role="alert"></div>
             <div class="sp-card">
-              <h2 class="sp-section-title">New Agent</h2>
+              <h2 class="sp-section-title" data-i18n="form.newAgentHeading">New Agent</h2>
               <label class="sp-field">
-                <span>Name</span>
+                <span data-i18n="form.name">Name</span>
                 <input
                   id="new-bot-name"
                   class="sp-input"
@@ -337,7 +707,7 @@
                 />
               </label>
               <label class="sp-field">
-                <span>Role / Title</span>
+                <span data-i18n="form.roleTitle">Role / Title</span>
                 <input
                   id="new-bot-title"
                   class="sp-input"
@@ -347,7 +717,7 @@
                 />
               </label>
               <label class="sp-field">
-                <span>Duties &amp; Instructions</span>
+                <span data-i18n="form.duties">Duties &amp; Instructions</span>
                 <textarea
                   id="new-bot-duties"
                   class="sp-textarea sp-textarea-tall"
@@ -356,16 +726,17 @@
                 ></textarea>
               </label>
               <div class="sp-field">
-                <span>Avatar Color</span>
+                <span data-i18n="form.avatarColor">Avatar Color</span>
                 <div
                   id="new-bot-hues"
                   class="sp-hue-grid"
                   role="radiogroup"
                   aria-label="Avatar color"
+                  data-i18n-aria-label="form.avatarColor"
                 ></div>
               </div>
               <label class="sp-field">
-                <span>Runtime Permissions</span>
+                <span data-i18n="form.runtimePermissions">Runtime Permissions</span>
                 <select id="new-bot-runtime-mode" class="sp-select">
                   <option value="full-access">Full access</option>
                   <option value="auto">Auto</option>
@@ -376,10 +747,20 @@
             </div>
           </div>
           <div class="sp-form-footer">
-            <button id="new-bot-cancel" type="button" class="sp-btn sp-btn-secondary">
+            <button
+              id="new-bot-cancel"
+              type="button"
+              class="sp-btn sp-btn-secondary"
+              data-i18n="common.cancel"
+            >
               Cancel
             </button>
-            <button id="new-bot-submit" type="submit" class="sp-btn sp-btn-primary sp-grow">
+            <button
+              id="new-bot-submit"
+              type="submit"
+              class="sp-btn sp-btn-primary sp-grow"
+              data-i18n="form.newAgentTitle"
+            >
               Create Agent
             </button>
           </div>
@@ -392,9 +773,9 @@
           <div class="sp-scroll">
             <div id="new-channel-error" class="sp-inline-error hidden" role="alert"></div>
             <div class="sp-card">
-              <h2 class="sp-section-title">New Channel</h2>
+              <h2 class="sp-section-title" data-i18n="form.newChannelHeading">New Channel</h2>
               <label class="sp-field">
-                <span>Channel Name</span>
+                <span data-i18n="form.channelName">Channel Name</span>
                 <input
                   id="new-channel-name"
                   class="sp-input"
@@ -405,7 +786,7 @@
                 />
               </label>
               <label class="sp-field">
-                <span>Topic / Title</span>
+                <span data-i18n="form.topicTitle">Topic / Title</span>
                 <input
                   id="new-channel-title"
                   class="sp-input"
@@ -415,7 +796,7 @@
                 />
               </label>
               <label class="sp-field">
-                <span>Channel Instructions</span>
+                <span data-i18n="form.channelInstructions">Channel Instructions</span>
                 <textarea
                   id="new-channel-instructions"
                   class="sp-textarea sp-textarea-tall"
@@ -426,26 +807,37 @@
             </div>
 
             <div class="sp-card">
-              <h2 class="sp-section-title">Members</h2>
+              <h2 class="sp-section-title" data-i18n="form.members">Members</h2>
               <input
                 id="new-channel-member-search"
                 class="sp-input"
                 type="search"
                 placeholder="Filter agents…"
+                data-i18n-placeholder="form.filterAgents"
                 autocomplete="off"
               />
               <div id="new-channel-members" class="sp-member-list"></div>
               <label class="sp-field">
-                <span>Lead Agent</span>
+                <span data-i18n="form.leadAgent">Lead Agent</span>
                 <select id="new-channel-lead" class="sp-select"></select>
               </label>
             </div>
           </div>
           <div class="sp-form-footer">
-            <button id="new-channel-cancel" type="button" class="sp-btn sp-btn-secondary">
+            <button
+              id="new-channel-cancel"
+              type="button"
+              class="sp-btn sp-btn-secondary"
+              data-i18n="common.cancel"
+            >
               Cancel
             </button>
-            <button id="new-channel-submit" type="submit" class="sp-btn sp-btn-primary sp-grow">
+            <button
+              id="new-channel-submit"
+              type="submit"
+              class="sp-btn sp-btn-primary sp-grow"
+              data-i18n="form.newChannelTitle"
+            >
               Create Channel
             </button>
           </div>
@@ -458,9 +850,9 @@
           <div class="sp-scroll">
             <div id="bot-settings-error" class="sp-inline-error hidden" role="alert"></div>
             <div class="sp-card">
-              <h2 class="sp-section-title">Profile</h2>
+              <h2 class="sp-section-title" data-i18n="form.profile">Profile</h2>
               <label class="sp-field">
-                <span>Name</span>
+                <span data-i18n="form.name">Name</span>
                 <input
                   id="bot-settings-name"
                   class="sp-input"
@@ -470,24 +862,27 @@
                 />
               </label>
               <label class="sp-field">
-                <span>Role / Title</span>
+                <span data-i18n="form.roleTitle">Role / Title</span>
                 <input id="bot-settings-title" class="sp-input" type="text" maxlength="120" />
               </label>
               <div class="sp-field">
-                <span>Avatar Color</span>
+                <span data-i18n="form.avatarColor">Avatar Color</span>
                 <div
                   id="bot-settings-hues"
                   class="sp-hue-grid"
                   role="radiogroup"
                   aria-label="Avatar color"
+                  data-i18n-aria-label="form.avatarColor"
                 ></div>
               </div>
             </div>
 
             <div class="sp-card">
-              <h2 class="sp-section-title">Behavior &amp; Permissions</h2>
+              <h2 class="sp-section-title" data-i18n="form.behaviorPermissions">
+                Behavior &amp; Permissions
+              </h2>
               <label class="sp-field">
-                <span>Runtime Mode</span>
+                <span data-i18n="form.runtimeMode">Runtime Mode</span>
                 <select id="bot-settings-runtime-mode" class="sp-select">
                   <option value="full-access">Full access</option>
                   <option value="auto">Auto</option>
@@ -496,14 +891,14 @@
                 </select>
               </label>
               <label class="sp-field">
-                <span>File Access</span>
+                <span data-i18n="form.fileAccess">File Access</span>
                 <select id="bot-settings-access" class="sp-select">
                   <option value="full">Full access</option>
                   <option value="workspace">Workspace only</option>
                 </select>
               </label>
               <label class="sp-field">
-                <span>While Busy</span>
+                <span data-i18n="form.whileBusy">While Busy</span>
                 <select id="bot-settings-busy-mode" class="sp-select">
                   <option value="">Host default</option>
                   <option value="queue">Queue follow-ups</option>
@@ -511,7 +906,7 @@
                 </select>
               </label>
               <label class="sp-field">
-                <span>Concurrent Tasks</span>
+                <span data-i18n="form.concurrentTasks">Concurrent Tasks</span>
                 <select id="bot-settings-task-limit" class="sp-select">
                   <option value="">Host default</option>
                   <option value="1">1</option>
@@ -522,12 +917,14 @@
               </label>
               <label class="sp-checkbox-row">
                 <input id="bot-settings-fast-mode" type="checkbox" />
-                <span>Fast mode</span>
+                <span data-i18n="form.fastMode">Fast mode</span>
               </label>
             </div>
 
             <div class="sp-card">
-              <h2 class="sp-section-title">Standing Instructions</h2>
+              <h2 class="sp-section-title" data-i18n="form.standingInstructions">
+                Standing Instructions
+              </h2>
               <p id="bot-settings-instructions-meta" class="sp-muted-note">Loading…</p>
               <textarea
                 id="bot-settings-instructions"
@@ -538,10 +935,20 @@
             </div>
           </div>
           <div class="sp-form-footer">
-            <button id="bot-settings-cancel" type="button" class="sp-btn sp-btn-secondary">
+            <button
+              id="bot-settings-cancel"
+              type="button"
+              class="sp-btn sp-btn-secondary"
+              data-i18n="common.back"
+            >
               Back
             </button>
-            <button id="bot-settings-submit" type="submit" class="sp-btn sp-btn-primary sp-grow">
+            <button
+              id="bot-settings-submit"
+              type="submit"
+              class="sp-btn sp-btn-primary sp-grow"
+              data-i18n="form.saveChanges"
+            >
               Save Changes
             </button>
           </div>
@@ -553,27 +960,78 @@
         <div class="sp-scroll sp-settings-body">
           <div class="sp-card">
             <div class="sp-row sp-between">
-              <h2 class="sp-section-title">One-Click Web Sign-In</h2>
+              <h2 class="sp-section-title" data-i18n="server.savedServers">Saved Servers</h2>
+              <button
+                id="settings-add-server"
+                type="button"
+                class="sp-btn sp-btn-secondary sp-btn-sm"
+                data-i18n="server.addServer"
+              >
+                Add server
+              </button>
+            </div>
+            <ul id="settings-servers-list" class="sp-list"></ul>
+          </div>
+
+          <div class="sp-card">
+            <h2 class="sp-section-title" data-i18n="settings.appearance">
+              Appearance &amp; Language
+            </h2>
+            <label class="sp-field">
+              <span data-i18n="settings.language">Language</span>
+              <select id="settings-language" class="sp-select"></select>
+            </label>
+            <label class="sp-checkbox-row sp-switch-row">
+              <input id="settings-icon-animations" type="checkbox" checked />
+              <span class="sp-switch-copy">
+                <strong data-i18n="settings.iconAnimationsTitle">Icon animations</strong>
+                <span class="sp-muted-note" data-i18n="settings.iconAnimationsDesc">
+                  Icons bounce when you point to a control.
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <div class="sp-card">
+            <div class="sp-row sp-between">
+              <h2 class="sp-section-title" data-i18n="settings.oneClickTitle">
+                One-Click Web Sign-In
+              </h2>
               <button
                 id="settings-copy-ext-id"
                 type="button"
                 class="sp-btn sp-btn-secondary sp-btn-sm"
+                data-i18n="common.copyId"
               >
                 Copy ID
               </button>
             </div>
-            <p class="sp-muted-note">
-              Open Bud Code in Chrome (<code>app.t3.codes</code> or <code>localhost</code>) to pair
-              this extension in one click via <code>externally_connectable</code>.
+            <p class="sp-muted-note" data-i18n="settings.oneClickNote">
+              Open Buding-Code in Chrome (app.t3.codes or localhost) to pair this extension in one
+              click.
             </p>
             <p id="settings-ext-id" class="sp-muted-note sp-mono"></p>
           </div>
 
           <div class="sp-card">
-            <h2 class="sp-section-title">Buding-Code Server</h2>
+            <h2 class="sp-section-title" data-i18n="signIn.manualHeading">
+              Connect with server URL &amp; token
+            </h2>
             <form id="settings-config-form" class="sp-stack">
               <label class="sp-field">
-                <span>Server URL</span>
+                <span data-i18n="signIn.serverName">Server Name (optional)</span>
+                <input
+                  id="settings-server-name"
+                  class="sp-input"
+                  type="text"
+                  maxlength="80"
+                  placeholder="e.g. Local Mac"
+                  data-i18n-placeholder="signIn.serverNamePlaceholder"
+                  autocomplete="off"
+                />
+              </label>
+              <label class="sp-field">
+                <span data-i18n="signIn.serverUrl">Server URL</span>
                 <input
                   id="settings-server-url"
                   class="sp-input"
@@ -584,13 +1042,14 @@
                 />
               </label>
               <label class="sp-field">
-                <span>Auth Token (Session Bearer token for Chat, or obcb_... for Bridge)</span>
+                <span data-i18n="signIn.authToken">Auth Token</span>
                 <div class="sp-row">
                   <input
                     id="settings-auth-token"
                     class="sp-input sp-grow"
                     type="password"
                     placeholder="Bearer token"
+                    data-i18n-placeholder="signIn.authTokenPlaceholder"
                     autocomplete="off"
                     required
                   />
@@ -598,16 +1057,29 @@
                     id="settings-toggle-token"
                     type="button"
                     class="sp-btn sp-btn-ghost sp-btn-sm"
+                    data-i18n="common.show"
                   >
                     Show
                   </button>
                 </div>
+                <span class="sp-muted-note" data-i18n="signIn.authTokenHint">
+                  Session Bearer token for Chat, or obcb_… for Bridge
+                </span>
               </label>
               <div class="sp-row">
-                <button type="submit" class="sp-btn sp-btn-primary sp-grow">
+                <button
+                  type="submit"
+                  class="sp-btn sp-btn-primary sp-grow"
+                  data-i18n="signIn.saveConnect"
+                >
                   Save &amp; Connect
                 </button>
-                <button id="settings-disconnect" type="button" class="sp-btn sp-btn-danger">
+                <button
+                  id="settings-disconnect"
+                  type="button"
+                  class="sp-btn sp-btn-danger"
+                  data-i18n="common.disconnect"
+                >
                   Disconnect
                 </button>
               </div>
@@ -616,39 +1088,45 @@
 
           <div class="sp-card">
             <div class="sp-row sp-between">
-              <h2 class="sp-section-title">Browser Tab Sharing</h2>
+              <h2 class="sp-section-title" data-i18n="settings.browserSharing">
+                Browser Tab Sharing
+              </h2>
               <button
                 id="settings-sharing-toggle"
                 type="button"
                 class="sp-btn sp-btn-secondary sp-btn-sm"
+                data-i18n="common.pause"
               >
                 Pause
               </button>
             </div>
             <p id="settings-sharing-meta" class="sp-muted-note">0 tabs shared</p>
-            <h3 class="sp-subsection-title">Always Allowed Sites</h3>
+            <h3 class="sp-subsection-title" data-i18n="settings.alwaysAllowedSites">
+              Always Allowed Sites
+            </h3>
             <ul id="settings-sites-list" class="sp-list"></ul>
           </div>
 
           <div class="sp-card">
             <div class="sp-row sp-between">
-              <h2 class="sp-section-title">X (Twitter) Integration</h2>
+              <h2 class="sp-section-title" data-i18n="settings.xTitle">X (Twitter) Integration</h2>
               <button
                 id="settings-refresh-x-rules"
                 type="button"
                 class="sp-btn sp-btn-secondary sp-btn-sm"
+                data-i18n="settings.xRefreshRules"
               >
                 Refresh Rules
               </button>
             </div>
             <p id="settings-x-rules-meta" class="sp-muted-note">Mention: @openbot_</p>
             <label class="sp-field">
-              <span>X Desk Agent</span>
+              <span data-i18n="settings.xDeskAgent">X Desk Agent</span>
               <select id="settings-x-agent" class="sp-select"></select>
             </label>
-            <p class="sp-muted-note">
-              Mention <code>@openbot_</code> in any reply box on x.com to arm the reply button and
-              route the post thread straight to your X agent.
+            <p class="sp-muted-note" data-i18n="settings.xNote">
+              Mention @openbot_ in any reply box on x.com to arm the reply button and route the post
+              thread straight to your X agent.
             </p>
           </div>
         </div>

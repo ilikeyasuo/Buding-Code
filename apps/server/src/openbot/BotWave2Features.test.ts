@@ -22,7 +22,11 @@ import {
   waitsForUser,
 } from "./BotApprovalAutomation.ts";
 import { makeBotClientBrowser } from "./BotClientBrowser.ts";
-import { GOOGLE_APPS_FREE_CALLS, makeBotGoogleApps } from "./BotGoogleApps.ts";
+import {
+  DEFAULT_GOOGLE_CLIENT_ID,
+  GOOGLE_APPS_FREE_CALLS,
+  makeBotGoogleApps,
+} from "./BotGoogleApps.ts";
 import { makeBotOutlook } from "./BotOutlook.ts";
 import {
   encodeHealthReadAnswer,
@@ -1431,5 +1435,61 @@ describe("BotClientBrowser & BotMobileDeviceBridge", () => {
           expect(paramFields).not.toContain("installBaseUrl");
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("BotGoogleApps default Client ID & token broker (P0-9)", () => {
+  it.effect(
+    "starts OAuth out of the box with DEFAULT_GOOGLE_CLIENT_ID and exchanges tokens via broker",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-gapp-broker-" });
+        const brokerRequests: Array<Record<string, unknown>> = [];
+        const fakeFetch: typeof fetch = async (input) => {
+          const url = String(input);
+          if (url.includes("userinfo")) {
+            return new Response(JSON.stringify({ email: "broker@example.com", name: "Broker" }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          throw new Error(`Unexpected direct fetch to ${url}`);
+        };
+
+        const gapp = yield* makeBotGoogleApps(dir, () => {}, {
+          httpFetch: fakeFetch,
+          tokenBroker: async (request) => {
+            brokerRequests.push(request as unknown as Record<string, unknown>);
+            return new Response(
+              JSON.stringify({
+                access_token: "ya29.broker-access",
+                refresh_token: "1//broker-refresh",
+                expires_in: 3600,
+                scope: "https://www.googleapis.com/auth/gmail.readonly",
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          },
+        }).pipe(Effect.provide(makeSecretLayer(dir)));
+
+        // Without manual setOAuthConfig, snapshot exposes the default client ID and startOAuth succeeds.
+        expect(gapp.snapshot().oauthConfig.clientId).toBe(DEFAULT_GOOGLE_CLIENT_ID);
+        const started = yield* gapp.action({ _tag: "startOAuth", apps: ["gmail"] });
+        expect(started._tag).toBe("oauthStarted");
+        if (started._tag !== "oauthStarted") return;
+        expect(started.authUrl).toContain(
+          `client_id=${encodeURIComponent(DEFAULT_GOOGLE_CLIENT_ID)}`,
+        );
+
+        const connected = yield* gapp.handleOAuthCallback({
+          code: "broker-code-1",
+          state: started.state,
+        });
+        expect(brokerRequests).toHaveLength(1);
+        expect(brokerRequests[0]?.grant).toBe("authorization_code");
+        expect(brokerRequests[0]?.clientId).toBe(DEFAULT_GOOGLE_CLIENT_ID);
+        expect(connected.accounts[0]?.email).toBe("broker@example.com");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

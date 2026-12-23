@@ -29,10 +29,18 @@ import {
   ATTACHMENT_LIMITS,
   AUTHOR_QUEUE_LIMIT,
   checkExternalHistoryAccess,
+  createDiscordGuildKeyPair,
   createMessagingHistoryStore,
+  createSlackWorkspaceKeyPair,
   type ExternalInteractiveAction,
   hasTelegramMention,
   type InboundExternalMessage,
+  openDiscordGuildGrant,
+  openSlackWorkspaceGrant,
+  resolveTelegramMediaDispatch,
+  sealDiscordGuildGrant,
+  sealSlackWorkspaceGrant,
+  telegramLinkUrl,
   isQuietAnswer,
   makeBotMessaging,
   messagingPromptText,
@@ -3105,6 +3113,162 @@ describe("BotMessaging upstream OpenBot parity", () => {
               yield* messaging.action({ _tag: "disconnect", id: c.id });
             }
           }).pipe(Effect.provide(testLayer("t3-msg-wa-upsert-cfg-")));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "supports Slack/Discord sealed OAuth grants, Telegram Link-a-Chat /start redemption, and Telegram audio/voice/video dispatch (P0-8 & P2-15)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          // 1. Sealed P-256 ECDH host grant round-trip for Slack & Discord.
+          const slackPair = yield* Effect.promise(() => createSlackWorkspaceKeyPair());
+          const slackSealed = yield* Effect.promise(() =>
+            sealSlackWorkspaceGrant(slackPair.publicKey, "nonce-sl-1", {
+              botToken: "xoxb-sealed-token",
+              botUserId: "U_BOT_1",
+              appId: "A_APP_1",
+              workspaceId: "T_WS_1",
+              workspaceName: "Acme Workspace",
+            }),
+          );
+          const slackOpened = yield* Effect.promise(() =>
+            openSlackWorkspaceGrant(slackPair.privateKey, "nonce-sl-1", slackSealed),
+          );
+          expect(slackOpened.botToken).toBe("xoxb-sealed-token");
+          expect(slackOpened.workspaceName).toBe("Acme Workspace");
+
+          const discordPair = yield* Effect.promise(() => createDiscordGuildKeyPair());
+          const discordSealed = yield* Effect.promise(() =>
+            sealDiscordGuildGrant(discordPair.publicKey, "nonce-dc-1", {
+              guildId: "999888777",
+              guildName: "Acme Guild",
+              appId: "111222333",
+            }),
+          );
+          const discordOpened = yield* Effect.promise(() =>
+            openDiscordGuildGrant(discordPair.privateKey, "nonce-dc-1", discordSealed),
+          );
+          expect(discordOpened.guildId).toBe("999888777");
+          expect(discordOpened.guildName).toBe("Acme Guild");
+
+          // 2. Telegram link URL builder & media method dispatch.
+          expect(telegramLinkUrl("@my_openbot", "ob_code123", "group")).toBe(
+            "https://t.me/my_openbot?startgroup=ob_code123",
+          );
+          expect(telegramLinkUrl("my_openbot", "ob_code123", "direct")).toBe(
+            "https://t.me/my_openbot?start=ob_code123",
+          );
+          expect(resolveTelegramMediaDispatch("audio/ogg", "note.ogg")).toEqual({
+            method: "sendVoice",
+            field: "voice",
+          });
+          expect(resolveTelegramMediaDispatch("audio/mpeg", "track.mp3")).toEqual({
+            method: "sendAudio",
+            field: "audio",
+          });
+          expect(resolveTelegramMediaDispatch("video/mp4", "clip.mp4")).toEqual({
+            method: "sendVideo",
+            field: "video",
+          });
+          expect(resolveTelegramMediaDispatch("image/png", "pic.png")).toEqual({
+            method: "sendPhoto",
+            field: "photo",
+          });
+          expect(resolveTelegramMediaDispatch("application/pdf", "doc.pdf")).toEqual({
+            method: "sendDocument",
+            field: "document",
+          });
+
+          // 3. End-to-end Telegram Link-a-Chat + outbound sendVoice / sendAudio / sendVideo.
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-msg-tg-link-media-" });
+          const telegramMethods: string[] = [];
+          const mockFetch: typeof fetch = async (input) => {
+            const url = String(input);
+            if (url.endsWith("/getMe")) {
+              return makeJsonResponse({
+                ok: true,
+                result: { id: 777001, is_bot: true, username: "acme_openbot" },
+              });
+            }
+            const method = url.split("/").pop() ?? "";
+            telegramMethods.push(method);
+            return makeJsonResponse({ ok: true, result: { message_id: 9001 } });
+          };
+
+          yield* Effect.gen(function* () {
+            const messaging = yield* makeBotMessaging(baseDir, {
+              changed: () => {},
+              httpFetch: mockFetch,
+            });
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "telegram",
+              name: "Acme Telegram",
+              token: "tg-token-link-1",
+              signingSecret: "tg-secret-1",
+            });
+            const tg = messaging.snapshot().connections[0]!;
+
+            const link = yield* messaging.createTelegramLink({
+              connectionId: tg.id,
+              place: "group",
+            });
+            expect(link.botUsername).toBe("acme_openbot");
+            expect(link.url).toBe(`https://t.me/acme_openbot?startgroup=${link.code}`);
+
+            // Deliver /start <code> webhook to redeem one-use link code and bind chat.
+            const updateBody = new TextEncoder().encode(
+              JSON.stringify({
+                update_id: 42,
+                message: {
+                  message_id: 101,
+                  from: { id: 555, first_name: "Alice" },
+                  chat: { id: -100123456, type: "supergroup", title: "Release Group" },
+                  text: `/start@acme_openbot ${link.code}`,
+                },
+              }),
+            );
+            const webhookRes = yield* messaging.receiveTelegramWebhook(
+              tg.id,
+              updateBody,
+              "tg-secret-1",
+            );
+            expect(webhookRes.status).toBe(200);
+            expect(messaging.snapshot().connections[0]?.defaultChatId).toBe("-100123456");
+
+            // Send voice, audio, and video attachments via postMessage.
+            const sendTelegramMedia = messaging.postMessage;
+            yield* sendTelegramMedia({
+              connectionId: tg.id,
+              chatId: "-100123456",
+              text: "Media bundle",
+              files: [
+                {
+                  name: "voice.ogg",
+                  mimeType: "audio/ogg",
+                  dataBase64: Buffer.from("ogg").toString("base64"),
+                },
+                {
+                  name: "song.mp3",
+                  mimeType: "audio/mpeg",
+                  dataBase64: Buffer.from("mp3").toString("base64"),
+                },
+                {
+                  name: "demo.mp4",
+                  mimeType: "video/mp4",
+                  dataBase64: Buffer.from("mp4").toString("base64"),
+                },
+              ],
+            });
+            expect(telegramMethods).toContain("sendVoice");
+            expect(telegramMethods).toContain("sendAudio");
+            expect(telegramMethods).toContain("sendVideo");
+
+            yield* messaging.action({ _tag: "disconnect", id: tg.id });
+          }).pipe(Effect.provide(testLayer("t3-msg-tg-link-cfg-")));
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

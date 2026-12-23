@@ -514,120 +514,160 @@ describe("OpenBot P2 Extra Tools", () => {
   });
 
   describe("request_link_payment & Module 3 contract schemas (CT-9, CT-15, CT-16, CT-17)", () => {
-    it.effect("enforces Link connection, https merchantUrl, and AskUI approval", () =>
-      Effect.gen(function* () {
-        let linkConnected = false;
-        const fakeAskUi = {
-          requestInput: () =>
-            Effect.succeed({
-              status: "answered" as const,
-              requestId: "link-req-1",
-              actionId: "approve",
-              values: {},
-            }),
-        };
-        const fakeChannels = {
-          bindBotDmOrchestrator: () => {},
-          vault: {
-            snapshot: () => ({
-              linkAccount: {
-                state: linkConnected ? "connected" : "disconnected",
-                email: linkConnected ? "buyer@example.com" : null,
-                error: null,
+    it.effect(
+      "enforces Link connection, https merchantUrl, and live Link virtual card provisioning",
+      () =>
+        Effect.gen(function* () {
+          let linkConnected = false;
+          let nextOutcome:
+            | {
+                readonly status: "approved";
+                readonly cardId: string;
+                readonly brand: string | null;
+                readonly last4: string;
+                readonly expMonth: number;
+                readonly expYear: number;
+                readonly validUntil: string | null;
+              }
+            | {
+                readonly status: "denied" | "expired" | "requires_action" | "failed";
+                readonly detail: string | null;
+              } = {
+            status: "approved",
+            cardId: "link:sr_live_123",
+            brand: "visa",
+            last4: "4242",
+            expMonth: 12,
+            expYear: 2029,
+            validUntil: "2029-12-31T23:59:59Z",
+          };
+          const receivedRequests: Array<unknown> = [];
+          const fakeChannels = {
+            bindBotDmOrchestrator: () => {},
+            vault: {
+              snapshot: () => ({
+                linkAccount: {
+                  state: linkConnected ? "connected" : "disconnected",
+                  email: linkConnected ? "buyer@example.com" : null,
+                  error: null,
+                },
+              }),
+              requestLinkPayment: (req: unknown) => {
+                receivedRequests.push(req);
+                return Effect.succeed(nextOutcome);
               },
+            },
+            bots: { get: () => undefined },
+          };
+          const layer = McpToolAccess.HandlersLayer.layer(makeOpenBotExtraLayer()).pipe(
+            Layer.provideMerge(liveThreadsLayer),
+            Layer.provideMerge(Layer.succeed(OpenBotChannels, fakeChannels as never)),
+          );
+          const contextText =
+            "Purchasing 1 annual Pro developer subscription for the engineering team workspace on Acme Cloud as requested by the user.";
+          yield* Effect.gen(function* () {
+            const toolkit = yield* OpenBotExtraToolkit;
+            // 1. Disconnected Link refuses
+            const disconnectedRes = yield* invokeTool(toolkit, "request_link_payment", {
+              amount: 4900,
+              currency: "usd",
+              merchantName: "Acme Cloud",
+              merchantUrl: "https://acme.example.com/checkout",
+              context: contextText,
+            });
+            expect(disconnectedRes.isFailure).toBe(true);
+            expect(receivedRequests).toHaveLength(0);
+
+            // 2. Non-HTTPS URL refuses
+            linkConnected = true;
+            const httpRes = yield* invokeTool(toolkit, "request_link_payment", {
+              amount: 4900,
+              merchantName: "Acme Cloud",
+              merchantUrl: "http://acme.example.com/checkout",
+              context: contextText,
+            });
+            expect(httpRes.isFailure).toBe(true);
+            expect(receivedRequests).toHaveLength(0);
+
+            // 3. Connected + approved returns provisioned link:<spendId> card summary (never PAN/CVC)
+            const approvedRes = yield* invokeTool(toolkit, "request_link_payment", {
+              amount: 4900,
+              currency: "usd",
+              merchantName: "Acme Cloud",
+              merchantUrl: "https://acme.example.com/checkout",
+              context: contextText,
+            });
+            expect(approvedRes.isFailure).toBe(false);
+            expect(approvedRes.result).toMatchObject({
+              approved: true,
+              status: "approved",
+              amount: 4900,
+              currency: "USD",
+              merchantName: "Acme Cloud",
+              cardId: "link:sr_live_123",
+              brand: "visa",
+              last4: "4242",
+              expMonth: 12,
+              expYear: 2029,
+            });
+            expect(receivedRequests).toHaveLength(1);
+
+            // 4. Denied outcome returns approved: false with OpenBot next guidance
+            nextOutcome = { status: "denied", detail: null };
+            const deniedRes = yield* invokeTool(toolkit, "request_link_payment", {
+              amount: 4900,
+              currency: "usd",
+              merchantName: "Acme Cloud",
+              merchantUrl: "https://acme.example.com/checkout",
+              context: contextText,
+            });
+            expect(deniedRes.isFailure).toBe(false);
+            expect(deniedRes.result).toMatchObject({
+              approved: false,
+              status: "denied",
+            });
+          }).pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, makeThreadScope()),
+            Effect.provide(layer),
+          );
+
+          // CT-15: proxy address up to 2048 chars allowed
+          const longAddr = `http://proxy.example.test:8080/${"a".repeat(2000)}`;
+          expect(longAddr.length).toBeLessThanOrEqual(2048);
+          expect(
+            yield* decodeBrowserProfilesAction({
+              _tag: "saveProxy",
+              address: longAddr,
             }),
-          },
-          bots: { get: () => undefined },
-          askUi: fakeAskUi,
-        };
-        const layer = McpToolAccess.HandlersLayer.layer(
-          makeOpenBotExtraLayer({ askUi: fakeAskUi as never }),
-        ).pipe(
-          Layer.provideMerge(liveThreadsLayer),
-          Layer.provideMerge(Layer.succeed(OpenBotChannels, fakeChannels as never)),
-        );
-        const contextText =
-          "Purchasing 1 annual Pro developer subscription for the engineering team workspace on Acme Cloud as requested by the user.";
-        yield* Effect.gen(function* () {
-          const toolkit = yield* OpenBotExtraToolkit;
-          // 1. Disconnected Link refuses
-          const disconnectedRes = yield* invokeTool(toolkit, "request_link_payment", {
-            amount: 4900,
-            currency: "usd",
-            merchantName: "Acme Cloud",
-            merchantUrl: "https://acme.example.com/checkout",
-            context: contextText,
-          });
-          expect(disconnectedRes.isFailure).toBe(true);
+          ).toMatchObject({ _tag: "saveProxy", address: longAddr });
 
-          // 2. Non-HTTPS URL refuses
-          linkConnected = true;
-          const httpRes = yield* invokeTool(toolkit, "request_link_payment", {
-            amount: 4900,
-            merchantName: "Acme Cloud",
-            merchantUrl: "http://acme.example.com/checkout",
-            context: contextText,
-          });
-          expect(httpRes.isFailure).toBe(true);
-
-          // 3. Connected + approved returns one-time cardId
-          const approvedRes = yield* invokeTool(toolkit, "request_link_payment", {
-            amount: 4900,
-            currency: "usd",
-            merchantName: "Acme Cloud",
-            merchantUrl: "https://acme.example.com/checkout",
-            context: contextText,
-          });
-          expect(approvedRes.isFailure).toBe(false);
-          expect(approvedRes.result).toMatchObject({
-            approved: true,
-            amount: 4900,
-            currency: "USD",
-            merchantName: "Acme Cloud",
-            cardId: expect.stringMatching(/^link_card_/u),
-          });
-        }).pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, makeThreadScope()),
-          Effect.provide(layer),
-        );
-
-        // CT-15: proxy address up to 2048 chars allowed
-        const longAddr = `http://proxy.example.test:8080/${"a".repeat(2000)}`;
-        expect(longAddr.length).toBeLessThanOrEqual(2048);
-        expect(
-          yield* decodeBrowserProfilesAction({
-            _tag: "saveProxy",
-            address: longAddr,
-          }),
-        ).toMatchObject({ _tag: "saveProxy", address: longAddr });
-
-        // CT-16: WhatsApp failure notices language restricted to 18 OpenBot locales
-        expect(
-          yield* decodeWaFailureNotices({
+          // CT-16: WhatsApp failure notices language restricted to 18 OpenBot locales
+          expect(
+            yield* decodeWaFailureNotices({
+              privateGroups: true,
+              language: "zh-Hant",
+            }),
+          ).toEqual({ privateGroups: true, language: "zh-Hant" });
+          const invalidLocale = yield* decodeWaFailureNotices({
             privateGroups: true,
-            language: "zh-Hant",
-          }),
-        ).toEqual({ privateGroups: true, language: "zh-Hant" });
-        const invalidLocale = yield* decodeWaFailureNotices({
-          privateGroups: true,
-          language: "xx-invalid",
-        }).pipe(Effect.result);
-        expect(invalidLocale._tag).toBe("Failure");
+            language: "xx-invalid",
+          }).pipe(Effect.result);
+          expect(invalidLocale._tag).toBe("Failure");
 
-        // CT-17: OpenBotAgentMemorySettings accepts signedIn, selfHosted, accountName
-        expect(
-          yield* decodeAgentMemorySettings({
-            mode: "hindsight",
-            mcpServerId: null,
-            localHindsightUrl: "http://localhost:8888/mcp",
-            bankId: "team-bank",
-            hasApiKey: true,
-            signedIn: true,
-            selfHosted: true,
-            accountName: "http://localhost:8888/mcp",
-          }),
-        ).toMatchObject({ signedIn: true, selfHosted: true });
-      }),
+          // CT-17: OpenBotAgentMemorySettings accepts signedIn, selfHosted, accountName
+          expect(
+            yield* decodeAgentMemorySettings({
+              mode: "hindsight",
+              mcpServerId: null,
+              localHindsightUrl: "http://localhost:8888/mcp",
+              bankId: "team-bank",
+              hasApiKey: true,
+              signedIn: true,
+              selfHosted: true,
+              accountName: "http://localhost:8888/mcp",
+            }),
+          ).toMatchObject({ signedIn: true, selfHosted: true });
+        }),
     );
   });
 

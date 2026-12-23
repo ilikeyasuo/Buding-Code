@@ -26,15 +26,158 @@ import {
   type OpenBotWebhookResult,
   type OpenBotWebhooks,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import type { BotRegistry } from "./BotRegistry.ts";
 import type { BotRoutines } from "./BotRoutines.ts";
 import type { ChannelRoutines } from "./ChannelRoutines.ts";
 import { routineCipher } from "./routineCipher.ts";
+
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+export interface BotWebhookRelayAccount {
+  registerWebhookRoute(
+    hostId: string,
+    routeId: string,
+  ): Effect.Effect<void, { readonly cause: Error }>;
+  revokeWebhookRoute(
+    hostId: string,
+    routeId: string,
+  ): Effect.Effect<void, { readonly cause: Error }>;
+  issueRemoteHostTicket(
+    hostId: string,
+  ): Effect.Effect<{ readonly signalUrl: string }, { readonly cause: Error }>;
+}
+
+export type WebhookHostRegistration = "registered" | "removed" | "unchanged";
+
+export interface BotWebhookRelayOptions {
+  readonly account?: BotWebhookRelayAccount;
+  readonly relayOrigin?: string | null;
+  readonly hostId?: () => string | null;
+  readonly machineToken?: () => string | null;
+  readonly ensureHost?: (replaceCredential: boolean) => Effect.Effect<WebhookHostRegistration>;
+  readonly connectAgain?: () => Effect.Effect<void, { readonly cause: Error }>;
+  readonly httpFetch?: typeof fetch;
+}
+
+const WEBHOOK_RELAY_TIMEOUT_MS = 20_000;
+
+function hasRelayAuthCode(failure: { readonly cause: unknown }, code: string): boolean {
+  const { cause } = failure;
+  return cause instanceof Error && "code" in cause && (cause as { code?: unknown }).code === code;
+}
+
+function relayErrorWithCode(message: string, code?: string): { readonly cause: Error } {
+  const error = new Error(message) as Error & { code?: string };
+  if (code) error.code = code;
+  return { cause: error };
+}
+
+function normalizeHttpOrigin(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const parsed = URL.parse(trimmed);
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) return null;
+  return parsed.origin;
+}
+
+function createHttpWebhookRelayAccount(options: {
+  readonly relayOrigin: string;
+  readonly machineToken: () => string | null;
+  readonly httpFetch: typeof fetch;
+}): BotWebhookRelayAccount {
+  const origin = options.relayOrigin.replace(/\/+$/u, "");
+  const send = Effect.fn("BotWebhooks.relayRequest")(function* (
+    hostId: string,
+    pathname: string,
+    method: "POST" | "DELETE",
+    body: Record<string, unknown>,
+  ): Effect.fn.Return<Response, { readonly cause: Error }> {
+    const token = options.machineToken();
+    if (!token) {
+      return yield* Effect.fail(
+        relayErrorWithCode("Host relay credential is unavailable.", "host_unauthorized"),
+      );
+    }
+    const response = yield* Effect.tryPromise({
+      try: (signal) =>
+        options.httpFetch(`${origin}${pathname}`, {
+          method,
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "OpenBot-Host-Id": hostId,
+            "OpenBot-Host-Token": token,
+          },
+          body: encodeUnknownJson({ machineToken: token, ...body }),
+          redirect: "error",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(WEBHOOK_RELAY_TIMEOUT_MS)]),
+        }),
+      catch: (cause) => ({
+        cause: cause instanceof Error ? cause : new Error(String(cause)),
+      }),
+    });
+    if (!response.ok) {
+      const payload = (yield* Effect.tryPromise({
+        try: () => response.json(),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null))) as Record<string, unknown> | null;
+      const bodyCode = typeof payload?.code === "string" ? payload.code : undefined;
+      const code =
+        bodyCode ??
+        (response.status === 401
+          ? "host_unauthorized"
+          : response.status === 409
+            ? "webhook_route_conflict"
+            : response.status === 404
+              ? "host_removed"
+              : undefined);
+      return yield* Effect.fail(
+        relayErrorWithCode(`Webhook relay request failed (HTTP ${response.status}).`, code),
+      );
+    }
+    return response;
+  });
+
+  return {
+    registerWebhookRoute: (hostId, routeId) =>
+      send(hostId, `/v2/remote/hosts/${encodeURIComponent(hostId)}/webhook-routes`, "POST", {
+        routeId,
+      }).pipe(Effect.asVoid),
+    revokeWebhookRoute: (hostId, routeId) =>
+      send(
+        hostId,
+        `/v2/remote/hosts/${encodeURIComponent(hostId)}/webhook-routes/${encodeURIComponent(routeId)}`,
+        "DELETE",
+        {},
+      ).pipe(Effect.asVoid),
+    issueRemoteHostTicket: Effect.fn("BotWebhooks.relayTicket")(function* (hostId: string) {
+      const response = yield* send(
+        hostId,
+        `/v2/remote/hosts/${encodeURIComponent(hostId)}/ticket`,
+        "POST",
+        { signalHome: false },
+      );
+      const payload = (yield* Effect.tryPromise({
+        try: () => response.json(),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null))) as Record<string, unknown> | null;
+      const signalUrl =
+        typeof payload?.signalUrl === "string" && payload.signalUrl.trim().length > 0
+          ? payload.signalUrl.trim()
+          : origin;
+      return { signalUrl };
+    }),
+  };
+}
 
 const ownerOf = (target: OpenBotRoutineTarget): EventRoutineOwner =>
   "botId" in target
@@ -55,13 +198,17 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
   domainChanged: () => void,
   workflows: { receive: WorkflowsHandle["receiveWebhook"]; changed: (workflowId: string) => void },
   vaultItems: VaultItems | null = null,
+  relayOptions: BotWebhookRelayOptions = {},
 ) {
   const path = yield* Path.Path;
   const secrets = yield* ServerSecretStore;
+  const envOpt = yield* Effect.serviceOption(HostProcess.Environment);
+  const envRecord = Option.isSome(envOpt) ? envOpt.value : {};
+  const httpFetch = relayOptions.httpFetch ?? globalThis.fetch;
   const keys = new AgentApiKeys(path.join(stateDir, "openbot-keys"), vaultItems);
   const agentKeys = hostAgentWebhookKeys(keys, (id) => bots.get(id)?.name);
   const files = webhookEventFiles(path.join(stateDir, WEBHOOK_EVENT_FILES_DIRECTORY));
-  const domains = hostWebhookDomain(path.join(stateDir, WEBHOOK_DOMAIN_PREFERENCE_FILE), fetch);
+  const domains = hostWebhookDomain(path.join(stateDir, WEBHOOK_DOMAIN_PREFERENCE_FILE), httpFetch);
   yield* domains.load();
   yield* files.sweep();
   yield* files
@@ -109,8 +256,136 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
     },
   });
 
-  // The host receives POSTs directly. Registration follows the bound port, including port 0.
+  // Support OpenBot managed public relay when host credentials & relay origin are configured,
+  // custom domain override, and local direct-ingress fallback.
   let origin: string | null = null;
+  let relayEnabled = enabled;
+  let relayAccountActive = true;
+  let relayConnected = false;
+  let relayRemoved = false;
+  let relayCredentialReplaced = false;
+  let relayPublicOrigin: { readonly hostId: string; readonly url: string } | null = null;
+
+  const configuredRelayOrigin = normalizeHttpOrigin(
+    relayOptions.relayOrigin !== undefined
+      ? relayOptions.relayOrigin
+      : (envRecord.OPENBOT_WEBHOOK_RELAY_URL ?? envRecord.T3CODE_RELAY_URL),
+  );
+  const resolveHostId = (): string | null =>
+    relayOptions.hostId
+      ? relayOptions.hostId()
+      : envRecord.OPENBOT_HOST_ID?.trim() || envRecord.T3CODE_HOST_ID?.trim() || null;
+  const resolveMachineToken = (): string | null =>
+    relayOptions.machineToken
+      ? relayOptions.machineToken()
+      : envRecord.OPENBOT_HOST_TOKEN?.trim() || envRecord.T3CODE_HOST_TOKEN?.trim() || null;
+  const configuredPublicOrigin = normalizeHttpOrigin(
+    envRecord.OPENBOT_PUBLIC_ORIGIN ?? envRecord.T3CODE_PUBLIC_URL,
+  );
+  const relayAccount: BotWebhookRelayAccount | null =
+    relayOptions.account ??
+    (configuredRelayOrigin !== null
+      ? createHttpWebhookRelayAccount({
+          relayOrigin: configuredRelayOrigin,
+          machineToken: resolveMachineToken,
+          httpFetch,
+        })
+      : null);
+
+  const isRelayConfigured = (): boolean =>
+    relayAccount !== null &&
+    resolveHostId() !== null &&
+    (relayOptions.account !== undefined || resolveMachineToken() !== null);
+
+  const ensureRelayHost = Effect.fn("OpenBot.webhooks.ensureHost")(function* (
+    replaceCredential: boolean,
+  ): Effect.fn.Return<void> {
+    if (!isRelayConfigured() || !relayAccount) return;
+    if (relayOptions.ensureHost) {
+      const registration = yield* relayOptions.ensureHost(replaceCredential);
+      if (registration !== "unchanged") {
+        relayRemoved = registration === "removed";
+        relayConnected = registration === "registered";
+      }
+      return;
+    }
+    const hostId = resolveHostId();
+    if (!hostId) return;
+    const ticket = yield* relayAccount.issueRemoteHostTicket(hostId).pipe(Effect.result);
+    if (Result.isSuccess(ticket)) {
+      relayRemoved = false;
+      relayConnected = true;
+      const url = new URL(ticket.success.signalUrl);
+      url.protocol = url.protocol === "ws:" ? "http:" : "https:";
+      url.pathname = WebhookProtocol.WEBHOOK_EVENTS_PATH;
+      url.search = "";
+      url.hash = "";
+      relayPublicOrigin = { hostId, url: url.toString() };
+      return;
+    }
+    if (hasRelayAuthCode(ticket.failure, "host_removed")) {
+      relayRemoved = true;
+      relayConnected = false;
+    }
+  });
+
+  const registerRelayRoute = Effect.fn("OpenBot.webhooks.registerRelayRoute")(function* (
+    routeId: string,
+  ): Effect.fn.Return<string, { readonly cause: Error }> {
+    const domain = domains.domain.get();
+    if (!isRelayConfigured() || !relayAccount) {
+      if (domain) return webhookDomainUrl(domain, routeId);
+      const effectiveOrigin = configuredPublicOrigin ?? origin;
+      if (!effectiveOrigin) {
+        return yield* Effect.fail({ cause: new Error("The HTTP listener is not ready.") });
+      }
+      return `${effectiveOrigin}${WebhookProtocol.WEBHOOK_EVENTS_PATH}/${encodeURIComponent(routeId)}`;
+    }
+    const hostId = resolveHostId();
+    if (!hostId) {
+      return yield* Effect.fail({
+        cause: new Error("The public webhook route is unavailable on this host."),
+      });
+    }
+    const register = relayAccount.registerWebhookRoute(hostId, routeId);
+    yield* register.pipe(
+      Effect.catch((failure) => {
+        if (
+          !hasRelayAuthCode(failure, "host_unauthorized") ||
+          relayRemoved ||
+          relayCredentialReplaced
+        ) {
+          return Effect.fail(failure);
+        }
+        relayCredentialReplaced = true;
+        return ensureRelayHost(true).pipe(Effect.andThen(register));
+      }),
+    );
+    relayRemoved = false;
+    relayCredentialReplaced = false;
+    relayConnected = true;
+    if (domain !== null) return webhookDomainUrl(domain, routeId);
+    if (relayPublicOrigin?.hostId !== hostId) {
+      const ticket = yield* relayAccount.issueRemoteHostTicket(hostId);
+      const url = new URL(ticket.signalUrl);
+      url.protocol = url.protocol === "ws:" ? "http:" : "https:";
+      url.pathname = WebhookProtocol.WEBHOOK_EVENTS_PATH;
+      url.search = "";
+      url.hash = "";
+      relayPublicOrigin = { hostId, url: url.toString() };
+    }
+    return `${relayPublicOrigin.url}/${encodeURIComponent(routeId)}`;
+  });
+
+  const revokeRelayRoute = Effect.fn("OpenBot.webhooks.revokeRelayRoute")(function* (
+    routeId: string,
+  ): Effect.fn.Return<void, { readonly cause: Error }> {
+    if (!isRelayConfigured() || !relayAccount) return;
+    const hostId = resolveHostId();
+    if (!hostId) return;
+    yield* relayAccount.revokeWebhookRoute(hostId, routeId);
+  });
+
   const open = yield* Effect.cached(
     Effect.gen(function* () {
       const key = yield* secrets.getOrCreateRandom("openbot-webhook-key", 32);
@@ -121,44 +396,91 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
         cipher: routineCipher(key),
         eventFiles: files,
         domain: domains.domain,
-        accountPrincipal: () => "t3-host",
+        accountPrincipal: () => resolveHostId() ?? "t3-host",
         relay: {
-          connected: () => enabled && origin != null,
-          removed: () => false,
-          setEnabled() {},
-          setAccountActive() {},
-          refresh() {},
-          ensureHost: () => Effect.void,
-          connectAgain: () => Effect.void,
-          revokeRoute: () => Effect.void,
-          registerRoute: (id) => {
-            const domain = domains.domain.get();
-            if (domain) return Effect.succeed(webhookDomainUrl(domain, id));
-            if (!origin)
-              return Effect.fail({ cause: new Error("The HTTP listener is not ready.") });
-            return Effect.succeed(`${origin}${WebhookProtocol.WEBHOOK_EVENTS_PATH}/${id}`);
+          connected: () =>
+            enabled &&
+            relayEnabled &&
+            (isRelayConfigured()
+              ? relayConnected || domains.domain.get() !== null
+              : domains.domain.get() !== null ||
+                configuredPublicOrigin !== null ||
+                origin !== null),
+          removed: () => isRelayConfigured() && relayRemoved && !relayConnected,
+          setEnabled(nextEnabled: boolean) {
+            relayEnabled = nextEnabled;
+            if (!nextEnabled) relayConnected = false;
           },
+          setAccountActive(active: boolean) {
+            relayAccountActive = active;
+            relayRemoved = false;
+            relayCredentialReplaced = false;
+            if (!active) {
+              relayEnabled = false;
+              relayConnected = false;
+            }
+          },
+          refresh() {
+            if (!relayEnabled || !relayAccountActive) return;
+          },
+          ensureHost: () => ensureRelayHost(false),
+          connectAgain: () =>
+            (relayOptions.connectAgain ? relayOptions.connectAgain() : ensureRelayHost(true)).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  relayCredentialReplaced = false;
+                  relayPublicOrigin = null;
+                }),
+              ),
+            ),
+          revokeRoute: revokeRelayRoute,
+          registerRoute: registerRelayRoute,
         },
       });
     }),
   );
   const getStatus = () => {
     const domain = domains.domain.get();
+    const relayMode = isRelayConfigured();
+    const effectiveOrigin = configuredPublicOrigin ?? origin;
     const url = domain
       ? webhookDomainUrl(domain, "").replace(/\/+$/u, "")
-      : origin
-        ? `${origin}${WebhookProtocol.WEBHOOK_EVENTS_PATH}`
-        : null;
+      : relayMode && relayPublicOrigin
+        ? relayPublicOrigin.url.replace(/\/+$/u, "")
+        : relayMode && configuredRelayOrigin
+          ? `${configuredRelayOrigin}${WebhookProtocol.WEBHOOK_EVENTS_PATH}`
+          : effectiveOrigin
+            ? `${effectiveOrigin}${WebhookProtocol.WEBHOOK_EVENTS_PATH}`
+            : null;
+    const connected =
+      enabled &&
+      (relayMode ? relayConnected || domain !== null : domain !== null || effectiveOrigin !== null);
     return {
       enabled,
-      connected: enabled && (domain !== null || origin !== null),
+      connected,
       domain,
       url,
-      mode: "local" as const,
+      mode: (relayMode ? "relay" : "local") as "local" | "relay",
     };
   };
   const connectAgain = Effect.fn("OpenBot.webhooks.connectAgain")(function* () {
     if (!enabled) return getStatus();
+    if (isRelayConfigured()) {
+      yield* (relayOptions.connectAgain ? relayOptions.connectAgain() : ensureRelayHost(true)).pipe(
+        Effect.mapError(
+          (error) =>
+            new OpenBotChannelError({
+              reason: "failed",
+              message:
+                error.cause instanceof Error
+                  ? error.cause.message
+                  : "Could not reconnect webhook relay.",
+            }),
+        ),
+      );
+      relayCredentialReplaced = false;
+      relayPublicOrigin = null;
+    }
     const events = yield* open.pipe(
       Effect.mapError(() => refused("The signing key store is unavailable.")),
     );

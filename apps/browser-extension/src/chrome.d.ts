@@ -26,6 +26,15 @@ declare namespace chrome {
       ): void;
     };
   }
+  export namespace permissions {
+    interface Permissions {
+      origins?: string[];
+      permissions?: string[];
+    }
+    function contains(permissions: Permissions): Promise<boolean>;
+    function request(permissions: Permissions): Promise<boolean>;
+    function remove(permissions: Permissions): Promise<boolean>;
+  }
   export namespace sidePanel {
     function setPanelBehavior(behavior: { openPanelOnActionClick: boolean }): Promise<void>;
     function open(options: { tabId: number } | { windowId: number }): Promise<void>;
@@ -39,6 +48,7 @@ declare namespace chrome {
   export namespace runtime {
     const id: string;
     function getURL(path: string): string;
+    function reload(): void;
     interface ContentScriptEntry {
       matches: string[];
       js?: string[];
@@ -99,6 +109,9 @@ declare namespace chrome {
     const onInstalled: {
       addListener(listener: (details: { reason: string; previousVersion?: string }) => void): void;
     };
+    const onUpdateAvailable: {
+      addListener(listener: (details: { version: string }) => void): void;
+    };
   }
   export namespace scripting {
     interface InjectionTarget {
@@ -138,17 +151,32 @@ declare namespace chrome {
   export namespace action {
     function setBadgeText(details: { text: string }): Promise<void>;
     function setBadgeBackgroundColor(details: { color: string }): Promise<void>;
+    function setIcon(details: {
+      path?: string | Record<number, string>;
+      tabId?: number;
+    }): Promise<void>;
+    const onClicked: {
+      addListener(listener: (tab: tabs.Tab) => void): void;
+      removeListener(listener: (tab: tabs.Tab) => void): void;
+    };
   }
   export namespace windows {
+    const WINDOW_ID_NONE: number;
     type WindowType = "normal" | "popup" | "panel" | "app" | "devtools";
+    interface Filter {
+      windowTypes?: WindowType[];
+      populate?: boolean;
+    }
     interface Window {
       id?: number;
       focused: boolean;
       type?: WindowType;
       tabs?: tabs.Tab[];
     }
+    function get(windowId: number, queryOptions?: Filter): Promise<Window>;
+    function getAll(queryOptions?: Filter): Promise<Window[]>;
     function getCurrent(): Promise<Window>;
-    function getLastFocused(queryOptions?: { windowTypes?: WindowType[] }): Promise<Window>;
+    function getLastFocused(queryOptions?: Filter): Promise<Window>;
     function update(windowId: number, properties: { focused?: boolean }): Promise<Window>;
     function create(createData: {
       url?: string;
@@ -157,9 +185,21 @@ declare namespace chrome {
       width?: number;
       height?: number;
     }): Promise<Window>;
+    const onCreated: {
+      addListener(listener: (window: Window) => void, filters?: Filter): void;
+      removeListener(listener: (window: Window) => void): void;
+    };
+    const onRemoved: {
+      addListener(listener: (windowId: number) => void, filters?: Filter): void;
+      removeListener(listener: (windowId: number) => void): void;
+    };
+    const onFocusChanged: {
+      addListener(listener: (windowId: number) => void, filters?: Filter): void;
+      removeListener(listener: (windowId: number) => void): void;
+    };
   }
   export namespace offscreen {
-    type Reason = "USER_MEDIA" | "AUDIO_PLAYBACK" | "DOM_PARSER" | "CLIPBOARD";
+    type Reason = "USER_MEDIA" | "AUDIO_PLAYBACK" | "DOM_PARSER" | "CLIPBOARD" | "WEB_RTC";
     function createDocument(parameters: {
       url: string;
       reasons: Reason[];
@@ -210,6 +250,18 @@ declare namespace chrome {
       status?: string;
     }
     type TabUpdatedListener = (tabId: number, change: TabChange, tab: Tab) => void;
+    const onCreated: {
+      addListener(listener: (tab: Tab) => void): void;
+      removeListener(listener: (tab: Tab) => void): void;
+    };
+    const onAttached: {
+      addListener(
+        listener: (tabId: number, attachInfo: { newWindowId: number; newPosition: number }) => void,
+      ): void;
+      removeListener(
+        listener: (tabId: number, attachInfo: { newWindowId: number; newPosition: number }) => void,
+      ): void;
+    };
     const onUpdated: {
       addListener(listener: TabUpdatedListener): void;
       removeListener(listener: TabUpdatedListener): void;
