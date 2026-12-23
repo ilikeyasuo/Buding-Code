@@ -322,6 +322,54 @@ export const OpenBotOrgMember = Schema.Struct({
 });
 export type OpenBotOrgMember = typeof OpenBotOrgMember.Type;
 
+export const OpenBotOrgHostKeySummary = Schema.Struct({
+  publicKey: Schema.NonEmptyString,
+  fingerprint: Schema.NonEmptyString,
+  createdAt: Schema.String,
+  rotatedAt: Schema.NullOr(Schema.String),
+  rotationCount: Schema.Int,
+});
+export type OpenBotOrgHostKeySummary = typeof OpenBotOrgHostKeySummary.Type;
+
+export const OpenBotOrgHostKeyHandover = Schema.Struct({
+  hostId: Id,
+  issuedAt: Schema.Number,
+  previousPublicKey: Schema.NonEmptyString,
+  publicKey: Schema.NonEmptyString,
+  previousSignature: Schema.NonEmptyString,
+  signature: Schema.NonEmptyString,
+});
+export type OpenBotOrgHostKeyHandover = typeof OpenBotOrgHostKeyHandover.Type;
+
+export const OpenBotOrgInvite = Schema.Struct({
+  id: Id,
+  orgId: Id,
+  role: OpenBotOrgRole,
+  email: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  expiresAt: Schema.String,
+  maxUses: Schema.NullOr(Schema.Int),
+  useCount: Schema.Int,
+  permanent: Schema.Boolean,
+  usedAt: Schema.NullOr(Schema.String),
+  revokedAt: Schema.NullOr(Schema.String),
+});
+export type OpenBotOrgInvite = typeof OpenBotOrgInvite.Type;
+
+export const OpenBotOrgMemberSession = Schema.Struct({
+  id: Id,
+  orgId: Id,
+  memberId: Id,
+  memberEmail: Schema.String,
+  memberDisplayName: Schema.String,
+  memberRole: OpenBotOrgRole,
+  createdAt: Schema.String,
+  expiresAt: Schema.String,
+  lastSeenAt: Schema.String,
+  revokedAt: Schema.NullOr(Schema.String),
+});
+export type OpenBotOrgMemberSession = typeof OpenBotOrgMemberSession.Type;
+
 export const OpenBotOrganizationSummary = Schema.Struct({
   id: Id,
   slug: Schema.NonEmptyString,
@@ -333,8 +381,131 @@ export const OpenBotOrganizationSummary = Schema.Struct({
   quotas: OpenBotOrgQuotas,
   relayUrl: Schema.NullOr(Schema.String),
   members: Schema.Array(OpenBotOrgMember),
+  hostKeyPublicKey: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  hostKeyFingerprint: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  hostKeyRotatedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  invites: Schema.optionalKey(Schema.Array(OpenBotOrgInvite)),
+  activeSessionCount: Schema.optionalKey(Schema.Int),
 });
 export type OpenBotOrganizationSummary = typeof OpenBotOrganizationSummary.Type;
+
+// ─── Computer Activity Report ────────────────────────────────────────────────
+
+export const OpenBotComputerActivityInput = Schema.Struct({
+  agentId: Schema.optionalKey(Schema.String),
+  limit: Schema.optionalKey(Schema.Int),
+});
+export type OpenBotComputerActivityInput = typeof OpenBotComputerActivityInput.Type;
+
+export const OpenBotComputerActivitySession = Schema.Struct({
+  agentId: Schema.String,
+  agentName: Schema.String,
+  lastCallAt: Schema.Number,
+  lastCallAtIso: Schema.String,
+});
+export type OpenBotComputerActivitySession = typeof OpenBotComputerActivitySession.Type;
+
+export const OpenBotComputerActivityClientDevice = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  platform: Schema.Literals(["darwin", "win32", "linux"]),
+  status: Schema.Literals(["connected", "reconnecting"]),
+  access: Schema.Literals(["ask", "full"]),
+  computerUse: Schema.Boolean,
+  memberId: Schema.String,
+  sessionId: Schema.String,
+  connectedAt: Schema.String,
+  lastSeenAt: Schema.String,
+  displayCount: Schema.Int,
+});
+export type OpenBotComputerActivityClientDevice = typeof OpenBotComputerActivityClientDevice.Type;
+
+export const OpenBotComputerActivityClientSession = Schema.Struct({
+  tapId: Schema.String,
+  serverId: Schema.String,
+  serverName: Schema.String,
+  agentId: Schema.String,
+  agentName: Schema.String,
+  computerId: Schema.NullOr(Schema.String),
+  active: Schema.Boolean,
+  stopped: Schema.Boolean,
+  startedAt: Schema.String,
+});
+export type OpenBotComputerActivityClientSession = typeof OpenBotComputerActivityClientSession.Type;
+
+export const OpenBotComputerActivityActionEntry = Schema.Struct({
+  id: Schema.String,
+  at: Schema.String,
+  actor: Schema.String,
+  agentId: Schema.NullOr(Schema.String),
+  action: Schema.String,
+  target: Schema.String,
+  summary: Schema.String,
+  outcome: Schema.Literals(["succeeded", "denied", "failed"]),
+});
+export type OpenBotComputerActivityActionEntry = typeof OpenBotComputerActivityActionEntry.Type;
+
+export const OpenBotComputerActivityScreenshotMeta = Schema.Struct({
+  id: Schema.String,
+  fileName: Schema.String,
+  mimeType: Schema.String,
+  sizeBytes: Schema.Int,
+  createdAt: Schema.String,
+  agentId: Schema.NullOr(Schema.String),
+  source: Schema.Literals(["capture-file", "audit"]),
+});
+export type OpenBotComputerActivityScreenshotMeta =
+  typeof OpenBotComputerActivityScreenshotMeta.Type;
+
+export const OpenBotComputerActivityAgentSummary = Schema.Struct({
+  agentId: Schema.String,
+  agentName: Schema.String,
+  activeComputerUse: Schema.Boolean,
+  lastComputerUseAt: Schema.NullOr(Schema.String),
+  activeClientComputerSessions: Schema.Int,
+  totalClientComputerSessions: Schema.Int,
+  recentActionCount: Schema.Int,
+  recentScreenshotCount: Schema.Int,
+  lastActivityAt: Schema.NullOr(Schema.String),
+});
+export type OpenBotComputerActivityAgentSummary = typeof OpenBotComputerActivityAgentSummary.Type;
+
+export const OpenBotComputerActivityReport = Schema.Struct({
+  generatedAt: Schema.String,
+  hostComputerUse: Schema.Struct({
+    enabled: Schema.Boolean,
+    platform: Schema.String,
+    supported: Schema.Boolean,
+    status: Schema.String,
+    emergencyStopped: Schema.Boolean,
+    keepAwake: Schema.Boolean,
+    targetApp: Schema.NullOr(Schema.String),
+    idleSeconds: Schema.Number,
+    lastClientActivity: Schema.NullOr(
+      Schema.Struct({
+        memberId: Schema.String,
+        sessionId: Schema.String,
+        idleSeconds: Schema.Number,
+        recordedAt: Schema.String,
+      }),
+    ),
+  }),
+  activeComputerUseSessions: Schema.Array(OpenBotComputerActivitySession),
+  clientComputerDevices: Schema.Array(OpenBotComputerActivityClientDevice),
+  clientComputerSessions: Schema.Array(OpenBotComputerActivityClientSession),
+  recentActions: Schema.Array(OpenBotComputerActivityActionEntry),
+  recentScreenshots: Schema.Array(OpenBotComputerActivityScreenshotMeta),
+  agentSummaries: Schema.Array(OpenBotComputerActivityAgentSummary),
+  totals: Schema.Struct({
+    activeComputerUseSessions: Schema.Int,
+    connectedClientDevices: Schema.Int,
+    activeClientComputerSessions: Schema.Int,
+    recentActions: Schema.Int,
+    recentScreenshots: Schema.Int,
+    activeAgents: Schema.Int,
+  }),
+});
+export type OpenBotComputerActivityReport = typeof OpenBotComputerActivityReport.Type;
 
 // ─── Extensions Platform Bundle ──────────────────────────────────────────────
 
@@ -585,6 +756,45 @@ export const OpenBotExtensionsAction = Schema.Union([
     actorRole: Schema.optionalKey(OpenBotOrgRole),
     actorMemberId: Schema.optionalKey(Id),
   }),
+  Schema.TaggedStruct("rotateOrgHostKey", {
+    orgId: Id,
+    actorRole: Schema.optionalKey(OpenBotOrgRole),
+    actorMemberId: Schema.optionalKey(Id),
+  }),
+  Schema.TaggedStruct("createOrgInvite", {
+    orgId: Id,
+    role: Schema.optionalKey(OpenBotOrgRole),
+    email: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    expiresInMs: Schema.optionalKey(Schema.Int),
+    maxUses: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+    permanent: Schema.optionalKey(Schema.Boolean),
+    actorRole: Schema.optionalKey(OpenBotOrgRole),
+    actorMemberId: Schema.optionalKey(Id),
+  }),
+  Schema.TaggedStruct("revokeOrgInvite", {
+    orgId: Id,
+    inviteId: Id,
+    actorRole: Schema.optionalKey(OpenBotOrgRole),
+    actorMemberId: Schema.optionalKey(Id),
+  }),
+  Schema.TaggedStruct("redeemOrgInvite", {
+    orgId: Schema.optionalKey(Id),
+    token: Schema.NonEmptyString,
+    email: Schema.NonEmptyString,
+    displayName: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("listOrgMemberSessions", {
+    orgId: Id,
+    memberId: Schema.optionalKey(Id),
+    actorRole: Schema.optionalKey(OpenBotOrgRole),
+    actorMemberId: Schema.optionalKey(Id),
+  }),
+  Schema.TaggedStruct("revokeOrgMemberSession", {
+    orgId: Id,
+    sessionId: Id,
+    actorRole: Schema.optionalKey(OpenBotOrgRole),
+    actorMemberId: Schema.optionalKey(Id),
+  }),
 ]);
 export type OpenBotExtensionsAction = typeof OpenBotExtensionsAction.Type;
 
@@ -649,6 +859,28 @@ export const OpenBotExtensionsResult = Schema.Union([
   Schema.TaggedStruct("orgs", {
     orgs: Schema.Array(OpenBotOrganizationSummary),
     relayConnected: Schema.Boolean,
+  }),
+  Schema.TaggedStruct("orgHostKeyRotated", {
+    orgId: Id,
+    hostKey: OpenBotOrgHostKeySummary,
+    handover: OpenBotOrgHostKeyHandover,
+    snapshot: OpenBotExtensionsSnapshot,
+  }),
+  Schema.TaggedStruct("orgInviteCreated", {
+    invite: OpenBotOrgInvite,
+    token: Schema.NonEmptyString,
+    snapshot: OpenBotExtensionsSnapshot,
+  }),
+  Schema.TaggedStruct("orgInviteRedeemed", {
+    orgId: Id,
+    member: OpenBotOrgMember,
+    session: OpenBotOrgMemberSession,
+    sessionToken: Schema.NonEmptyString,
+    snapshot: OpenBotExtensionsSnapshot,
+  }),
+  Schema.TaggedStruct("orgMemberSessions", {
+    orgId: Id,
+    sessions: Schema.Array(OpenBotOrgMemberSession),
   }),
   Schema.TaggedStruct("ok", {
     ok: Schema.Boolean,

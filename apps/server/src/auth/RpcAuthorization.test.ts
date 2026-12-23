@@ -98,6 +98,7 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.openbotMessaging,
       WS_METHODS.openbotEmail,
       WS_METHODS.openbotComputerUse,
+      WS_METHODS.openbotWrappedSummary,
       WS_METHODS.openbotExtensions,
       WS_METHODS.openbotDashboardPages,
       WS_METHODS.openbotWidgets,
@@ -167,6 +168,15 @@ describe("RPC authorization scopes", () => {
     expect(
       clientRpcRequiredScopes(WS_METHODS.openbotBotsSetHidden, { botId: "dana", hidden: true }),
     ).toEqual([AuthAccessWriteScope]);
+    expect(clientRpcRequiredScopes(WS_METHODS.openbotComputerActivity, {})).toEqual([
+      AuthAccessWriteScope,
+    ]);
+    expect(requiredScopeForRpcMethod(WS_METHODS.openbotComputerActivity)).toBe(
+      AuthAccessWriteScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.openbotWrappedSummary)).toBe(
+      AuthOrchestrationReadScope,
+    );
   });
   it("declares exactly one scope for every RPC in the server group", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));

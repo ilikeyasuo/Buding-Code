@@ -86,6 +86,7 @@ export * from "./openbotTransfer.ts";
 export * from "./openbotComputerUse.ts";
 export * from "./agentSkills.ts";
 export * from "./openbotExtensions.ts";
+export * from "./openbotWrapped.ts";
 export * from "./openbotDashboardPages.ts";
 export * from "./openbotWidgets.ts";
 export * from "./openbotAgentExtras.ts";

@@ -4510,6 +4510,10 @@ const layerWsRpc = (
               (api) => api.computerUseAction(input),
               input._tag === "recordClientActivity" ? "chat" : "manage",
             ),
+          [WS_METHODS.openbotComputerActivity]: (input) =>
+            withChannels((api) => api.computerActivity(input)),
+          [WS_METHODS.openbotWrappedSummary]: (input) =>
+            withChannels((api) => api.wrappedSummary(input)),
           [WS_METHODS.openbotExtensions]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.extensions
@@ -4519,6 +4523,7 @@ const layerWsRpc = (
             input._tag === "listCatalog" ||
             input._tag === "readProcessLogs" ||
             input._tag === "listOrgs" ||
+            input._tag === "listOrgMemberSessions" ||
             input._tag === "listOrphanedProcesses" ||
             input._tag === "checkRemoteDesktopSetup"
               ? withChannels((api) => api.extensionsAction(input))

@@ -595,10 +595,13 @@ import {
 } from "./openbotComputerUse.ts";
 import { AgentSkillsAction, AgentSkillsError, AgentSkillsResult } from "./agentSkills.ts";
 import {
+  OpenBotComputerActivityInput,
+  OpenBotComputerActivityReport,
   OpenBotExtensionsAction,
   OpenBotExtensionsResult,
   OpenBotExtensionsSnapshot,
 } from "./openbotExtensions.ts";
+import { OpenBotWrappedSummary, OpenBotWrappedSummaryInput } from "./openbotWrapped.ts";
 import {
   OpenBotDashboardPageAction,
   OpenBotDashboardPageList,
@@ -990,6 +993,8 @@ export const WS_METHODS = {
   openbotTransfer: "openbot.transfer",
   openbotComputerUse: "openbot.computerUse",
   openbotComputerUseAction: "openbot.computerUse.action",
+  openbotComputerActivity: "openbot.computerActivity",
+  openbotWrappedSummary: "openbot.wrapped.summary",
   openbotExtensions: "openbot.extensions",
   openbotExtensionsAction: "openbot.extensions.action",
   openbotDashboardPages: "openbot.dashboardPages",
@@ -3374,6 +3379,16 @@ const WsOpenBotComputerUseActionRpc = Rpc.make(WS_METHODS.openbotComputerUseActi
   success: OpenBotComputerUseResult,
   error: OpenBotChannelRpcError,
 });
+const WsOpenBotComputerActivityRpc = Rpc.make(WS_METHODS.openbotComputerActivity, {
+  payload: OpenBotComputerActivityInput,
+  success: OpenBotComputerActivityReport,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotWrappedSummaryRpc = Rpc.make(WS_METHODS.openbotWrappedSummary, {
+  payload: OpenBotWrappedSummaryInput,
+  success: OpenBotWrappedSummary,
+  error: OpenBotChannelRpcError,
+});
 const WsOpenBotDashboardPagesRpc = Rpc.make(WS_METHODS.openbotDashboardPages, {
   payload: Schema.Struct({}),
   success: OpenBotDashboardPageList,
@@ -4065,6 +4080,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotTransferRpc,
   WsOpenBotComputerUseRpc,
   WsOpenBotComputerUseActionRpc,
+  WsOpenBotComputerActivityRpc,
+  WsOpenBotWrappedSummaryRpc,
   WsOpenBotExtensionsRpc,
   WsOpenBotExtensionsActionRpc,
   WsOpenBotDashboardPagesRpc,
