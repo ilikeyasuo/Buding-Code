@@ -325,7 +325,16 @@ export function requiresHoldConfirm(req: OpenBotAskUiRequest, action: OpenBotAsk
   );
 }
 
+function formatIsoDate(offsetDays: number): string {
+  const date = new Date(Date.now() + offsetDays * 86_400_000);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 function formatDateDisplay(iso: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/u.test(iso)) return iso;
   const parsed = Date.parse(iso);
   if (Number.isNaN(parsed)) return iso;
   return new Date(parsed).toLocaleString();
@@ -1064,62 +1073,93 @@ export function BotAskUiCard({
                           />
                         </View>
                       ) : kind === "date" ? (
-                        <View
-                          layout={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 8,
-                            paddingLeft: 10,
-                            paddingRight: 8,
-                            paddingTop: 6,
-                            paddingBottom: 6,
-                            borderWidth: 1,
-                          }}
-                          style={{
-                            background: theme.screen,
-                            borderColor: theme.border,
-                            cornerRadius: 8,
-                          }}
-                        >
-                          <Text
-                            fontSize={13}
-                            color={value.length > 0 ? theme.foreground : theme.secondary}
-                            layout={{ flex: 1 }}
+                        <View layout={{ gap: 6 }}>
+                          <View
+                            layout={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              paddingLeft: 10,
+                              paddingRight: 8,
+                              paddingTop: 6,
+                              paddingBottom: 6,
+                              borderWidth: 1,
+                            }}
+                            style={{
+                              background: theme.screen,
+                              borderColor: theme.border,
+                              cornerRadius: 8,
+                            }}
                           >
-                            {value.length > 0
-                              ? formatDateDisplay(value)
-                              : (ext.placeholder ?? m(msg("Select date & time")))}
-                          </Text>
-                          <View layout={{ flexDirection: "row", gap: 6 }}>
-                            {value.length > 0 ? (
+                            <Text
+                              fontSize={13}
+                              color={value.length > 0 ? theme.foreground : theme.secondary}
+                              layout={{ flex: 1 }}
+                            >
+                              {value.length > 0
+                                ? formatDateDisplay(value)
+                                : (ext.placeholder ?? m(msg("Select date & time")))}
+                            </Text>
+                            <View layout={{ flexDirection: "row", gap: 6 }}>
+                              {value.length > 0 ? (
+                                <Button
+                                  compact
+                                  tone="text"
+                                  disabled={!canRespond || busy}
+                                  label={m(msg("Clear"))}
+                                  onPress={() => updateFieldValue(req.requestId, field.id, "")}
+                                />
+                              ) : null}
                               <Button
                                 compact
-                                tone="text"
+                                tone="secondary"
                                 disabled={!canRespond || busy}
-                                label={m(msg("Clear"))}
-                                onPress={() => updateFieldValue(req.requestId, field.id, "")}
+                                label={m(msg("Pick date"))}
+                                onPress={() => {
+                                  const parsed = value ? new Date(value) : new Date();
+                                  const initial = Number.isNaN(parsed.getTime())
+                                    ? new Date()
+                                    : parsed;
+                                  void pickDate({
+                                    title: field.label,
+                                    confirmText: m(msg("Select")),
+                                    initial,
+                                    minimum: new Date(2000, 0, 1),
+                                  }).then((picked) => {
+                                    if (picked) updateFieldValue(req.requestId, field.id, picked);
+                                  });
+                                }}
                               />
-                            ) : null}
+                            </View>
+                          </View>
+                          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                             <Button
                               compact
-                              tone="secondary"
+                              tone={value === formatIsoDate(0) ? "primary" : "secondary"}
                               disabled={!canRespond || busy}
-                              label={m(msg("Pick date"))}
-                              onPress={() => {
-                                const parsed = value ? new Date(value) : new Date();
-                                const initial = Number.isNaN(parsed.getTime())
-                                  ? new Date()
-                                  : parsed;
-                                void pickDate({
-                                  title: field.label,
-                                  confirmText: m(msg("Select")),
-                                  initial,
-                                  minimum: new Date(2000, 0, 1),
-                                }).then((picked) => {
-                                  if (picked) updateFieldValue(req.requestId, field.id, picked);
-                                });
-                              }}
+                              label={m(msg("Today"))}
+                              onPress={() =>
+                                updateFieldValue(req.requestId, field.id, formatIsoDate(0))
+                              }
+                            />
+                            <Button
+                              compact
+                              tone={value === formatIsoDate(1) ? "primary" : "secondary"}
+                              disabled={!canRespond || busy}
+                              label={m(msg("Tomorrow"))}
+                              onPress={() =>
+                                updateFieldValue(req.requestId, field.id, formatIsoDate(1))
+                              }
+                            />
+                            <Button
+                              compact
+                              tone={value === formatIsoDate(7) ? "primary" : "secondary"}
+                              disabled={!canRespond || busy}
+                              label={m(msg("+7 days"))}
+                              onPress={() =>
+                                updateFieldValue(req.requestId, field.id, formatIsoDate(7))
+                              }
                             />
                           </View>
                         </View>
@@ -1390,77 +1430,93 @@ export function BotAskUiCard({
         </View>
       ) : null}
 
-      {visibleSettled.map((settled) => (
+      {visibleSettled.length > 0 ? (
         <View
-          key={`settled:${settled.requestId}`}
-          layout={{ gap: 6, padding: 10, borderWidth: 1 }}
+          layout={{ gap: 8, padding: 12, borderWidth: 1 }}
           style={{
-            background: theme.subtle,
+            background: theme.card,
             borderColor: theme.border,
-            cornerRadius: 10,
+            cornerRadius: 12,
           }}
         >
-          <View
-            layout={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-            }}
-          >
-            <Text
-              fontSize={12}
-              fontWeight="semibold"
-              color={theme.secondary}
-              layout={{ flex: 1 }}
-              numberOfLines={1}
+          <Text fontSize={14} fontWeight="semibold" color={theme.foreground}>
+            {m(msg("Recent confirmations"))}
+          </Text>
+          {visibleSettled.map((settled) => (
+            <View
+              key={`settled:${settled.requestId}`}
+              layout={{ gap: 6, padding: 10, borderWidth: 1 }}
+              style={{
+                background: theme.subtle,
+                borderColor: theme.border,
+                cornerRadius: 10,
+              }}
             >
-              {`${settled.title ? `${settled.title} · ` : ""}${settled.agentName} · ${settledStatusLabel(settled.status)}${settled.actionLabel ? ` (${settled.actionLabel})` : ""}`}
-            </Text>
-            <Button
-              compact
-              tone="text"
-              label={m(msg("Dismiss"))}
-              onPress={() =>
-                setDismissedIds((prev) => {
-                  const next = new Set(prev);
-                  next.add(settled.requestId);
-                  return next;
-                })
-              }
-            />
-          </View>
-          {settled.outcome ? (
-            <Text fontSize={11} color={theme.secondary} numberOfLines={2}>
-              {m(msg`Outcome: ${{ outcome: settled.outcome }}`)}
-            </Text>
-          ) : null}
-          {formatResponderLabel(settled.respondedBy) ? (
-            <Text fontSize={11} color={theme.secondary} numberOfLines={1}>
-              {m(msg`Responded by ${{ responder: formatResponderLabel(settled.respondedBy)! }}`)}
-            </Text>
-          ) : null}
-          {settled.fields.length > 0 ? (
-            <View layout={{ gap: 2 }}>
-              {settled.fields.map((field) => (
+              <View
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                }}
+              >
                 <Text
-                  key={`${settled.requestId}:${field.label}`}
-                  fontSize={11}
+                  fontSize={12}
+                  fontWeight="semibold"
                   color={theme.secondary}
+                  layout={{ flex: 1 }}
                   numberOfLines={1}
                 >
-                  {`${field.label}: ${field.value}`}
+                  {`${settled.title ? `${settled.title} · ` : ""}${settled.agentName} · ${settledStatusLabel(settled.status)}${settled.actionLabel ? ` (${settled.actionLabel})` : ""}`}
                 </Text>
-              ))}
+                <Button
+                  compact
+                  tone="text"
+                  label={m(msg("Dismiss"))}
+                  onPress={() =>
+                    setDismissedIds((prev) => {
+                      const next = new Set(prev);
+                      next.add(settled.requestId);
+                      return next;
+                    })
+                  }
+                />
+              </View>
+              {settled.outcome ? (
+                <Text fontSize={11} color={theme.secondary} numberOfLines={2}>
+                  {m(msg`Outcome: ${{ outcome: settled.outcome }}`)}
+                </Text>
+              ) : null}
+              {formatResponderLabel(settled.respondedBy) ? (
+                <Text fontSize={11} color={theme.secondary} numberOfLines={1}>
+                  {m(
+                    msg`Responded by ${{ responder: formatResponderLabel(settled.respondedBy)! }}`,
+                  )}
+                </Text>
+              ) : null}
+              {settled.fields.length > 0 ? (
+                <View layout={{ gap: 2 }}>
+                  {settled.fields.map((field) => (
+                    <Text
+                      key={`${settled.requestId}:${field.label}`}
+                      fontSize={11}
+                      color={theme.secondary}
+                      numberOfLines={1}
+                    >
+                      {`${field.label}: ${field.value}`}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+              {settled.note ? (
+                <Text fontSize={11} color={theme.secondary} numberOfLines={2}>
+                  {settled.note}
+                </Text>
+              ) : null}
             </View>
-          ) : null}
-          {settled.note ? (
-            <Text fontSize={11} color={theme.secondary} numberOfLines={2}>
-              {settled.note}
-            </Text>
-          ) : null}
+          ))}
         </View>
-      ))}
+      ) : null}
     </View>
   );
 }

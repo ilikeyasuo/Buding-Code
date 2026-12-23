@@ -6,6 +6,7 @@ import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
 import {
   isBotMarkedOtherMember,
   setBotMarkedOtherMember,
+  setKnownHiddenOpenBotAgent,
   setOnlyMyAgents,
 } from "../openbot/openbotNotificationFilter";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
@@ -268,17 +269,36 @@ describe("foregroundNotificationBehavior with Only my agents filter", () => {
     setOnlyMyAgents(false);
     setBotMarkedOtherMember("env-1", "bot-other", false);
     setBotMarkedOtherMember("env-1", "bot-hidden", false);
+    setKnownHiddenOpenBotAgent("env-1", "bot-hidden-known", false);
   });
 
-  it("suppresses foreground alerts from bots marked as other members and lets hidden bots be overridden back to mine", () => {
+  it("suppresses foreground alerts from bots marked as other members or hidden and lets hidden bots be overridden back to mine", () => {
     const otherNotification = responseWithData({
       environmentId: "env-1",
       botId: "bot-other",
+    }).notification as unknown as Notification;
+    const payloadHiddenNotification = responseWithData({
+      environmentId: "env-1",
+      botId: "bot-hidden-payload",
+      hidden: true,
+    }).notification as unknown as Notification;
+    const knownHiddenNotification = responseWithData({
+      environmentId: "env-1",
+      botId: "bot-hidden-known",
     }).notification as unknown as Notification;
 
     setOnlyMyAgents(true);
     setBotMarkedOtherMember("env-1", "bot-other", true);
     expect(foregroundNotificationBehavior(otherNotification, null).shouldShowBanner).toBe(false);
+
+    // Hidden bots (either via payload flag or known hidden roster) are suppressed under Only my agents.
+    expect(foregroundNotificationBehavior(payloadHiddenNotification, null).shouldShowBanner).toBe(
+      false,
+    );
+    setKnownHiddenOpenBotAgent("env-1", "bot-hidden-known", true);
+    expect(foregroundNotificationBehavior(knownHiddenNotification, null).shouldShowBanner).toBe(
+      false,
+    );
 
     setBotMarkedOtherMember("env-1", "bot-other", false);
     expect(foregroundNotificationBehavior(otherNotification, null).shouldShowBanner).toBe(true);

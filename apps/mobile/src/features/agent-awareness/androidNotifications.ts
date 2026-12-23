@@ -10,6 +10,7 @@ interface AndroidAgentNotifications {
   showShowcaseActivity?(scheme: string, data: Record<string, string>): void;
   publishLocalActivity?(scheme: string, propsJson: string, staleDateMs: number): void;
   endLocalActivity?(): void;
+  setAlertSound?(sound: string): void;
 }
 
 const native =
@@ -51,6 +52,10 @@ export function clearAndroidAgentNotifications(): void {
 
 export function setAndroidThreadOnScreen(path: string | null): void {
   native?.setThreadOnScreen?.(path);
+}
+
+export function setAndroidAlertNotificationSound(sound: string): void {
+  native?.setAlertSound?.(sound);
 }
 
 export function supportsAndroidLiveUpdateSettings(): boolean {

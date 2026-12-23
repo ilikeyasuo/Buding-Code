@@ -14,6 +14,7 @@ import {
 } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
+import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -110,6 +111,7 @@ export function SettingsFollowUpRouteScreen() {
         />
       </SettingsSection>
       <SettingsSection title={gt({ context: "settings section for haptic feedback" })`Feedback`}>
+        <SettingsRow icon="waveform" label={gt`Haptics`} target="SettingsHaptics" />
         <SettingsSwitchRow
           label={gt`Streaming haptics`}
           subtitle={gt`Vibrate while replies stream in.`}

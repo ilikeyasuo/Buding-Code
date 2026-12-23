@@ -161,7 +161,13 @@ import { UsageRouteScreen } from "./features/usage/UsageRouteScreen";
 import { WorkflowRunRouteScreen } from "./features/workflows/WorkflowRunRouteScreen";
 import { WorkflowStepSheet } from "./features/workflows/WorkflowStepSheet";
 import { SettingsAboutRouteScreen } from "./features/settings/SettingsAboutRouteScreen";
+import { SettingsAnimationsRouteScreen } from "./features/settings/SettingsAnimationsRouteScreen";
+import { SettingsAppIconRouteScreen } from "./features/settings/SettingsAppIconRouteScreen";
+import { SettingsHapticsRouteScreen } from "./features/settings/SettingsHapticsRouteScreen";
+import { SettingsQuickActionsRouteScreen } from "./features/settings/SettingsQuickActionsRouteScreen";
 import { HomeWidgetsScreen } from "./features/settings/HomeWidgetsScreen";
+import { RateAppRouteScreen } from "./features/rating-ask/RateAppRouteScreen";
+import { SettingsSupportLogRouteScreen } from "./features/support/SettingsSupportLogRouteScreen";
 import { SettingsNotificationsRouteScreen } from "./features/settings/SettingsNotificationsRouteScreen";
 import { SettingsRouteScreen } from "./features/settings/SettingsRouteScreen";
 import { SettingsLabsRouteScreen } from "./features/settings/ThreadSettingsSections";
@@ -209,6 +215,12 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsNavigation: msg("Navigation tabs"),
   SettingsThreadRows: msg("Thread rows"),
   SettingsAppearance: msg("Appearance"),
+  SettingsAppIcon: msg("App Icon"),
+  SettingsHaptics: msg("Haptics"),
+  SettingsAnimations: msg("Animations"),
+  SettingsQuickActions: msg("Quick Actions"),
+  SettingsSupportLog: msg("Support log"),
+  SettingsRateApp: msg("Rate app"),
   SettingsProjectGrouping: msg("General"),
   SettingsOrganization: msg("General"),
   SettingsLanguage: msg("Language"),
@@ -373,6 +385,26 @@ const SETTINGS_SCREENS = {
     linking: "settings/appearance",
     options: settingsPage(),
   }),
+  SettingsAppIcon: createNativeStackScreen({
+    screen: SettingsAppIconRouteScreen,
+    linking: "settings/app-icon",
+    options: settingsPage(),
+  }),
+  SettingsHaptics: createNativeStackScreen({
+    screen: SettingsHapticsRouteScreen,
+    linking: "settings/haptics",
+    options: settingsPage(),
+  }),
+  SettingsAnimations: createNativeStackScreen({
+    screen: SettingsAnimationsRouteScreen,
+    linking: "settings/animations",
+    options: settingsPage(),
+  }),
+  SettingsQuickActions: createNativeStackScreen({
+    screen: SettingsQuickActionsRouteScreen,
+    linking: "settings/quick-actions",
+    options: settingsPage(),
+  }),
   SettingsProjectGrouping: createNativeStackScreen({
     screen: SettingsProjectGroupingRouteScreen,
     linking: "settings/project-grouping",
@@ -482,6 +514,16 @@ const SETTINGS_SCREENS = {
   SettingsDiagnostics: createNativeStackScreen({
     screen: SettingsDiagnosticsRouteScreen,
     linking: "settings/diagnostics",
+    options: settingsPage(),
+  }),
+  SettingsSupportLog: createNativeStackScreen({
+    screen: SettingsSupportLogRouteScreen,
+    linking: "settings/support-log",
+    options: settingsPage(),
+  }),
+  SettingsRateApp: createNativeStackScreen({
+    screen: RateAppRouteScreen,
+    linking: { path: "settings/rate-app", alias: ["rate-app"] },
     options: settingsPage(),
   }),
   // These params snapshot the tap time, local filters, and freshly aggregated pools.

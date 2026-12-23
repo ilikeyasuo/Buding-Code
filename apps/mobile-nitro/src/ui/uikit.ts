@@ -288,7 +288,14 @@ export const hitchRecorder = {
   clear: (): void => (native ??= new T3UIKit()).clearHitches(),
 };
 
+let globalHapticsEnabled = true;
+
+export function setGlobalHapticsEnabled(enabled: boolean): void {
+  globalHapticsEnabled = enabled;
+}
+
 export function impactHaptic(): void {
+  if (!globalHapticsEnabled) return;
   native ??= new T3UIKit();
   native.impactHaptic();
 }

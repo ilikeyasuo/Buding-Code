@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
+  OpenBotHealthMetricType,
   OpenBotMobileBridgeAction,
   OpenBotMobileBridgeRequest,
 } from "@t3tools/contracts";
@@ -19,11 +20,33 @@ import { useTheme } from "../../ui/theme.ts";
 import {
   captureNativeLocation,
   isDeviceBridgeAlwaysAllowed,
+  isNativeHealthAvailable,
+  isNativeLocationAvailable,
   readNativeHealthData,
   setDeviceBridgeAlwaysAllowed,
   writeNativeHealthData,
 } from "./openbotDeviceBridge.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
+
+const METRIC_LABELS: Readonly<Partial<Record<OpenBotHealthMetricType, string>>> = {
+  steps: msg("Steps"),
+  distance: msg("Distance"),
+  activeEnergy: msg("Active energy"),
+  dietaryEnergy: msg("Dietary energy"),
+  heartRate: msg("Heart rate"),
+  restingHeartRate: msg("Resting heart rate"),
+  heartRateVariability: msg("HRV"),
+  sleep: msg("Sleep"),
+  mindfulMinutes: msg("Mindful minutes"),
+  weight: msg("Weight"),
+  bodyFat: msg("Body fat"),
+  water: msg("Water"),
+  caffeine: msg("Caffeine"),
+  protein: msg("Protein"),
+  carbohydrates: msg("Carbohydrates"),
+  fat: msg("Fat"),
+  workouts: msg("Workouts"),
+};
 
 interface RequestErrorState {
   readonly message: string;
@@ -54,6 +77,9 @@ export function BotMobileBridgeCard({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [, setAllowanceRevision] = useState(0);
   const autoTriedRef = useRef(new Set<string>());
+
+  const locationAvailable = isNativeLocationAvailable();
+  const healthAvailable = isNativeHealthAvailable();
 
   const pending = AsyncResult.isSuccess(snapshotResult)
     ? snapshotResult.value.pendingRequests.filter((request) => {
@@ -125,10 +151,12 @@ export function BotMobileBridgeCard({
     for (const req of pending) {
       if (autoTriedRef.current.has(req.requestId)) continue;
       if (!isDeviceBridgeAlwaysAllowed(environmentId, req.agentId, req.kind)) continue;
+      const available = req.kind === "location" ? locationAvailable : healthAvailable;
+      if (!available) continue;
       autoTriedRef.current.add(req.requestId);
       void tryAutoGrant(req);
     }
-  }, [canOperate, environmentId, pending]);
+  }, [canOperate, environmentId, healthAvailable, locationAvailable, pending]);
 
   if (!AsyncResult.isSuccess(snapshotResult) || pending.length === 0) return null;
 
@@ -249,12 +277,17 @@ export function BotMobileBridgeCard({
       case "location":
         return m(msg("Location request"));
       case "health_read":
-        return m(msg("Health data read request"));
+        return m(msg("Apple Health read request"));
       case "health_write":
-        return m(msg("Health data write request"));
+        return m(msg("Apple Health write request"));
       default:
         return String(kind);
     }
+  };
+
+  const metricLabel = (metric: OpenBotHealthMetricType) => {
+    const label = METRIC_LABELS[metric];
+    return label ? m(label) : String(metric);
   };
 
   return (
@@ -280,12 +313,14 @@ export function BotMobileBridgeCard({
             : m(msg("Device request"))}
         </Text>
         <Text fontSize={12} color={theme.secondary}>
-          {m(msg("Review and approve native location or health requests from your bots."))}
+          {m(msg("Review and approve native location or Apple Health requests from your bots."))}
         </Text>
       </View>
 
       {pending.map((req) => {
         const busy = busyId !== null;
+        const isThisBusy = busyId === req.requestId;
+        const capable = req.kind === "location" ? locationAvailable : healthAvailable;
         const reqError = errors[req.requestId] ?? null;
         const alwaysAllowed = isDeviceBridgeAlwaysAllowed(environmentId, req.agentId, req.kind);
         return (
@@ -298,13 +333,15 @@ export function BotMobileBridgeCard({
               <Text fontSize={13} fontWeight="medium" color={theme.foreground}>
                 {`${req.agentName} · ${kindTitle(req.kind)}`}
               </Text>
-              <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
-                {req.reason}
-              </Text>
+              {req.reason ? (
+                <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                  {req.reason}
+                </Text>
+              ) : null}
               {req.kind === "health_read" && req.healthRead ? (
                 <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
                   {m(
-                    msg`Metrics: ${{ metrics: req.healthRead.types.join(", ") }} (${{ start: req.healthRead.startDate }} → ${{ end: req.healthRead.endDate }})`,
+                    msg`Metrics: ${{ metrics: req.healthRead.types.map(metricLabel).join(", ") }} (${{ start: req.healthRead.startDate }} → ${{ end: req.healthRead.endDate }})`,
                   )}
                 </Text>
               ) : null}
@@ -316,12 +353,46 @@ export function BotMobileBridgeCard({
                       fontSize={12}
                       color={theme.foreground}
                     >
-                      {`• ${sample.type}: ${sample.value}${sample.unit ? ` ${sample.unit}` : ""}${sample.note ? ` (${sample.note})` : ""}`}
+                      {`• ${metricLabel(sample.type)}: ${sample.value}${sample.unit ? ` ${sample.unit}` : ""}${sample.note ? ` (${sample.note})` : ""}`}
                     </Text>
                   ))}
                 </View>
               ) : null}
+              <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                {isThisBusy
+                  ? req.kind === "location"
+                    ? m(msg("Reading current GPS location…"))
+                    : req.kind === "health_read"
+                      ? m(msg("Reading Apple Health…"))
+                      : m(msg("Saving to Apple Health…"))
+                  : req.kind === "location"
+                    ? m(msg("Reads your current GPS coordinates on this device only when allowed."))
+                    : req.kind === "health_read"
+                      ? m(msg("Reads Apple Health on this device only when allowed."))
+                      : m(msg("Saves these entries to Apple Health only when allowed."))}
+              </Text>
             </View>
+
+            {!capable ? (
+              <View
+                layout={{ padding: 10 }}
+                style={{ background: theme.dangerBackground, cornerRadius: 8 }}
+              >
+                <Text fontSize={12} color={theme.danger} numberOfLines={0}>
+                  {req.kind === "location"
+                    ? m(
+                        msg(
+                          "Native location capability is unavailable in this build. Cannot read GPS coordinates.",
+                        ),
+                      )
+                    : m(
+                        msg(
+                          "Apple Health is unavailable on this device or build. Cannot read or write HealthKit data.",
+                        ),
+                      )}
+                </Text>
+              </View>
+            ) : null}
 
             {reqError ? (
               <View
@@ -381,37 +452,45 @@ export function BotMobileBridgeCard({
                 compact
                 tone="danger"
                 disabled={!canOperate || busy}
-                label={m(msg("Deny"))}
+                label={m(msg("Decline"))}
                 onPress={() =>
                   void exec(req.requestId, {
                     _tag: "decline",
                     requestId: req.requestId,
-                    reason: "Declined by user on mobile",
+                    reason: capable
+                      ? "Declined by user on mobile"
+                      : req.kind === "location"
+                        ? "Native location module unavailable on device"
+                        : "Native Apple Health module unavailable on device",
                   })
                 }
               />
-              <Button
-                compact
-                tone="secondary"
-                disabled={!canOperate || busy}
-                label={m(msg("Always allow"))}
-                onPress={() => void handleGrant(req, "always")}
-              />
-              <Button
-                compact
-                tone="primary"
-                disabled={!canOperate || busy}
-                label={
-                  busyId === req.requestId
-                    ? m(msg("Reading device…"))
-                    : req.kind === "health_write"
-                      ? m(msg("Approve & Save"))
-                      : req.kind === "location"
-                        ? m(msg("Share location"))
-                        : m(msg("Share health data"))
-                }
-                onPress={() => void handleGrant(req, "once")}
-              />
+              {capable ? (
+                <>
+                  <Button
+                    compact
+                    tone="secondary"
+                    disabled={!canOperate || busy}
+                    label={m(msg("Always allow"))}
+                    onPress={() => void handleGrant(req, "always")}
+                  />
+                  <Button
+                    compact
+                    tone="primary"
+                    disabled={!canOperate || busy}
+                    label={
+                      isThisBusy
+                        ? m(msg("Reading device…"))
+                        : req.kind === "health_write"
+                          ? m(msg("Save to Health"))
+                          : req.kind === "location"
+                            ? m(msg("Share location"))
+                            : m(msg("Share health data"))
+                    }
+                    onPress={() => void handleGrant(req, "once")}
+                  />
+                </>
+              ) : null}
             </View>
           </View>
         );

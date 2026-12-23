@@ -348,5 +348,12 @@ describe("notificationLinkFromBody", () => {
       environmentId: "env-1",
       botId: "bot-9",
     });
+    expect(
+      notificationOpenBotAgentFromBody('{"environmentId":"env-1","botId":"bot-5","hidden":true}'),
+    ).toEqual({
+      environmentId: "env-1",
+      botId: "bot-5",
+      hidden: true,
+    });
   });
 });

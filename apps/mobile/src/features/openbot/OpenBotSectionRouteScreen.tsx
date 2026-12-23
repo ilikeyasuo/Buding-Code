@@ -18,6 +18,7 @@ import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
 import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
+import { OpenBotNotificationSoundSection } from "./OpenBotNotificationSoundSection";
 import {
   botNotificationFilterKey,
   isBotMarkedOtherMember,
@@ -384,34 +385,39 @@ function OpenBotNotificationsSection({
   const filter = useOpenBotNotificationFilter();
 
   return (
-    <SettingsSection title={gt`Bot notifications`}>
-      <SettingsSwitchRow
-        icon="robot"
-        label={gt`Only my agents`}
-        subtitle={gt`Silence direct notifications, questions, and approvals from agents belonging to other members or hidden bots.`}
-        value={filter.onlyMyAgents}
-        onValueChange={setOnlyMyAgents}
-      />
-      {filter.onlyMyAgents
-        ? bots.map((bot) => {
-            const key = botNotificationFilterKey(environmentId, bot.id);
-            const isOther = isBotMarkedOtherMember(
-              environmentId,
-              bot.id,
-              bot.hiddenAt != null,
-              filter,
-            );
-            return (
-              <SettingsSwitchRow
-                key={key}
-                label={bot.name}
-                subtitle={isOther ? gt`Other member (silenced)` : gt`My agent`}
-                value={!isOther}
-                onValueChange={(isMine) => setBotMarkedOtherMember(environmentId, bot.id, !isMine)}
-              />
-            );
-          })
-        : null}
-    </SettingsSection>
+    <View className="gap-5">
+      <SettingsSection title={gt`Bot notifications`}>
+        <SettingsSwitchRow
+          icon="robot"
+          label={gt`Only my agents`}
+          subtitle={gt`Silence direct notifications, questions, and approvals from agents belonging to other members or hidden bots.`}
+          value={filter.onlyMyAgents}
+          onValueChange={setOnlyMyAgents}
+        />
+        {filter.onlyMyAgents
+          ? bots.map((bot) => {
+              const key = botNotificationFilterKey(environmentId, bot.id);
+              const isOther = isBotMarkedOtherMember(
+                environmentId,
+                bot.id,
+                bot.hiddenAt != null,
+                filter,
+              );
+              return (
+                <SettingsSwitchRow
+                  key={key}
+                  label={bot.name}
+                  subtitle={isOther ? gt`Other member (silenced)` : gt`My agent`}
+                  value={!isOther}
+                  onValueChange={(isMine) =>
+                    setBotMarkedOtherMember(environmentId, bot.id, !isMine)
+                  }
+                />
+              );
+            })
+          : null}
+      </SettingsSection>
+      <OpenBotNotificationSoundSection />
+    </View>
   );
 }

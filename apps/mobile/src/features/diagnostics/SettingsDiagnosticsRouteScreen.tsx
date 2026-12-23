@@ -23,6 +23,7 @@ import {
 } from "../observability/ConnectionTracesSwitch";
 import { crashReportingAvailable, setCrashReportsEnabled } from "../observability/observe";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
+import { SettingsRow } from "../settings/components/SettingsRow";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
@@ -109,6 +110,10 @@ export function SettingsDiagnosticsRouteScreen() {
       >
         {crashReportingAvailable ? <CrashReportsSetting /> : null}
         {connectionTracesAvailable ? <ConnectionTracesSetting /> : null}
+
+        <SettingsSection title={gt`Support log`}>
+          <SettingsRow icon="doc.text" label={gt`Show support log`} target="SettingsSupportLog" />
+        </SettingsSection>
 
         <SettingsSection title={gt`Startup crashes`}>
           {state.status === "loading" ? (

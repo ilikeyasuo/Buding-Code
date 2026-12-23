@@ -443,6 +443,18 @@ const config: ExpoConfig = {
         mode: APP_VARIANT === "development" ? "development" : "production",
       },
     ],
+    [
+      "./plugins/withOpenBotNotificationSounds.cjs",
+      {
+        sounds: [
+          "./assets/sounds/openbot-task.wav",
+          "./assets/sounds/openbot-warm.wav",
+          "./assets/sounds/openbot-mech.wav",
+          "./assets/sounds/openbot-bubble.wav",
+          "./assets/sounds/openbot-press.wav",
+        ],
+      },
+    ],
     ["@clerk/expo", { theme: "./clerk-theme.json", appleSignIn: !isIosPersonalTeamBuild }],
     "expo-web-browser",
     [

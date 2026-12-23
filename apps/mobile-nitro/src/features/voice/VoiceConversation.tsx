@@ -1,32 +1,37 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  createMobileLiveVoice,
   mobileVoiceDraft,
   receiveMobileVoiceDraft,
   type VoiceReplySource,
   LIVE_VOICE_DOCUMENT,
   LIVE_VOICE_ORIGIN,
-  createTranscribedConversation,
   type ConversationInput,
 } from "@t3tools/client-runtime/voice-input";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { botProjects } from "../../state/botProjects.ts";
-import { serverEnvironment } from "../../state/server.ts";
 import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { m, useMessages } from "../../i18n/messages.ts";
+
+import { useMessages } from "../../i18n/messages.ts";
 import { useIsFocused } from "../../lib/screenState.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
+import { botProjects } from "../../state/botProjects.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { getNativeVoice } from "../../state/voice.ts";
-import { WebView } from "../../ui/WebView.tsx";
+import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { WebView } from "../../ui/WebView.tsx";
 import { readAloudController } from "./ReadAloud.tsx";
+import {
+  endOtherVoiceCalls,
+  getOrCreateVoiceCallRuntime,
+  isVoiceCallActiveForScope,
+  registerShownVoiceCallScope,
+  releaseIdleVoiceCallRuntime,
+} from "./voiceCallStore.ts";
 import { globalVoiceSession } from "./voiceSession.ts";
 
 function useEffectiveReadAloudSettings(environmentId: EnvironmentId) {
@@ -72,25 +77,13 @@ export function useVoiceConversation(
     input.current = { settings, send, scope };
   });
   const [current] = useState(() => () => input.current);
-  const [call] = useState(() =>
-    createTranscribedConversation({
-      current,
-      registry: appAtomRegistry,
-      session: globalVoiceSession,
-      player: readAloudController,
-      canListenDuringPlayback: true,
-      resolve: m,
-      now: Date.now,
-    }),
-  );
-  const [live] = useState(() =>
-    createMobileLiveVoice({
-      command: serverEnvironment.openBotVoiceLive,
-      registry: appAtomRegistry,
-      resolve: m,
-      permission: async () => getNativeVoice().requestMicrophonePermission(),
-    }),
-  );
+  const runtime = getOrCreateVoiceCallRuntime({
+    environmentId,
+    scope,
+    threadId,
+    currentInput: current,
+  });
+  const { call, live } = runtime;
   const liveState = useSyncExternalStore(live.subscribe, live.getSnapshot);
   const phoneState = useSyncExternalStore(call.subscribe, call.getSnapshot);
   const usesLive = liveState.phase != "closed";
@@ -98,6 +91,7 @@ export function useVoiceConversation(
   const open = state.phase != "closed";
   const preferLive = settings.gptLive && threadId != null;
   const start = () => {
+    endOtherVoiceCalls(scope);
     if (preferLive) {
       call.dictated(null, scope);
       readAloudController.stop();
@@ -107,14 +101,22 @@ export function useVoiceConversation(
   useEffect(() => {
     if (!focused) return;
     call.enter(scope);
+    const unshow = registerShownVoiceCallScope(scope);
     const off =
       threadId && !draft
         ? receiveMobileVoiceDraft(appAtomRegistry, scope, call, live, Date.now)
         : undefined;
     return () => {
       off?.();
-      live.end();
-      call.leave(scope);
+      unshow();
+      if (live.getSnapshot().phase == "choosing") {
+        live.end();
+      }
+      if (!isVoiceCallActiveForScope(scope)) {
+        live.end();
+        call.leave(scope);
+        releaseIdleVoiceCallRuntime(scope);
+      }
     };
   }, [call, draft, focused, live, scope, threadId]);
   useEffect(() => {
@@ -165,6 +167,18 @@ export function VoiceConversationBar(props: ReturnType<typeof useVoiceConversati
   const resolve = useMessages();
   const theme = useTheme();
   const { phase, muted } = state;
+
+  // In nitro-ui, WKWebView/Android WebView lives inside the screen's native view hierarchy,
+  // so end the WebRTC live session cleanly if the hosting screen unmounts completely.
+  useEffect(() => {
+    if (!usesLive) return;
+    return () => {
+      if (live.getSnapshot().phase !== "closed") {
+        live.end();
+      }
+    };
+  }, [live, usesLive]);
+
   if (phase == "choosing" && threadId) {
     const accounts =
       config?.providers.filter(

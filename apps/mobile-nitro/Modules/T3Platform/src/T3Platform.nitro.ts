@@ -203,6 +203,13 @@ export declare class T3Platform extends HybridObject {
   setForegroundSuppressedDeepLink(deepLink: string | undefined): void;
 
   /**
+   * Configures foreground notification suppression for OpenBot bots filtered out by "Only my agents".
+   * When `onlyMyAgents` is true, incoming notifications targeting an agent key
+   * (`"${environmentId}:${botId}"`) in `suppressedAgentKeys` are suppressed before display.
+   */
+  setForegroundSuppressedOpenBotAgents(onlyMyAgents: boolean, suppressedAgentKeys: string[]): void;
+
+  /**
    * Streams accelerometer samples in g (gravity included) at ~20 Hz while set; stops the sensor
    * immediately when cleared (`undefined`). Used for shake detection in DevicePreview.
    */
@@ -247,6 +254,9 @@ export declare class T3Platform extends HybridObject {
     propsJson: string,
     staleDateMs: number,
   ): Promise<void>;
+
+  /** Immediately ends a specific `AgentActivity` Live Activity by id. */
+  endAgentLiveActivity(activityId: string): Promise<void>;
 
   /** Immediately ends all active or ended `AgentActivity` Live Activities. */
   endAllAgentLiveActivities(): Promise<void>;
@@ -347,6 +357,12 @@ export declare class T3Platform extends HybridObject {
    */
   writeHealthData(samplesJson: string, mayAskPermission: boolean): Promise<string>;
 
+  /** Whether this build can capture device location at all (before any permission prompt). */
+  isLocationAvailable(): boolean;
+
+  /** Whether native health data (HealthKit) is available on this device; always false on Android. */
+  isHealthAvailable(): boolean;
+
   /** Detected device unlock method: `faceId`, `touchId`, `biometric`, `passcode`, or `none`. */
   getBiometricType(): string;
 
@@ -389,5 +405,36 @@ export declare class T3Platform extends HybridObject {
   /** Observes loopback proxy events (`onRequest`, `onSocketOpen`, `onSocketMessage`, `onSocketClose`). */
   setRemoteViewerProxyEventListener(
     listener: ((eventType: string, payloadJson: string) => void) | undefined,
+  ): void;
+
+  /** Current alternate home-screen app icon variant id (`"default"` or color name), or `undefined` if unsupported. */
+  getAppIcon(): Promise<string | undefined>;
+
+  /** Switches the home-screen app icon to `id` (`"default"` restores primary icon). */
+  setAppIcon(id: string): Promise<void>;
+
+  /**
+   * Crops a cached image at `path` (relative to the cache directory) to `(originX, originY, width, height)`
+   * in pixels, scales it to at most `outputSize` × `outputSize`, and returns JPEG bytes at `quality` (0..1).
+   */
+  cropCacheImage(
+    path: string,
+    originX: number,
+    originY: number,
+    width: number,
+    height: number,
+    outputSize: number,
+    quality: number,
+  ): Promise<ArrayBuffer>;
+
+  /** Persists the preferred OpenBot notification sound (`openbot|warm|mech|bubble|press|default|none`) and ensures Android sound channels. */
+  setOpenBotNotificationSound(sound: string): void;
+
+  /** Plays a short audio preview of a bundled OpenBot notification sound (`openbot|warm|mech|bubble|press|default`). */
+  previewNotificationSound(sound: string): Promise<void>;
+
+  /** Captures hardware keyboard key presses for the live browser view while a listener is set. */
+  setBrowserHardwareKeyListener(
+    listener: ((key: string, text: string, modifiers: number) => void) | undefined,
   ): void;
 }

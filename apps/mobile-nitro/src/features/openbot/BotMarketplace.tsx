@@ -18,7 +18,6 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { promptSecret } from "../../ui/uikit.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 export function BotMarketplace(
@@ -61,15 +60,6 @@ export function BotMarketplace(
   }, [allowed, props.incoming?.autoOpen]);
   if (!allowed) return null;
 
-  const enterCode = async (challengeId: string) => {
-    const code = await promptSecret({
-      title,
-      placeholder: m(msg("Verification code")),
-      message: m(msg("Verification code")),
-      confirmText: m(msg("Sign in")),
-    });
-    if (code?.trim()) await run({ _tag: "verify", challengeId, code: code.trim() });
-  };
   return (
     <GroupedSection title={title}>
       <View layout={{ gap: 8, padding: 16 }}>
@@ -83,16 +73,37 @@ export function BotMarketplace(
         {state
           ? marketplaceItems(state, props, m).map((item) => {
               if (item.kind == "field")
-                return item.type == "code" ? null : (
-                  <TextInput
-                    key={item.type}
-                    placeholder={item.label}
-                    defaultValue={state.value}
-                    onTextChanged={(event) =>
-                      setState({ ...state, value: event.text.slice(0, item.maxLength) })
-                    }
-                    layout={{ minHeight: 34 }}
-                  />
+                return (
+                  <View key={item.type} layout={{ gap: 6 }}>
+                    {item.type == "code" ? (
+                      <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                        {m(msg("Enter the verification code sent to your email."))}
+                      </Text>
+                    ) : null}
+                    <View
+                      layout={{
+                        paddingLeft: 10,
+                        paddingRight: 10,
+                        paddingTop: 4,
+                        paddingBottom: 4,
+                        borderWidth: 1,
+                      }}
+                      style={{
+                        background: theme.screen,
+                        borderColor: theme.border,
+                        cornerRadius: 8,
+                      }}
+                    >
+                      <TextInput
+                        placeholder={item.label}
+                        defaultValue={state.value}
+                        onTextChanged={(event) =>
+                          setState({ ...state, value: event.text.slice(0, item.maxLength) })
+                        }
+                        layout={{ minHeight: 34 }}
+                      />
+                    </View>
+                  </View>
                 );
               if (item.kind == "text")
                 return (
@@ -104,17 +115,6 @@ export function BotMarketplace(
                   >
                     {item.text}
                   </Text>
-                );
-              const action = item.action;
-              if (action._tag == "verify")
-                return (
-                  <Button
-                    key={item.key}
-                    compact
-                    label={item.label}
-                    disabled={busy}
-                    onPress={() => void enterCode(action.challengeId)}
-                  />
                 );
               return (
                 <Button

@@ -274,6 +274,20 @@ final class T3LiveActivityManager: @unchecked Sendable {
     #endif
   }
 
+  func end(activityId: String) async {
+    #if canImport(ActivityKit)
+    if #available(iOS 16.2, *) {
+      guard
+        let activity = Activity<LiveActivityAttributes>.activities.first(where: {
+          $0.id == activityId
+        })
+      else { return }
+      cancelObserver(for: activity.id)
+      await activity.end(nil, dismissalPolicy: .immediate)
+    }
+    #endif
+  }
+
   func endAll() async {
     #if canImport(ActivityKit)
     if #available(iOS 16.2, *) {

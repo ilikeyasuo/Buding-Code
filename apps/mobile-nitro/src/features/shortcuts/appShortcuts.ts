@@ -3,6 +3,17 @@ import type { AppShortcutItem } from "app-t3platform";
 import { msg } from "gt-i18n";
 
 import { m, type MessageResolver } from "../../i18n/messages.ts";
+import type { QuickActionKind } from "../../state/preferences.logic.ts";
+
+export const QUICK_ACTION_KINDS: ReadonlyArray<QuickActionKind> = [
+  "latestChat",
+  "secondChat",
+  "schedule",
+  "search",
+  "share",
+  "support",
+];
+export const QUICK_ACTION_LIMIT = 4;
 
 export interface RecentThreadShortcut {
   readonly environmentId: EnvironmentId;
@@ -22,6 +33,12 @@ const MAX_RECENT_THREAD_SHORTCUTS = 3;
 const MAX_OPENBOT_SHORTCUTS = 2;
 const NEW_TASK_SHORTCUT_ID = "new-task";
 const NEW_TASK_SHORTCUT_HREF = "/new";
+const STATIC_SHORTCUT_HREFS = new Set([
+  NEW_TASK_SHORTCUT_HREF,
+  "/settings/scheduled-tasks",
+  "/settings/support-log",
+  "/settings/rate-app",
+]);
 const THREAD_SHORTCUT_HREF_PATTERN = /^\/threads\/[^/?#]+\/[^/?#]+$/;
 const OPENBOT_SHORTCUT_HREF_PATTERN =
   /^\/settings\/bots\/(?:channel|bot|section)\/[^/?#]+\/[^/?#]+$/;
@@ -46,7 +63,7 @@ function threadShortcutLabel(thread: RecentThreadShortcut, resolve: MessageResol
 export function shortcutHref(href: string | null | undefined): string | null {
   if (typeof href !== "string") return null;
   const trimmed = href.trim();
-  return trimmed === NEW_TASK_SHORTCUT_HREF ||
+  return STATIC_SHORTCUT_HREFS.has(trimmed) ||
     THREAD_SHORTCUT_HREF_PATTERN.test(trimmed) ||
     OPENBOT_SHORTCUT_HREF_PATTERN.test(trimmed)
     ? trimmed
@@ -75,7 +92,97 @@ export function buildAppShortcutItems(
   recents: ReadonlyArray<RecentThreadShortcut>,
   resolve: MessageResolver = m,
   openbotTargets: ReadonlyArray<OpenBotShortcutTarget> = [],
+  kinds?: ReadonlyArray<QuickActionKind>,
 ): AppShortcutItem[] {
+  if (kinds !== undefined) {
+    const items: AppShortcutItem[] = [];
+    const chatCandidates: AppShortcutItem[] = [
+      ...openbotTargets.map((target): AppShortcutItem => {
+        const href = openbotShortcutHref(target);
+        const label = target.kind === "channel" ? `#${target.title}` : target.title;
+        return {
+          id: `openbot:${href}`,
+          title: label,
+          subtitle: target.subtitle ?? "",
+          href,
+          icon: target.kind === "channel" ? "bubble.left.and.bubble.right" : "cpu",
+        };
+      }),
+      ...recents.map((thread): AppShortcutItem => {
+        const href = threadShortcutHref(thread);
+        return {
+          id: `thread:${href}`,
+          title: threadShortcutLabel(thread, resolve),
+          subtitle: "",
+          href,
+          icon: "text.bubble",
+        };
+      }),
+    ];
+    for (const kind of kinds) {
+      if (items.length >= QUICK_ACTION_LIMIT) break;
+      switch (kind) {
+        case "latestChat": {
+          const first = chatCandidates[0];
+          if (first) {
+            items.push(first);
+          } else {
+            items.push({
+              id: NEW_TASK_SHORTCUT_ID,
+              title: resolve(msg("New task")),
+              subtitle: "",
+              href: NEW_TASK_SHORTCUT_HREF,
+              icon: "square.and.pencil",
+            });
+          }
+          break;
+        }
+        case "secondChat": {
+          const second = chatCandidates[1];
+          if (second) items.push(second);
+          break;
+        }
+        case "schedule":
+          items.push({
+            id: "quick:schedule",
+            title: resolve(msg("Schedule")),
+            subtitle: "",
+            href: "/settings/scheduled-tasks",
+            icon: "clock",
+          });
+          break;
+        case "search":
+          items.push({
+            id: "quick:search",
+            title: resolve(msg("New task")),
+            subtitle: "",
+            href: NEW_TASK_SHORTCUT_HREF,
+            icon: "magnifyingglass",
+          });
+          break;
+        case "share":
+          items.push({
+            id: "quick:share",
+            title: resolve(msg("Rate app")),
+            subtitle: "",
+            href: "/settings/rate-app",
+            icon: "star",
+          });
+          break;
+        case "support":
+          items.push({
+            id: "quick:support",
+            title: resolve(msg("Support log")),
+            subtitle: resolve(msg("Tell us what to make better")),
+            href: "/settings/support-log",
+            icon: "stethoscope",
+          });
+          break;
+      }
+    }
+    return items;
+  }
+
   const openbotItems = openbotTargets
     .slice(0, MAX_OPENBOT_SHORTCUTS)
     .map((target): AppShortcutItem => {

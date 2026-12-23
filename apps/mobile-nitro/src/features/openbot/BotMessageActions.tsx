@@ -21,6 +21,7 @@ import { msg } from "gt-i18n";
 import { Button } from "../../ui/Button.tsx";
 import { useIsFocused } from "../../lib/screenState.ts";
 import {
+  type ContextType,
   createContext,
   lazy,
   Suspense,
@@ -55,6 +56,7 @@ import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
+import { useSafeArea } from "../../ui/safeArea.ts";
 import { confirmAlert, copyText, showAlert } from "../../ui/uikit.ts";
 import { useTheme } from "../../ui/theme.ts";
 
@@ -433,6 +435,162 @@ function SkillQuestion({
           onPress={() => void decide(true)}
         />
       </View>
+    </View>
+  );
+}
+
+const EMPTY_QUEUED_COUNT_ATOM = Atom.make(0);
+
+export function BotThreadBanners({
+  topInset,
+  contentSidesLeft = 0,
+  contentSidesRight = 0,
+  onOpenThread,
+  onJump,
+}: {
+  readonly topInset?: number;
+  readonly contentSidesLeft?: number;
+  readonly contentSidesRight?: number;
+  readonly onOpenThread: (id: ThreadId) => void;
+  readonly onJump?: (messageId: MessageId) => void;
+}) {
+  const chat = use(BotActions);
+  if (!chat) return null;
+  return (
+    <BotThreadBannersContent
+      chat={chat}
+      topInset={topInset}
+      contentSidesLeft={contentSidesLeft}
+      contentSidesRight={contentSidesRight}
+      onOpenThread={onOpenThread}
+      onJump={onJump}
+    />
+  );
+}
+
+function BotThreadBannersContent({
+  chat,
+  topInset,
+  contentSidesLeft,
+  contentSidesRight,
+  onOpenThread,
+  onJump,
+}: {
+  readonly chat: NonNullable<ContextType<typeof BotActions>>;
+  readonly topInset?: number;
+  readonly contentSidesLeft: number;
+  readonly contentSidesRight: number;
+  readonly onOpenThread: (id: ThreadId) => void;
+  readonly onJump?: (messageId: MessageId) => void;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const safeTop = useSafeArea("top").top;
+  const resolvedTopInset = topInset ?? safeTop;
+  const canRead = useEnvironmentScope(chat.thread.environmentId, AuthFilesystemReadScope);
+  const queuedCount = useAtomValue(
+    chat ? environmentThreadDetails.queuedCountAtom(chat.thread) : EMPTY_QUEUED_COUNT_ATOM,
+  );
+  const hasSkillQuestion = Boolean(chat.canOperate && canRead && chat.state.skillSuggestion);
+  const agents = [{ id: chat.botId, name: chat.botName }];
+
+  return (
+    <View
+      layout={{
+        paddingTop: resolvedTopInset,
+        paddingLeft: contentSidesLeft,
+        paddingRight: contentSidesRight,
+      }}
+      style={{ background: theme.screen }}
+    >
+      {hasSkillQuestion ? (
+        <View layout={{ paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6 }}>
+          <BotSkillQuestion />
+        </View>
+      ) : null}
+      <View
+        layout={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: 6,
+          paddingLeft: 12,
+          paddingRight: 12,
+          paddingTop: 6,
+          paddingBottom: 6,
+        }}
+      >
+        <BotWaits />
+        <BotPins open={onOpenThread} onJump={onJump} />
+        <Button
+          compact
+          tone="secondary"
+          label={m(msg("Thinking"))}
+          onPress={() =>
+            openThreadTurnThinkingSheet({
+              threadRef: chat.thread,
+              botName: chat.botName,
+            })
+          }
+        />
+        <Button
+          compact
+          tone="secondary"
+          label={m(msg("Memory"))}
+          onPress={() =>
+            openMemoryChangesSheet({
+              environmentId: chat.thread.environmentId,
+              agents,
+            })
+          }
+        />
+        <Button
+          compact
+          tone="secondary"
+          label={m(msg("Context"))}
+          onPress={() =>
+            openContextUsageSheet({
+              environmentId: chat.thread.environmentId,
+              agents,
+            })
+          }
+        />
+        {chat.canOperate ? (
+          <>
+            <Button
+              compact
+              tone="secondary"
+              label={m(msg("Side question"))}
+              onPress={() =>
+                openSideQuestionSheet({
+                  environmentId: chat.thread.environmentId,
+                  agents,
+                  threadId: chat.thread.threadId,
+                })
+              }
+            />
+            {queuedCount > 0 ? (
+              <Button
+                compact
+                tone="secondary"
+                label={m(msg`Queue (${{ count: queuedCount }})`)}
+                onPress={() =>
+                  openChannelQueueSheet({
+                    environmentId: chat.thread.environmentId,
+                    agents,
+                    tasks: [],
+                    waits: [],
+                    nameOf: () => chat.botName,
+                    stopping: false,
+                    onStopTask: () => {},
+                  })
+                }
+              />
+            ) : null}
+          </>
+        ) : null}
+      </View>
+      <View layout={{ height: 1 }} style={{ background: theme.separator }} />
     </View>
   );
 }

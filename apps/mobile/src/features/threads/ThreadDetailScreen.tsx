@@ -1,4 +1,6 @@
-import { BotMessageProvider, BotThreadBanners } from "../openbot/BotMessageActions";
+import { BotMessageProvider, BotThreadBanners, useActiveBotId } from "../openbot/BotMessageActions";
+import { BotSafeModeBanner } from "../openbot/BotSafeModeBanner";
+import { botProjects } from "../../state/botProjects";
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard";
 import { BotEmailConfirmCard } from "../openbot/BotEmailConfirmCard";
 import { BotAskUiCard } from "../openbot/BotAskUiCard";
@@ -34,7 +36,12 @@ import type { useMissingWorkspace } from "./useThreadWorkspace";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
-import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
+import {
+  StackActions,
+  useFocusEffect,
+  useIsFocused,
+  useNavigation,
+} from "@react-navigation/native";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { useAppActive } from "../../lib/appState";
 import {
@@ -67,6 +74,7 @@ import {
 import type {
   EnvironmentId,
   MessageId,
+  ProjectId,
   RuntimeRequestId,
   ScopedThreadRef,
   ServerConfig as T3ServerConfig,
@@ -1940,6 +1948,19 @@ function ThreadDetailBody(
                     onReplyToMessage={canCiteAssistantText ? handleReplyToBotMessage : undefined}
                   >
                     <BotThreadBanners topInset={navigationHeaderHeight} />
+                    <BotThreadSafeModeBanner
+                      environmentId={props.environmentId}
+                      projectId={props.selectedThread.projectId}
+                      topInset={navigationHeaderHeight}
+                      onOpenAdminPolicies={() =>
+                        navigation.dispatch(
+                          StackActions.push("SettingsOpenBotSection", {
+                            environmentId: props.environmentId,
+                            section: "policies",
+                          }),
+                        )
+                      }
+                    />
                     {props.selectedThreadFeed !== undefined ? (
                       <ThreadFeed {...feedProps} feed={props.selectedThreadFeed} />
                     ) : (
@@ -2442,6 +2463,54 @@ function ThreadDetailBody(
           {...(canClearGoal ? { onClear: () => void runGoalCommand("/goal clear") } : {})}
         />
       ) : null}
+    </View>
+  );
+}
+
+function BotThreadSafeModeBanner({
+  environmentId,
+  projectId,
+  topInset,
+  onOpenAdminPolicies,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly topInset: number;
+  readonly onOpenAdminPolicies: () => void;
+}) {
+  const isBotProject = useAtomValue(botProjects(environmentId), (bots) =>
+    bots?.some((entry) => entry.projectId === projectId),
+  );
+  if (!isBotProject) return null;
+  return (
+    <BotThreadSafeModeBannerInner
+      environmentId={environmentId}
+      topInset={topInset}
+      onOpenAdminPolicies={onOpenAdminPolicies}
+    />
+  );
+}
+
+function BotThreadSafeModeBannerInner({
+  environmentId,
+  topInset,
+  onOpenAdminPolicies,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly topInset: number;
+  readonly onOpenAdminPolicies: () => void;
+}) {
+  const activeBotId = useActiveBotId();
+  const accessResult = useAtomValue(serverEnvironment.openbotAccess({ environmentId, input: {} }));
+  if (!AsyncResult.isSuccess(accessResult) || !accessResult.value.safeMode.active) {
+    return null;
+  }
+  return (
+    <View
+      style={activeBotId === null && topInset > 0 ? { paddingTop: topInset + 8 } : undefined}
+      className={activeBotId === null ? "px-3 pb-2" : "px-3 py-2"}
+    >
+      <BotSafeModeBanner environmentId={environmentId} onOpenAdminPolicies={onOpenAdminPolicies} />
     </View>
   );
 }

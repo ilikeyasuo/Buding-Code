@@ -31,8 +31,11 @@ import { beginNewChat } from "../state/newChat.ts";
 import { appAtomRegistry } from "../state/registry.ts";
 import { environmentProjects, environmentThreadShells } from "../state/threads.ts";
 import { setComposeTabHidden } from "../ui/uikit.ts";
+import {
+  handleIncomingNotificationPayload,
+  installForegroundOpenBotNotificationFilter,
+} from "../features/notifications/pushRegistration.ts";
 import { type AppLink, parseAppLink } from "./appLinks.ts";
-import { notificationLinkFromBody } from "./notificationLinks.ts";
 import { isPresentedRoute } from "./routePresentations.ts";
 import {
   getTabSplitController,
@@ -822,8 +825,8 @@ export function installAppLinks(): void {
     const link = parseAppLink(url);
     if (link !== null) openAppLink(link);
   });
+  installForegroundOpenBotNotificationFilter();
   platform.setNotificationResponseListener((body) => {
-    const link = notificationLinkFromBody(body);
-    if (link !== null) openAppLink(link);
+    handleIncomingNotificationPayload(body);
   });
 }

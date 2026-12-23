@@ -48,7 +48,8 @@ export function BotArchivedThreads({ environmentId }: { readonly environmentId: 
   const [idleDaysDraft, setIdleDaysDraft] = useState<string | null>(null);
   const [maxOpenDraft, setMaxOpenDraft] = useState<string | null>(null);
   const [intervalDraft, setIntervalDraft] = useState<string | null>(null);
-  const [extraThreads, setExtraThreads] = useState<readonly OpenBotArchivedThread[]>([]);
+  const [agentFilter, setAgentFilter] = useState<string>("");
+  const [pagedThreads, setPagedThreads] = useState<readonly OpenBotArchivedThread[] | null>(null);
   const [hasMore, setHasMore] = useState(true);
 
   if (AsyncResult.isFailure(snapshotResult)) {
@@ -77,13 +78,12 @@ export function BotArchivedThreads({ environmentId }: { readonly environmentId: 
   const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
   const botNameById = new Map(bots.map((bot) => [bot.id, bot.name]));
 
-  const seenIds = new Set<string>();
-  const allThreads: OpenBotArchivedThread[] = [];
-  for (const entry of [...snapshot.threads, ...extraThreads]) {
-    if (seenIds.has(entry.id)) continue;
-    seenIds.add(entry.id);
-    allThreads.push(entry);
-  }
+  const allThreads: readonly OpenBotArchivedThread[] =
+    pagedThreads !== null
+      ? pagedThreads
+      : agentFilter
+        ? snapshot.threads.filter((entry) => entry.agentId === agentFilter)
+        : snapshot.threads;
 
   const exec = async (input: OpenBotArchivedThreadsAction) => {
     setBusy(true);
@@ -128,29 +128,43 @@ export function BotArchivedThreads({ environmentId }: { readonly environmentId: 
     }
   };
 
-  const handleLoadMore = async () => {
-    const last = allThreads[allThreads.length - 1];
-    if (!last) return;
+  const loadList = async (nextAgentId: string, append: boolean) => {
+    const existing = append
+      ? (pagedThreads ??
+        (nextAgentId
+          ? snapshot.threads.filter((entry) => entry.agentId === nextAgentId)
+          : snapshot.threads))
+      : [];
+    const last = existing[existing.length - 1];
     const res = await exec({
       _tag: "list",
-      before: { updatedAt: last.updatedAt, threadId: last.threadId },
+      ...(nextAgentId ? { agentId: nextAgentId } : {}),
+      ...(append && last ? { before: { updatedAt: last.updatedAt, threadId: last.threadId } } : {}),
       limit: 25,
     });
     if (res && res._tag === "listed") {
-      setExtraThreads((prev) => [...prev, ...res.tasks]);
+      setPagedThreads(append ? [...existing, ...res.tasks] : res.tasks);
       setHasMore(res.hasMore);
     }
+  };
+
+  const handleLoadMore = async () => {
+    await loadList(agentFilter, true);
   };
 
   const handleRunSweep = async () => {
     const res = await exec({ _tag: "runSweep" });
     if (res && res._tag === "swept") {
+      setPagedThreads(null);
       Dialog.alert(
         m(msg("Auto-archive sweep")),
         m(msg`Archived ${{ count: res.archivedIds.length }} idle threads.`),
       );
     }
   };
+
+  const canLoadMore =
+    pagedThreads !== null ? hasMore : snapshot.totalCount > snapshot.threads.length;
 
   return (
     <View className="gap-4">
@@ -216,6 +230,33 @@ export function BotArchivedThreads({ environmentId }: { readonly environmentId: 
 
       <SettingsSection title={m(msg`Archived threads (${{ count: snapshot.totalCount }})`)}>
         <View className="gap-2.5 px-4 py-3">
+          {bots.length > 0 ? (
+            <View className="flex-row flex-wrap gap-1.5">
+              <Button
+                size="compact"
+                tone={agentFilter === "" ? "primary" : "secondary"}
+                disabled={busy}
+                label={m(msg("All bots"))}
+                onPress={() => {
+                  setAgentFilter("");
+                  void loadList("", false);
+                }}
+              />
+              {bots.map((bot) => (
+                <Button
+                  key={bot.id}
+                  size="compact"
+                  tone={agentFilter === bot.id ? "primary" : "secondary"}
+                  disabled={busy}
+                  label={bot.name}
+                  onPress={() => {
+                    setAgentFilter(bot.id);
+                    void loadList(bot.id, false);
+                  }}
+                />
+              ))}
+            </View>
+          ) : null}
           {allThreads.length === 0 ? (
             <Text className="text-xs text-foreground-muted">{m(msg("No archived threads."))}</Text>
           ) : (
@@ -234,7 +275,17 @@ export function BotArchivedThreads({ environmentId }: { readonly environmentId: 
                     label={m(msg("Restore"))}
                     disabled={!canOperate || busy}
                     onPress={() =>
-                      void exec({ _tag: "restore", taskId: entry.id, threadId: entry.threadId })
+                      void exec({
+                        _tag: "restore",
+                        taskId: entry.id,
+                        threadId: entry.threadId,
+                      }).then((res) => {
+                        if (res) {
+                          setPagedThreads((prev) =>
+                            prev ? prev.filter((item) => item.id !== entry.id) : prev,
+                          );
+                        }
+                      })
                     }
                   />
                   <Button
@@ -253,6 +304,12 @@ export function BotArchivedThreads({ environmentId }: { readonly environmentId: 
                             _tag: "delete",
                             taskId: entry.id,
                             threadId: entry.threadId,
+                          }).then((res) => {
+                            if (res) {
+                              setPagedThreads((prev) =>
+                                prev ? prev.filter((item) => item.id !== entry.id) : prev,
+                              );
+                            }
                           }),
                       });
                     }}
@@ -261,7 +318,7 @@ export function BotArchivedThreads({ environmentId }: { readonly environmentId: 
               </View>
             ))
           )}
-          {hasMore && allThreads.length < snapshot.totalCount ? (
+          {canLoadMore ? (
             <Button
               size="compact"
               tone="secondary"

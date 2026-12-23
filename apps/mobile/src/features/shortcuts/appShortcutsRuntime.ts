@@ -13,15 +13,21 @@ import {
   saveRecentThreadShortcuts,
   type RecentThreadShortcut,
 } from "../../persistence/imperative";
+import type { QuickActionKind } from "../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreadShells } from "../../state/threads";
 import {
   activeThreadRef,
   buildShortcutActions,
+  DEFAULT_QUICK_ACTION_KINDS,
+  QUICK_ACTION_KINDS,
+  QUICK_ACTION_LIMIT,
   shortcutHref,
   withRecentThreadShortcut,
   type OpenBotShortcutTarget,
 } from "./appShortcuts";
+
+export { DEFAULT_QUICK_ACTION_KINDS, QUICK_ACTION_KINDS, QUICK_ACTION_LIMIT };
 
 export interface RecentThreadShortcutsDependencies {
   readonly load: () => Promise<ReadonlyArray<RecentThreadShortcut>>;
@@ -148,6 +154,7 @@ export function recordAppShortcutNavigationState(state: NavigationState): void {
 }
 
 let openbotTargetsReader: (() => ReadonlyArray<OpenBotShortcutTarget>) | null = null;
+let quickActionKindsReader: (() => ReadonlyArray<QuickActionKind> | undefined) | null = null;
 let openbotShortcutActionHandler:
   | ((action: QuickActions.Action, navigate: (href: string) => void) => boolean)
   | null = null;
@@ -157,6 +164,12 @@ export function registerOpenBotShortcutTargetsReader(
   reader: (() => ReadonlyArray<OpenBotShortcutTarget>) | null,
 ): void {
   openbotTargetsReader = reader;
+}
+
+export function registerQuickActionKindsReader(
+  reader: (() => ReadonlyArray<QuickActionKind> | undefined) | null,
+): void {
+  quickActionKindsReader = reader;
 }
 
 export function registerOpenBotShortcutActionHandler(
@@ -233,7 +246,12 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
     save: saveRecentThreadShortcuts,
     publish: async (list) =>
       QuickActions.setItems(
-        buildShortcutActions(list, await getMessages(), openbotTargetsReader?.() ?? []),
+        buildShortcutActions(
+          list,
+          await getMessages(),
+          openbotTargetsReader?.() ?? [],
+          quickActionKindsReader?.(),
+        ),
       ),
   });
   installedRecents = recents;

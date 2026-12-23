@@ -10,6 +10,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { CompactVoiceWaveform, ComposerDictationError } from "./ComposerDictationControl";
+import { VoiceCallEdgeTab, useVoiceCallEdgeTabVisible } from "./VoiceCallEdgeTab";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
@@ -21,7 +22,9 @@ const ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
 export function GlobalVoiceInputControl(props: { readonly children: ReactNode }) {
   const voice = useGlobalVoiceInput();
   const resolveMessage = useMessages();
+  const callEdgeTabVisible = useVoiceCallEdgeTabVisible();
   const visible =
+    !callEdgeTabVisible &&
     resolveVoiceComposerPresentation(voice.state, resolveMessage).statusLabel !== null &&
     !voice.ownerFocused;
   const pill = visible ? <EdgeDictationPill /> : null;
@@ -29,6 +32,7 @@ export function GlobalVoiceInputControl(props: { readonly children: ReactNode })
     <>
       <View className="flex-1">{props.children}</View>
       {pill && Platform.OS === "ios" ? <FullWindowOverlay>{pill}</FullWindowOverlay> : pill}
+      <VoiceCallEdgeTab />
     </>
   );
 }

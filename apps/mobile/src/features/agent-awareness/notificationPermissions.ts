@@ -5,6 +5,7 @@ import { Platform } from "react-native";
 import { getMessages, msg } from "gt-react-native";
 
 import { markedTextEnglish, type MarkedText } from "@t3tools/client-runtime/errors";
+import { ensureOpenBotAndroidNotificationChannels } from "../openbot/openbotNotificationSounds";
 
 export type NotificationPermissionResult =
   | { readonly type: "unsupported" }
@@ -57,6 +58,10 @@ export const requestAgentNotificationPermission: Effect.Effect<
           name: m(msg("Agent alerts")),
           importance: Notifications.AndroidImportance.HIGH,
         }),
+      catch: (cause) => new NotificationPermissionRequestError({ cause }),
+    });
+    yield* Effect.tryPromise({
+      try: () => ensureOpenBotAndroidNotificationChannels(m),
       catch: (cause) => new NotificationPermissionRequestError({ cause }),
     });
   }

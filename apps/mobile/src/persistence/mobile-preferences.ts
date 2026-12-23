@@ -132,6 +132,36 @@ const ThreadProject = Schema.Struct({
 });
 const isThreadProject = Schema.is(ThreadProject);
 
+export const MotionPreferencesSchema = Schema.Struct({
+  allAnimations: Schema.Boolean,
+  agentFaces: Schema.Boolean,
+  composerResize: Schema.Boolean,
+  textReveal: Schema.Boolean,
+  searchTransitions: Schema.Boolean,
+});
+export type MotionPreferences = typeof MotionPreferencesSchema.Type;
+const isMotionPreferences = Schema.is(MotionPreferencesSchema);
+
+export const QuickActionKindSchema = Schema.Literals([
+  "latestChat",
+  "secondChat",
+  "schedule",
+  "search",
+  "share",
+  "support",
+]);
+export type QuickActionKind = typeof QuickActionKindSchema.Type;
+const isQuickActionKind = Schema.is(QuickActionKindSchema);
+
+export const RatingAskRecordSchema = Schema.Struct({
+  days: Schema.Array(Schema.String),
+  firstUse: Schema.NullOr(Schema.Number),
+  lastAsked: Schema.NullOr(Schema.Number),
+  done: Schema.Boolean,
+});
+export type RatingAskRecord = typeof RatingAskRecordSchema.Type;
+const isRatingAskRecord = Schema.is(RatingAskRecordSchema);
+
 export interface Preferences {
   readonly readAloud?: ReadAloudSettings;
   readonly navigationTabOrder?: readonly string[];
@@ -174,8 +204,18 @@ export interface Preferences {
   readonly composerEnterBehavior?: ComposerEnterBehavior;
   readonly followUpBehavior?: FollowUpBehavior;
   readonly reviewDefaultSection?: ReviewDefaultSection;
+  /** Unset means on: general haptic feedback across the app. */
+  readonly hapticsEnabled?: boolean;
   /** Unset means off: haptic ticks stay silent until opted in. */
   readonly streamingHapticsEnabled?: boolean;
+  /** Per-feature animation toggles; unset fields default to enabled. */
+  readonly motionPreferences?: MotionPreferences;
+  /** Selected home-screen quick action kinds (up to 4). */
+  readonly quickActionKinds?: ReadonlyArray<QuickActionKind>;
+  /** Selected alternate app icon color id. */
+  readonly appIconColor?: string;
+  /** Eligibility state for the in-app rating prompt. */
+  readonly ratingAsk?: RatingAskRecord;
   /** Unset means on: attached images scale down to 2000px on the longest edge unless turned off. */
   readonly resizeImageAttachments?: boolean;
   /** The client `language` setting: a locale code or "system". Unset means English. */
@@ -301,7 +341,12 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     composerEnterBehavior?: ComposerEnterBehavior;
     followUpBehavior?: FollowUpBehavior;
     reviewDefaultSection?: ReviewDefaultSection;
+    hapticsEnabled?: boolean;
     streamingHapticsEnabled?: boolean;
+    motionPreferences?: MotionPreferences;
+    quickActionKinds?: ReadonlyArray<QuickActionKind>;
+    appIconColor?: string;
+    ratingAsk?: RatingAskRecord;
     resizeImageAttachments?: boolean;
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
@@ -472,8 +517,23 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   ) {
     preferences.reviewDefaultSection = parsed.reviewDefaultSection;
   }
+  if (typeof parsed.hapticsEnabled === "boolean") {
+    preferences.hapticsEnabled = parsed.hapticsEnabled;
+  }
   if (typeof parsed.streamingHapticsEnabled === "boolean") {
     preferences.streamingHapticsEnabled = parsed.streamingHapticsEnabled;
+  }
+  if (isMotionPreferences(parsed.motionPreferences)) {
+    preferences.motionPreferences = parsed.motionPreferences;
+  }
+  if (Array.isArray(parsed.quickActionKinds)) {
+    preferences.quickActionKinds = parsed.quickActionKinds.filter(isQuickActionKind).slice(0, 4);
+  }
+  if (typeof parsed.appIconColor === "string" && parsed.appIconColor.length > 0) {
+    preferences.appIconColor = parsed.appIconColor;
+  }
+  if (isRatingAskRecord(parsed.ratingAsk)) {
+    preferences.ratingAsk = parsed.ratingAsk;
   }
   if (typeof parsed.resizeImageAttachments === "boolean") {
     preferences.resizeImageAttachments = parsed.resizeImageAttachments;

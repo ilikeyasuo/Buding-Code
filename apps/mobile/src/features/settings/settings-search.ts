@@ -61,6 +61,12 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`work log`,
     msg({ context: "settings search keyword" })`zen`,
     msg({ context: "settings search keyword" })`final answers only`,
+    msg({ context: "settings search keyword" })`app icon`,
+    msg({ context: "settings search keyword" })`icon color`,
+    msg({ context: "settings search keyword" })`animations`,
+    msg({ context: "settings search keyword" })`reduced motion`,
+    msg({ context: "settings search keyword" })`quick actions`,
+    msg({ context: "settings search keyword" })`home screen shortcuts`,
   ],
   SettingsThreadRows: [
     msg("Swipe actions"),
@@ -238,6 +244,9 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`privacy`,
     msg({ context: "settings search keyword" })`terms`,
     msg({ context: "settings search keyword" })`open source licenses`,
+    msg({ context: "settings search keyword" })`support log`,
+    msg({ context: "settings search keyword" })`rate app`,
+    msg({ context: "settings search keyword" })`review`,
   ],
 } satisfies Partial<Record<SettingsPageTarget | "account", readonly (string | Msg)[]>>;
 const termsById: ReadonlyMap<string, readonly (string | Msg)[]> = new Map(

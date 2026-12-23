@@ -31,7 +31,7 @@ import {
   serializeAssistantCitation,
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
-import { leadingAddress } from "@t3tools/shared/chat-tag-references";
+import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-tag-references";
 import { resolveComposerChipRange } from "@t3tools/shared/composerInlineTokens";
 import {
   flattenThemeColor,
@@ -135,6 +135,8 @@ import { useThreadContentInsets } from "../thread/embedWidth.ts";
 import { readAloudController } from "../voice/ReadAloud.tsx";
 import { useVoiceConversation, VoiceConversationBar } from "../voice/VoiceConversation.tsx";
 import { resolveVoiceComposerPresentation } from "../voice/voiceInputPresentation.ts";
+import { BotSafeModeBanner } from "./BotSafeModeBanner.tsx";
+import { ChannelSearchBar } from "./ChannelSearchBar.tsx";
 import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars.tsx";
 import { OpenBotChannelRequests } from "./OpenBotChannelRequests.tsx";
 import {
@@ -156,6 +158,8 @@ import {
   type DisplayChannelRow,
 } from "./OpenBotChannelTimeline.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
+import { enqueueOpenBotChannelMessage } from "./openbotChannelOutbox.ts";
+import { OpenBotChannelOutboxStrip } from "./OpenBotChannelOutboxStrip.tsx";
 
 type Navigation = StackNavigationProp<SettingsRoutes>;
 
@@ -182,6 +186,7 @@ type ChannelListRows = {
     readonly waits: ReadonlyArray<ReactNode> | undefined;
     readonly decisionRoutes: Readonly<Record<string, OpenBotChannelDecisionRoute>> | undefined;
     readonly unreadFromId: string | null;
+    readonly searchMatch: "active" | "match" | undefined;
     readonly archived: boolean;
     readonly actions: ChannelTimelineActions;
   };
@@ -231,6 +236,7 @@ const channelListRenderers: ListRenderers<ChannelListRows> = {
       waits={item.data.waits}
       decisionRoutes={item.data.decisionRoutes}
       unreadFromId={item.data.unreadFromId}
+      searchMatch={item.data.searchMatch}
       archived={item.data.archived}
       actions={item.data.actions}
     />
@@ -261,6 +267,7 @@ const sameChannelRow = (
   left.data.waits === right.data.waits &&
   left.data.decisionRoutes === right.data.decisionRoutes &&
   left.data.unreadFromId === right.data.unreadFromId &&
+  left.data.searchMatch === right.data.searchMatch &&
   left.data.archived === right.data.archived &&
   left.data.actions === right.data.actions;
 
@@ -352,6 +359,10 @@ function ChannelView(props: {
     readonly key: string;
     readonly nonce: number;
   } | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIndex, setSearchIndex] = useState(0);
+  const [searchFocusRequestId, setSearchFocusRequestId] = useState(0);
   const [expandedRoutineGroups, setExpandedRoutineGroups] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -424,6 +435,41 @@ function ChannelView(props: {
     }
     return next;
   }, [foldedRows, expandedRoutineGroups]);
+  const searchTerms = useMemo(
+    () => (searchOpen ? searchQuery.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean) : []),
+    [searchOpen, searchQuery],
+  );
+  const searchMatchKeys = useMemo(
+    () =>
+      searchTerms.length === 0
+        ? []
+        : rawRows.flatMap((row) => {
+            if (row.kind === "day" || row.kind === "routing" || row.kind === "reset") return [];
+            const haystack =
+              `${row.entry.author.name} ${expandChatTagReferences(row.entry.message.text)}`.toLocaleLowerCase();
+            return searchTerms.every((term) => haystack.includes(term)) ? [row.key] : [];
+          }),
+    [rawRows, searchTerms],
+  );
+  const clampedSearchIndex =
+    searchMatchKeys.length > 0
+      ? ((searchIndex % searchMatchKeys.length) + searchMatchKeys.length) % searchMatchKeys.length
+      : 0;
+  const activeSearchMatchId =
+    searchOpen && searchMatchKeys.length > 0 ? (searchMatchKeys[clampedSearchIndex] ?? null) : null;
+  const searchMatchIds = useMemo(
+    () => (searchOpen && searchMatchKeys.length > 0 ? new Set(searchMatchKeys) : undefined),
+    [searchOpen, searchMatchKeys],
+  );
+  const openSearch = () => {
+    setSearchOpen(true);
+    setSearchFocusRequestId((current) => current + 1);
+  };
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchQuery("");
+    setSearchIndex(0);
+  };
   const latestRowsRef = useRef(rows);
   const latestAllMessagesRef = useRef(allMessages);
   const latestOlderCursorRef = useRef(olderCursor);
@@ -438,6 +484,28 @@ function ChannelView(props: {
     latestPageTasksRef.current = page.tasks;
     latestLoadingOlderRef.current = loadingOlder;
   });
+  useEffect(() => {
+    if (!activeSearchMatchId) return;
+    const direct = latestRowsRef.current.find((row) => row.key === activeSearchMatchId);
+    if (direct) {
+      pendingJumpMessageIdRef.current = null;
+      setJumpTarget((prev) => ({ key: activeSearchMatchId, nonce: (prev?.nonce ?? 0) + 1 }));
+      return;
+    }
+    const group = latestRowsRef.current.find(
+      (row) =>
+        row.kind === "routine-group" && row.items.some((item) => item.key === activeSearchMatchId),
+    );
+    if (group) {
+      pendingJumpMessageIdRef.current = activeSearchMatchId;
+      setExpandedRoutineGroups((prev) => {
+        if (prev.has(group.key)) return prev;
+        const next = new Set(prev);
+        next.add(group.key);
+        return next;
+      });
+    }
+  }, [activeSearchMatchId]);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -498,32 +566,17 @@ function ChannelView(props: {
     });
   };
   const onSend = async (text: string, attachments: ReadonlyArray<ChatAttachment>) => {
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      serverEnvironment.sendOpenBotChannelMessage,
-      {
-        environmentId,
-        input: {
-          channelId: channel.id,
-          text,
-          recipientAgentId: leadingAddress(text).mentions[0]?.id ?? null,
-          replyToMessageId: replyTo?.id ?? null,
-          attachments,
-        },
-      },
-    );
-    if (reportOpenBotFailure(m(msg("Could not send the message.")), result, m)) return false;
-    if (result._tag !== "Success") return false;
+    enqueueOpenBotChannelMessage({
+      environmentId,
+      channelId: channel.id,
+      channelName: channel.name,
+      text,
+      recipientAgentId: leadingAddress(text).mentions[0]?.id ?? null,
+      replyToMessageId: replyTo?.id ?? null,
+      attachments,
+    });
     setReplyTo(null);
     setJumpTarget(null);
-    void syncOpenBotLiveActivity({
-      environmentId,
-      kind: "channel",
-      targetId: channel.id,
-      targetName: channel.name,
-      statusText: m(msg`Working in #${{ channel: channel.name }}`),
-      phase: "starting",
-    });
     return true;
   };
   const onTask = async (
@@ -932,6 +985,18 @@ function ChannelView(props: {
       });
     } else {
       for (const row of rows) {
+        const isRoutineGroup = row.kind === "routine-group";
+        const groupHasActive =
+          isRoutineGroup && row.items.some((item) => activeSearchMatchId === item.key);
+        const groupHasMatch =
+          isRoutineGroup && row.items.some((item) => searchMatchIds?.has(item.key) === true);
+        const isActive = activeSearchMatchId === row.key || groupHasActive;
+        const isMatch = isActive || searchMatchIds?.has(row.key) === true || groupHasMatch;
+        const searchMatch: "active" | "match" | undefined = isActive
+          ? "active"
+          : isMatch
+            ? "match"
+            : undefined;
         items.push({
           type: "row",
           key: row.key,
@@ -943,6 +1008,7 @@ function ChannelView(props: {
             waits: waits.get(row.key),
             decisionRoutes: page.decisionRoutes,
             unreadFromId,
+            searchMatch,
             archived: channel.archived,
             actions: timelineActions,
           },
@@ -975,6 +1041,7 @@ function ChannelView(props: {
       }
     }
   }, [
+    activeSearchMatchId,
     allMessages,
     bots,
     channel,
@@ -986,6 +1053,7 @@ function ChannelView(props: {
     olderCursor,
     page.decisionRoutes,
     rows,
+    searchMatchIds,
     theme.foreground,
     theme.secondary,
     threadRef,
@@ -1440,11 +1508,16 @@ function ChannelView(props: {
       <NavigationBar
         minimization="automatic"
         title={{ text: channel.name, subtitle }}
-        actions={
-          channel.archived
-            ? undefined
-            : {
-                items: [
+        actions={{
+          items: [
+            {
+              id: "search",
+              title: m(msg("Search messages")),
+              systemImage: "magnifyingglass",
+            },
+            ...(channel.archived
+              ? []
+              : [
                   ...(members.length > 0
                     ? [
                         {
@@ -1484,69 +1557,105 @@ function ChannelView(props: {
                       ]
                     : []),
                   { id: "settings", title: m(msg("Channel settings")), systemImage: "gearshape" },
-                ],
-                onSelect: (id) => {
-                  if (id === "turn-thinking") {
-                    openChannelThinkingSheet({
-                      steps: workingSteps,
-                      commentary: commentaryMessages,
-                      nameOf,
-                    });
-                    return;
-                  }
-                  if (id === "memory-changes") {
-                    openMemoryChangesSheet({
-                      environmentId,
-                      agents: members.map((member) => ({ id: member.id, name: member.name })),
-                    });
-                    return;
-                  }
-                  if (id === "context-usage") {
-                    openContextUsageSheet({
-                      environmentId,
-                      agents: members.map((member) => ({ id: member.id, name: member.name })),
-                      channelId: channel.id,
-                    });
-                    return;
-                  }
-                  if (id === "side-question") {
-                    openSideQuestionSheet({
-                      environmentId,
-                      agents: members.map((member) => ({ id: member.id, name: member.name })),
-                      channelId: channel.id,
-                    });
-                    return;
-                  }
-                  if (id === "queue") {
-                    openChannelQueueSheet({
-                      environmentId,
-                      agents: members.map((member) => ({ id: member.id, name: member.name })),
-                      tasks: queuedTasks,
-                      waits: page.waits ?? [],
-                      nameOf,
-                      stopping,
-                      onStopTask: (taskId) => void stop([taskId]),
-                      onContinueTask: (taskId) => void onTask(taskId, "resume"),
-                      onJumpToMessage: triggerJumpToMessage,
-                    });
-                    return;
-                  }
-                  if (id === "pins") {
-                    openChannelPinsSheet({
-                      pinnedMessages,
-                      onJumpToMessage: triggerJumpToMessage,
-                      onUnpin: unpinMessage,
-                    });
-                    return;
-                  }
-                  if (id === "settings") {
-                    navigation.push("OpenBotChannelSettings", {
-                      environmentId,
-                      channelId: channel.id,
-                    });
-                  }
-                },
-              }
+                ]),
+          ],
+          onSelect: (id) => {
+            if (id === "search") {
+              openSearch();
+              return;
+            }
+            if (id === "turn-thinking") {
+              openChannelThinkingSheet({
+                steps: workingSteps,
+                commentary: commentaryMessages,
+                nameOf,
+              });
+              return;
+            }
+            if (id === "memory-changes") {
+              openMemoryChangesSheet({
+                environmentId,
+                agents: members.map((member) => ({ id: member.id, name: member.name })),
+              });
+              return;
+            }
+            if (id === "context-usage") {
+              openContextUsageSheet({
+                environmentId,
+                agents: members.map((member) => ({ id: member.id, name: member.name })),
+                channelId: channel.id,
+              });
+              return;
+            }
+            if (id === "side-question") {
+              openSideQuestionSheet({
+                environmentId,
+                agents: members.map((member) => ({ id: member.id, name: member.name })),
+                channelId: channel.id,
+              });
+              return;
+            }
+            if (id === "queue") {
+              openChannelQueueSheet({
+                environmentId,
+                agents: members.map((member) => ({ id: member.id, name: member.name })),
+                tasks: queuedTasks,
+                waits: page.waits ?? [],
+                nameOf,
+                stopping,
+                onStopTask: (taskId) => void stop([taskId]),
+                onContinueTask: (taskId) => void onTask(taskId, "resume"),
+                onJumpToMessage: triggerJumpToMessage,
+              });
+              return;
+            }
+            if (id === "pins") {
+              openChannelPinsSheet({
+                pinnedMessages,
+                onJumpToMessage: triggerJumpToMessage,
+                onUnpin: unpinMessage,
+              });
+              return;
+            }
+            if (id === "settings") {
+              navigation.push("OpenBotChannelSettings", {
+                environmentId,
+                channelId: channel.id,
+              });
+            }
+          },
+        }}
+      />
+
+      <ChannelTopChrome
+        environmentId={environmentId}
+        left={contentSides.left + 16}
+        right={contentSides.right + 16}
+        searchOpen={searchOpen}
+        searchQuery={searchQuery}
+        currentIndex={clampedSearchIndex}
+        totalMatches={searchMatchKeys.length}
+        focusRequestId={searchFocusRequestId}
+        onQueryChange={(next) => {
+          setSearchQuery(next);
+          setSearchIndex(0);
+        }}
+        onPrevious={() => {
+          if (searchMatchKeys.length === 0) return;
+          setSearchIndex(
+            (current) => (current - 1 + searchMatchKeys.length) % searchMatchKeys.length,
+          );
+        }}
+        onNext={() => {
+          if (searchMatchKeys.length === 0) return;
+          setSearchIndex((current) => (current + 1) % searchMatchKeys.length);
+        }}
+        onCloseSearch={closeSearch}
+        onOpenAdminPolicies={() =>
+          navigation.push("OpenBotSection", {
+            environmentId,
+            section: "policies",
+          })
         }
       />
 
@@ -1615,6 +1724,79 @@ function ChannelView(props: {
         />
       )}
     </KeyboardInset>
+  );
+}
+
+/**
+ * Renders Safe Mode banner and in-channel search bar right below the native NavigationBar,
+ * subscribing to top safe-area insets only while at least one of them is visible so normal
+ * timeline scrolling never re-renders on navigation-bar minimization frames.
+ */
+function ChannelTopChrome(props: {
+  readonly environmentId: EnvironmentId;
+  readonly left: number;
+  readonly right: number;
+  readonly searchOpen: boolean;
+  readonly searchQuery: string;
+  readonly currentIndex: number;
+  readonly totalMatches: number;
+  readonly focusRequestId: number;
+  readonly onQueryChange: (query: string) => void;
+  readonly onPrevious: () => void;
+  readonly onNext: () => void;
+  readonly onCloseSearch: () => void;
+  readonly onOpenAdminPolicies: () => void;
+}) {
+  const accessResult = useAtomValue(
+    serverEnvironment.openbotAccess({ environmentId: props.environmentId, input: {} }),
+  );
+  const safeModeActive = AsyncResult.isSuccess(accessResult) && accessResult.value.safeMode.active;
+  if (!safeModeActive && !props.searchOpen) return null;
+  return <ChannelTopChromeContent {...props} />;
+}
+
+function ChannelTopChromeContent(props: {
+  readonly environmentId: EnvironmentId;
+  readonly left: number;
+  readonly right: number;
+  readonly searchOpen: boolean;
+  readonly searchQuery: string;
+  readonly currentIndex: number;
+  readonly totalMatches: number;
+  readonly focusRequestId: number;
+  readonly onQueryChange: (query: string) => void;
+  readonly onPrevious: () => void;
+  readonly onNext: () => void;
+  readonly onCloseSearch: () => void;
+  readonly onOpenAdminPolicies: () => void;
+}) {
+  const topInset = useSafeArea("top").top;
+  return (
+    <View
+      layout={{
+        gap: 8,
+        paddingTop: topInset + 8,
+        paddingLeft: props.left,
+        paddingRight: props.right,
+        paddingBottom: 6,
+      }}
+    >
+      <BotSafeModeBanner
+        environmentId={props.environmentId}
+        onOpenAdminPolicies={props.onOpenAdminPolicies}
+      />
+      <ChannelSearchBar
+        open={props.searchOpen}
+        query={props.searchQuery}
+        currentIndex={props.currentIndex}
+        totalMatches={props.totalMatches}
+        focusRequestId={props.focusRequestId}
+        onQueryChange={props.onQueryChange}
+        onPrevious={props.onPrevious}
+        onNext={props.onNext}
+        onClose={props.onCloseSearch}
+      />
+    </View>
   );
 }
 
@@ -2331,6 +2513,7 @@ function ChannelComposer(props: {
 
   return (
     <View layout={outerLayout}>
+      <OpenBotChannelOutboxStrip environmentId={environmentId} channelId={channel.id} />
       {props.accessory}
       {showMentionPopover && hasMentionMatches ? (
         <View

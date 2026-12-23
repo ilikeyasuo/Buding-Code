@@ -24,17 +24,23 @@ import {
   LicensesScreen,
 } from "./AboutScreens.tsx";
 import { AddEnvironmentScreen } from "./AddEnvironmentScreen.tsx";
+import { AnimationsScreen } from "./AnimationsScreen.tsx";
 import { AppearanceScreen } from "./AppearanceScreen.tsx";
+import { AppIconScreen } from "./AppIconScreen.tsx";
 import { ArchiveScreen } from "./ArchiveScreen.tsx";
 import { ConnectOnboardingScreen } from "./ConnectOnboardingScreen.tsx";
 import { EnvironmentScreen } from "./EnvironmentScreen.tsx";
 import { EnvironmentsScreen } from "./EnvironmentsScreen.tsx";
+import { HapticsScreen } from "./HapticsScreen.tsx";
 import { LabsScreen } from "./LabsScreen.tsx";
 import { NavigationTabsScreen } from "./NavigationTabsScreen.tsx";
 import { NotificationsScreen } from "./NotificationsScreen.tsx";
 import { ChatScreen, GeneralScreen, KeyboardScreen, LanguageScreen } from "./PreferencePages.tsx";
 import { ProjectScreen, ProjectsScreen } from "./ProjectsScreen.tsx";
 import { ProvidersScreen } from "./ProvidersScreen.tsx";
+import { QuickActionsScreen } from "./QuickActionsScreen.tsx";
+import { RateAppScreen } from "../rating-ask/RateAppScreen.tsx";
+import { SupportLogScreen } from "../support/SupportLogScreen.tsx";
 import { ScheduledTaskBranchScreen, ScheduledTaskThreadScreen } from "./ScheduledTaskPickers.tsx";
 import { ScheduledTaskScreen, ScheduledTasksScreen } from "./ScheduledTasksScreen.tsx";
 import { OpenBotBotScreen } from "../openbot/OpenBotBotScreen.tsx";
@@ -75,6 +81,12 @@ const StandardNotificationsScreen = standardSettings(NotificationsScreen);
 const StandardGeneralScreen = standardSettings(GeneralScreen);
 const StandardLanguageScreen = standardSettings(LanguageScreen);
 const StandardAppearanceScreen = standardSettings(AppearanceScreen);
+const StandardAppIconScreen = standardSettings(AppIconScreen);
+const StandardHapticsScreen = standardSettings(HapticsScreen);
+const StandardAnimationsScreen = standardSettings(AnimationsScreen);
+const StandardQuickActionsScreen = standardSettings(QuickActionsScreen);
+const StandardSupportLogScreen = standardSettings(SupportLogScreen);
+const StandardRateAppScreen = standardSettings(RateAppScreen);
 const StandardThreadRowsScreen = standardSettings(ThreadRowsScreen);
 const StandardNavigationTabsScreen = standardSettings(NavigationTabsScreen);
 const StandardChatScreen = standardSettings(ChatScreen);
@@ -155,6 +167,26 @@ export function SettingsTab() {
         component={StandardAppearanceScreen}
         getId={() => "Appearance"}
         options={{ title: m(msg("Appearance")) }}
+      />
+      <SettingsStack.Screen
+        name="AppIcon"
+        component={StandardAppIconScreen}
+        options={{ title: m(msg("App Icon")) }}
+      />
+      <SettingsStack.Screen
+        name="Haptics"
+        component={StandardHapticsScreen}
+        options={{ title: m(msg("Haptics")) }}
+      />
+      <SettingsStack.Screen
+        name="Animations"
+        component={StandardAnimationsScreen}
+        options={{ title: m(msg("Animations")) }}
+      />
+      <SettingsStack.Screen
+        name="QuickActions"
+        component={StandardQuickActionsScreen}
+        options={{ title: m(msg("Quick Actions")) }}
       />
       <SettingsStack.Screen
         name="ThreadRows"
@@ -317,6 +349,16 @@ export function SettingsTab() {
         name="Diagnostics"
         component={StandardDiagnosticsScreen}
         options={{ title: m(msg("Diagnostics")) }}
+      />
+      <SettingsStack.Screen
+        name="SupportLog"
+        component={StandardSupportLogScreen}
+        options={{ title: m(msg("Support log")) }}
+      />
+      <SettingsStack.Screen
+        name="RateApp"
+        component={StandardRateAppScreen}
+        options={{ title: m(msg("Rate app")) }}
       />
       <SettingsStack.Screen
         name="Licenses"

@@ -326,6 +326,10 @@ export type SettingsRoutes = {
   General: undefined;
   Language: undefined;
   Appearance: undefined;
+  AppIcon: undefined;
+  Haptics: undefined;
+  Animations: undefined;
+  QuickActions: undefined;
   ThreadRows: undefined;
   NavigationTabs: undefined;
   Chat: undefined;
@@ -368,6 +372,8 @@ export type SettingsRoutes = {
   About: undefined;
   ClientStorage: undefined;
   Diagnostics: undefined;
+  SupportLog: undefined;
+  RateApp: undefined;
   Licenses: undefined;
   LicenseDetail: { readonly entryKey: string };
   Legal: undefined;

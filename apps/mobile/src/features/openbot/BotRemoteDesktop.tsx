@@ -263,6 +263,7 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
   >("connecting");
   const [statsOpen, setStatsOpen] = useState(false);
   const [webrtcStats, setWebrtcStats] = useState<WebRtcConnectionStats | null>(null);
+  const [keepAwake, setKeepAwake] = useState(true);
   const [useLoopbackProxy, setUseLoopbackProxy] = useState(() => isLoopbackViewerProxyAvailable());
   const [proxyState, setProxyState] = useState<{
     readonly url: string;
@@ -335,13 +336,23 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
     };
   }, [activeViewerUrl, viewMode, useLoopbackProxy]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the device screen awake and sets secure screen while an interactive remote desktop viewer is open
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the device screen awake while an interactive remote desktop viewer is open when enabled
   useEffect(() => {
-    if (!isViewerActive) return;
-    void activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => undefined);
-    void setOpenBotSecureScreen(true);
+    if (isViewerActive && keepAwake) {
+      void activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => undefined);
+    } else {
+      void deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
+    }
     return () => {
       void deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
+    };
+  }, [isViewerActive, keepAwake]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- enables the native privacy curtain while an interactive remote desktop viewer is open
+  useEffect(() => {
+    if (!isViewerActive) return;
+    void setOpenBotSecureScreen(true);
+    return () => {
       const { config } = appAtomRegistry.get(openbotAppLockAtom);
       void setOpenBotSecureScreen(config.enabled && (config.protectApp || config.privacyCurtain));
     };
@@ -770,6 +781,11 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
             label={m(msg("Require device unlock before viewing"))}
             value={requireUnlock}
             onValueChange={setRequireUnlock}
+          />
+          <SettingsSwitchRow
+            label={m(msg("Keep screen awake while viewing"))}
+            value={keepAwake}
+            onValueChange={setKeepAwake}
           />
           <SettingsSwitchRow
             label={m(msg("Route live stream via loopback proxy"))}

@@ -10,6 +10,7 @@ import {
   openbotAgentFilterKey,
   openbotNotificationFilterAtom,
   shouldNotifyForOpenBotAgent,
+  syncKnownHiddenOpenBotAgents,
 } from "./openbotNotificationFilter.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { serverEnvironment } from "../../state/server.ts";
@@ -61,6 +62,13 @@ export const openBotUnreadBadgeAtom = Atom.make((get): string | undefined => {
       get(serverEnvironment.openbotBotsLive({ environmentId, input: {} })),
       () => null,
     );
+    if (botList !== null) {
+      syncKnownHiddenOpenBotAgents(
+        environmentId,
+        botList.bots.filter((bot) => bot.hiddenAt != null).map((bot) => bot.id),
+        notificationFilter,
+      );
+    }
     const markers = AsyncResult.getOrElse(
       get(serverEnvironment.openbotUnread({ environmentId, input: {} })),
       () => emptyMarkers,

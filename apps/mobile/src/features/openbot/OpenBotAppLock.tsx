@@ -23,10 +23,13 @@ import {
   openbotAppLockAtom,
   openbotPinBlockedUntil,
   persistOpenBotLockConfig,
+  requiresOpenBotReauthForConfigChange,
+  requiresOpenBotReauthForPinChange,
   setOpenBotSecureScreen,
   shouldLockAfterAway,
   takeOpenBotAwayState,
   verifyOpenBotPinAsync,
+  type OpenBotAppLockConfig,
   type OpenBotBiometricKind,
   type OpenBotLockScope,
 } from "./openbotAppLockStore";
@@ -394,12 +397,21 @@ export function OpenBotAppLockSettings() {
   const m = useMessages();
   const state = useAtomValue(openbotAppLockAtom);
   const [configuringPin, setConfiguringPin] = useState(false);
+  const [pinReauthVerified, setPinReauthVerified] = useState(false);
   const [pinDraft, setPinDraft] = useState("");
   const [confirmDraft, setConfirmDraft] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
   const [savingPin, setSavingPin] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricKind, setBiometricKind] = useState<OpenBotBiometricKind>("none");
+  const [pendingChallenge, setPendingChallenge] = useState<{
+    readonly reason: string;
+    readonly apply: () => void | Promise<void>;
+  } | null>(null);
+  const [currentPinDraft, setCurrentPinDraft] = useState("");
+  const [verifyingChallenge, setVerifyingChallenge] = useState(false);
+  const [challengeError, setChallengeError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes native OS biometric hardware for settings toggle
   useEffect(() => {
@@ -414,13 +426,95 @@ export function OpenBotAppLockSettings() {
     };
   }, []);
 
+  const blockedUntil = openbotPinBlockedUntil(state.attempts, now);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ticks countdown clock while PIN lockout is active during re-auth
+  useEffect(() => {
+    if (blockedUntil === null || pendingChallenge === null) return;
+    const timer = setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [blockedUntil, pendingChallenge]);
+
   const { config } = state;
   const methodLabel = biometricLabelFor(biometricKind, m);
+  const canBiometricReauth = config.biometricEnabled && biometricAvailable;
+
+  const runProtectedChange = async (reason: string, apply: () => void | Promise<void>) => {
+    setPinError(null);
+    setChallengeError(null);
+    if (canBiometricReauth) {
+      const verified = await authenticateOpenBotBiometric(
+        reason,
+        config.pinHash !== null ? m(msg("Use PIN")) : m(msg("Cancel")),
+      );
+      if (verified) {
+        await apply();
+        return;
+      }
+      if (config.pinHash === null) {
+        setPinError(m(msg("Authentication required to change App Lock settings.")));
+        return;
+      }
+    }
+    if (config.pinHash !== null) {
+      setNow(Date.now());
+      setCurrentPinDraft("");
+      setChallengeError(null);
+      setPendingChallenge({ reason, apply });
+      return;
+    }
+    setPinError(m(msg("Authentication required to change App Lock settings.")));
+  };
+
+  const applyConfigChange = (nextConfig: OpenBotAppLockConfig, reason: string) => {
+    if (!requiresOpenBotReauthForConfigChange(config, nextConfig)) {
+      persistOpenBotLockConfig(appAtomRegistry, nextConfig);
+      return;
+    }
+    void runProtectedChange(reason, () => {
+      persistOpenBotLockConfig(appAtomRegistry, nextConfig);
+    });
+  };
+
+  const submitCurrentPinChallenge = async () => {
+    if (!pendingChallenge || verifyingChallenge) return;
+    const clean = currentPinDraft.trim();
+    if (clean.length < 4) {
+      setChallengeError(m(msg("Enter your current PIN.")));
+      return;
+    }
+    setVerifyingChallenge(true);
+    const attemptAt = Date.now();
+    setNow(attemptAt);
+    const outcome = await verifyOpenBotPinAsync(appAtomRegistry, clean, attemptAt).finally(() =>
+      setVerifyingChallenge(false),
+    );
+    setCurrentPinDraft("");
+    if (outcome === "unlocked") {
+      const action = pendingChallenge.apply;
+      setPendingChallenge(null);
+      setChallengeError(null);
+      await action();
+    } else if (outcome === "blocked") {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
+      setChallengeError(null);
+    } else {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
+      setChallengeError(m(msg("Incorrect current PIN.")));
+    }
+  };
 
   const toggleBiometricMethod = async () => {
     if (!biometricAvailable) return;
     if (config.biometricEnabled) {
-      persistOpenBotLockConfig(appAtomRegistry, { ...config, biometricEnabled: false });
+      applyConfigChange(
+        { ...config, biometricEnabled: false },
+        m(msg`Verify your identity to disable ${{ method: methodLabel }}`),
+      );
       return;
     }
     const verified = await authenticateOpenBotBiometric(
@@ -439,7 +533,33 @@ export function OpenBotAppLockSettings() {
     });
   };
 
+  const openPinEditor = () => {
+    if (configuringPin) {
+      setConfiguringPin(false);
+      setPinReauthVerified(false);
+      setPinDraft("");
+      setConfirmDraft("");
+      setPinError(null);
+      return;
+    }
+    if (!requiresOpenBotReauthForPinChange(config)) {
+      setPinReauthVerified(true);
+      setConfiguringPin(true);
+      setPinError(null);
+      return;
+    }
+    void runProtectedChange(m(msg("Verify your identity to change your PIN")), () => {
+      setPinReauthVerified(true);
+      setConfiguringPin(true);
+      setPinError(null);
+    });
+  };
+
   const savePin = async () => {
+    if (requiresOpenBotReauthForPinChange(config) && !pinReauthVerified) {
+      setPinError(m(msg("Verify your current PIN or biometrics before changing your PIN.")));
+      return;
+    }
     const clean = pinDraft.trim();
     if (!/^\d{4,6}$/.test(clean)) {
       setPinError(m(msg("PIN must be 4 to 6 digits.")));
@@ -458,10 +578,15 @@ export function OpenBotAppLockSettings() {
       pinLength: clean.length,
     });
     setConfiguringPin(false);
+    setPinReauthVerified(false);
     setPinDraft("");
     setConfirmDraft("");
     setPinError(null);
   };
+
+  const challengeRemainingSec = blockedUntil
+    ? Math.max(1, Math.ceil((blockedUntil - now) / 1000))
+    : 0;
 
   return (
     <SettingsSection title={m(msg("App Lock"))}>
@@ -480,13 +605,16 @@ export function OpenBotAppLockSettings() {
             label={config.enabled ? m(msg("Disable lock")) : m(msg("Enable lock"))}
             onPress={() => {
               if (config.enabled) {
-                persistOpenBotLockConfig(appAtomRegistry, { ...config, enabled: false });
+                applyConfigChange(
+                  { ...config, enabled: false },
+                  m(msg("Verify your identity to disable App Lock")),
+                );
               } else if (config.pinHash || (config.biometricEnabled && biometricAvailable)) {
                 persistOpenBotLockConfig(appAtomRegistry, { ...config, enabled: true });
               } else if (biometricAvailable) {
                 void toggleBiometricMethod();
               } else {
-                setConfiguringPin(true);
+                openPinEditor();
               }
             }}
           />
@@ -494,7 +622,7 @@ export function OpenBotAppLockSettings() {
             size="compact"
             tone="secondary"
             label={config.pinHash ? m(msg("Change PIN")) : m(msg("Set PIN"))}
-            onPress={() => setConfiguringPin((open) => !open)}
+            onPress={openPinEditor}
           />
           {biometricAvailable ? (
             <Button
@@ -517,6 +645,71 @@ export function OpenBotAppLockSettings() {
             />
           ) : null}
         </View>
+
+        {!configuringPin && pinError ? (
+          <Text className="text-xs text-danger-foreground">{pinError}</Text>
+        ) : null}
+
+        {pendingChallenge ? (
+          <View className="gap-2 rounded-xl border border-border-subtle bg-screen p-3">
+            <Text className="font-t3-medium text-xs text-foreground">
+              {pendingChallenge.reason}
+            </Text>
+            <TextInput
+              accessibilityLabel={m(msg("Current PIN"))}
+              placeholder={m(msg("Enter current PIN"))}
+              value={currentPinDraft}
+              onChangeText={setCurrentPinDraft}
+              keyboardType="number-pad"
+              secureTextEntry
+              maxLength={6}
+              editable={blockedUntil === null && !verifyingChallenge}
+              className="min-h-10 rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-foreground"
+            />
+            {blockedUntil ? (
+              <Text className="text-xs text-danger-foreground">
+                {m(msg`Try again in ${{ seconds: challengeRemainingSec }}s.`)}
+              </Text>
+            ) : challengeError ? (
+              <Text className="text-xs text-danger-foreground">{challengeError}</Text>
+            ) : null}
+            <View className="flex-row flex-wrap gap-2">
+              <Button
+                size="compact"
+                tone="primary"
+                disabled={verifyingChallenge || blockedUntil !== null}
+                label={verifyingChallenge ? m(msg("Verifying…")) : m(msg("Verify"))}
+                onPress={() => void submitCurrentPinChallenge()}
+              />
+              {canBiometricReauth ? (
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  disabled={verifyingChallenge}
+                  label={m(msg`Use ${{ method: methodLabel }}`)}
+                  onPress={() => {
+                    const challenge = pendingChallenge;
+                    setPendingChallenge(null);
+                    setCurrentPinDraft("");
+                    setChallengeError(null);
+                    void runProtectedChange(challenge.reason, challenge.apply);
+                  }}
+                />
+              ) : null}
+              <Button
+                size="compact"
+                tone="text"
+                disabled={verifyingChallenge}
+                label={m(msg("Cancel"))}
+                onPress={() => {
+                  setPendingChallenge(null);
+                  setCurrentPinDraft("");
+                  setChallengeError(null);
+                }}
+              />
+            </View>
+          </View>
+        ) : null}
 
         {configuringPin ? (
           <View className="gap-2 rounded-xl border border-border-subtle bg-screen p-3">
@@ -556,6 +749,7 @@ export function OpenBotAppLockSettings() {
                 label={m(msg("Cancel"))}
                 onPress={() => {
                   setConfiguringPin(false);
+                  setPinReauthVerified(false);
                   setPinDraft("");
                   setConfirmDraft("");
                   setPinError(null);
@@ -576,10 +770,10 @@ export function OpenBotAppLockSettings() {
                 tone={config.protectApp ? "primary" : "secondary"}
                 label={m(msg("Entire app"))}
                 onPress={() =>
-                  persistOpenBotLockConfig(appAtomRegistry, {
-                    ...config,
-                    protectApp: !config.protectApp,
-                  })
+                  applyConfigChange(
+                    { ...config, protectApp: !config.protectApp },
+                    m(msg("Verify your identity to turn off Entire App lock")),
+                  )
                 }
               />
               <Button
@@ -587,10 +781,10 @@ export function OpenBotAppLockSettings() {
                 tone={config.protectVault ? "primary" : "secondary"}
                 label={m(msg("Vault"))}
                 onPress={() =>
-                  persistOpenBotLockConfig(appAtomRegistry, {
-                    ...config,
-                    protectVault: !config.protectVault,
-                  })
+                  applyConfigChange(
+                    { ...config, protectVault: !config.protectVault },
+                    m(msg("Verify your identity to turn off Vault lock")),
+                  )
                 }
               />
               <Button
@@ -598,10 +792,10 @@ export function OpenBotAppLockSettings() {
                 tone={config.protectRemoteDesktop ? "primary" : "secondary"}
                 label={m(msg("Remote Desktop"))}
                 onPress={() =>
-                  persistOpenBotLockConfig(appAtomRegistry, {
-                    ...config,
-                    protectRemoteDesktop: !config.protectRemoteDesktop,
-                  })
+                  applyConfigChange(
+                    { ...config, protectRemoteDesktop: !config.protectRemoteDesktop },
+                    m(msg("Verify your identity to turn off Remote Desktop lock")),
+                  )
                 }
               />
               <Button
@@ -609,10 +803,10 @@ export function OpenBotAppLockSettings() {
                 tone={config.protectHub ? "primary" : "secondary"}
                 label={m(msg("OpenBot Hub"))}
                 onPress={() =>
-                  persistOpenBotLockConfig(appAtomRegistry, {
-                    ...config,
-                    protectHub: !config.protectHub,
-                  })
+                  applyConfigChange(
+                    { ...config, protectHub: !config.protectHub },
+                    m(msg("Verify your identity to turn off OpenBot Hub lock")),
+                  )
                 }
               />
             </View>
@@ -622,7 +816,10 @@ export function OpenBotAppLockSettings() {
               subtitle={m(msg("Blur app content on iOS and enable FLAG_SECURE on Android."))}
               value={config.privacyCurtain}
               onValueChange={(privacyCurtain) =>
-                persistOpenBotLockConfig(appAtomRegistry, { ...config, privacyCurtain })
+                applyConfigChange(
+                  { ...config, privacyCurtain },
+                  m(msg("Verify your identity to turn off the privacy curtain")),
+                )
               }
             />
 
@@ -630,7 +827,10 @@ export function OpenBotAppLockSettings() {
               label={m(msg("Lock when phone locks"))}
               value={config.lockWithPhone !== false}
               onValueChange={(lockWithPhone) =>
-                persistOpenBotLockConfig(appAtomRegistry, { ...config, lockWithPhone })
+                applyConfigChange(
+                  { ...config, lockWithPhone },
+                  m(msg("Verify your identity to turn off Lock when phone locks")),
+                )
               }
             />
 
@@ -645,10 +845,10 @@ export function OpenBotAppLockSettings() {
                   tone={config.lockAfterMs === entry.ms ? "primary" : "secondary"}
                   label={m(entry.label)}
                   onPress={() =>
-                    persistOpenBotLockConfig(appAtomRegistry, {
-                      ...config,
-                      lockAfterMs: entry.ms,
-                    })
+                    applyConfigChange(
+                      { ...config, lockAfterMs: entry.ms },
+                      m(msg("Verify your identity to extend the auto-lock timeout")),
+                    )
                   }
                 />
               ))}
@@ -658,9 +858,7 @@ export function OpenBotAppLockSettings() {
               <SettingsSwitchRow
                 label={m(msg`Unlock with ${{ method: biometricLabelFor(biometricKind, m) }}`)}
                 value={config.biometricEnabled}
-                onValueChange={(biometricEnabled) =>
-                  persistOpenBotLockConfig(appAtomRegistry, { ...config, biometricEnabled })
-                }
+                onValueChange={() => void toggleBiometricMethod()}
               />
             ) : null}
           </View>

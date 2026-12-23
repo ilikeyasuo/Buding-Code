@@ -3,13 +3,36 @@ import { type M, msg } from "gt-react-native";
 import type { NavigationState } from "@react-navigation/native";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 
+import type { QuickActionKind } from "../../persistence/mobile-preferences";
 import type { RecentThreadShortcut } from "../../persistence/imperative";
+
+export const QUICK_ACTION_KINDS: ReadonlyArray<QuickActionKind> = [
+  "latestChat",
+  "secondChat",
+  "schedule",
+  "search",
+  "share",
+  "support",
+];
+export const QUICK_ACTION_LIMIT = 4;
+export const DEFAULT_QUICK_ACTION_KINDS: ReadonlyArray<QuickActionKind> = [
+  "latestChat",
+  "schedule",
+  "search",
+  "support",
+];
 
 const MAX_RECENT_THREAD_SHORTCUTS = 3;
 const MAX_OPENBOT_SHORTCUTS = 2;
 
 const NEW_TASK_SHORTCUT_ID = "new-task";
 const NEW_TASK_SHORTCUT_HREF = "/new";
+const STATIC_SHORTCUT_HREFS = new Set([
+  NEW_TASK_SHORTCUT_HREF,
+  "/settings/scheduled-tasks",
+  "/settings/support-log",
+  "/settings/rate-app",
+]);
 
 const SHORTCUT_ICON = "shortcut_icon";
 
@@ -84,7 +107,7 @@ export function shortcutHref(action: Action): string | null {
     return null;
   }
 
-  return href === NEW_TASK_SHORTCUT_HREF ||
+  return STATIC_SHORTCUT_HREFS.has(href) ||
     THREAD_SHORTCUT_HREF_PATTERN.test(href) ||
     OPENBOT_SHORTCUT_HREF_PATTERN.test(href)
     ? href
@@ -114,7 +137,84 @@ export function buildShortcutActions(
   recents: ReadonlyArray<RecentThreadShortcut>,
   m: M,
   openbotTargets: ReadonlyArray<OpenBotShortcutTarget> = [],
+  kinds?: ReadonlyArray<QuickActionKind>,
 ): Action[] {
+  if (kinds !== undefined) {
+    const actions: Action[] = [];
+    const chatCandidates: Action[] = [
+      ...openbotTargets.map((target): Action => ({
+        id: `openbot:${openbotShortcutHref(target)}`,
+        title: target.kind === "channel" ? `#${target.title}` : target.title,
+        icon: SHORTCUT_ICON,
+        params: { href: openbotShortcutHref(target) },
+      })),
+      ...recents.map((thread): Action => ({
+        id: `thread:${threadShortcutHref(thread)}`,
+        title: threadShortcutLabel(thread, m),
+        icon: SHORTCUT_ICON,
+        params: { href: threadShortcutHref(thread) },
+      })),
+    ];
+    for (const kind of kinds) {
+      if (actions.length >= QUICK_ACTION_LIMIT) break;
+      switch (kind) {
+        case "latestChat": {
+          const first = chatCandidates[0];
+          if (first) {
+            actions.push(first);
+          } else {
+            actions.push({
+              id: NEW_TASK_SHORTCUT_ID,
+              title: m(msg("New task")),
+              icon: SHORTCUT_ICON,
+              params: { href: NEW_TASK_SHORTCUT_HREF },
+            });
+          }
+          break;
+        }
+        case "secondChat": {
+          const second = chatCandidates[1];
+          if (second) actions.push(second);
+          break;
+        }
+        case "schedule":
+          actions.push({
+            id: "quick:schedule",
+            title: m(msg("Schedule")),
+            icon: SHORTCUT_ICON,
+            params: { href: "/settings/scheduled-tasks" },
+          });
+          break;
+        case "search":
+          actions.push({
+            id: "quick:search",
+            title: m(msg("New task")),
+            icon: SHORTCUT_ICON,
+            params: { href: NEW_TASK_SHORTCUT_HREF },
+          });
+          break;
+        case "share":
+          actions.push({
+            id: "quick:share",
+            title: m(msg("Rate app")),
+            icon: SHORTCUT_ICON,
+            params: { href: "/settings/rate-app" },
+          });
+          break;
+        case "support":
+          actions.push({
+            id: "quick:support",
+            title: m(msg("Support log")),
+            subtitle: m(msg("Tell us what to make better")),
+            icon: SHORTCUT_ICON,
+            params: { href: "/settings/support-log" },
+          });
+          break;
+      }
+    }
+    return actions;
+  }
+
   const openbotActions = openbotTargets.slice(0, MAX_OPENBOT_SHORTCUTS).map((target): Action => ({
     id: `openbot:${openbotShortcutHref(target)}`,
     title: target.kind === "channel" ? `#${target.title}` : target.title,

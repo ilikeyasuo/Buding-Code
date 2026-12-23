@@ -20,6 +20,8 @@ public final class T3AppEvents: NSObject, UNUserNotificationCenterDelegate, @unc
   private var incomingShareListener: (any Callback<(), Void>)?
   private var tokenWaiters: [CheckedContinuation<String, Error>] = []
   private var suppressedDeepLink: String?
+  private var openBotOnlyMyAgents = false
+  private var suppressedOpenBotAgentKeys = Set<String>()
   private var pendingIntents: [(id: String, envelope: String)] = []
   private var intentListener: (any Callback<(String), Void>)?
   private var intentReplies: [String: CheckedContinuation<String, Error>] = [:]
@@ -102,6 +104,13 @@ public final class T3AppEvents: NSObject, UNUserNotificationCenterDelegate, @unc
 
   func setForegroundSuppressedDeepLink(_ deepLink: String?) {
     lock.withLock { suppressedDeepLink = deepLink }
+  }
+
+  func setForegroundSuppressedOpenBotAgents(_ onlyMyAgents: Bool, _ suppressedAgentKeys: [String]) {
+    lock.withLock {
+      openBotOnlyMyAgents = onlyMyAgents
+      suppressedOpenBotAgentKeys = Set(suppressedAgentKeys)
+    }
   }
 
   func setAppShortcutListener(_ listener: (any Callback<(String), Void>)?) {
@@ -200,19 +209,65 @@ public final class T3AppEvents: NSObject, UNUserNotificationCenterDelegate, @unc
     return String(data: data, encoding: .utf8)
   }
 
+  private static func openBotAgentKey(from body: [String: Any]) -> String? {
+    if
+      let envId = (body["environmentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !envId.isEmpty,
+      let botId = ((body["botId"] as? String) ?? (body["agentId"] as? String))?.trimmingCharacters(
+        in: .whitespacesAndNewlines),
+      !botId.isEmpty
+    {
+      return "\(envId):\(botId)"
+    }
+    guard let deepLink = (body["deepLink"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !deepLink.isEmpty
+    else { return nil }
+    let stripped = deepLink.split(separator: "#", maxSplits: 1).first.map(String.init) ?? deepLink
+    let pathOnly = stripped.split(separator: "?", maxSplits: 1).first.map(String.init) ?? stripped
+    if pathOnly.hasPrefix("openbot://") {
+      let rest = String(pathOnly.dropFirst("openbot://".count))
+      let parts = rest.split(separator: "/").map(String.init)
+      if parts.count == 3, (parts[0] == "bots" || parts[0] == "agents"),
+        let envId = parts[1].removingPercentEncoding, !envId.isEmpty,
+        let botId = parts[2].removingPercentEncoding, !botId.isEmpty
+      {
+        return "\(envId):\(botId)"
+      }
+    } else if pathOnly.hasPrefix("/settings/bots/bot/") {
+      let rest = String(pathOnly.dropFirst("/settings/bots/bot/".count))
+      let parts = rest.split(separator: "/").map(String.init)
+      if parts.count == 2,
+        let envId = parts[0].removingPercentEncoding, !envId.isEmpty,
+        let botId = parts[1].removingPercentEncoding, !botId.isEmpty
+      {
+        return "\(envId):\(botId)"
+      }
+    }
+    return nil
+  }
+
   public func userNotificationCenter(
     _ center: UNUserNotificationCenter,
     willPresent notification: UNNotification,
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
   ) {
-    let deepLink = (notification.request.content.userInfo["body"] as? [String: Any])?["deepLink"]
-    let suppressed = lock.withLock { suppressedDeepLink }
-    // The thread on screen already shows what the notification says.
-    if let deepLink = deepLink as? String, deepLink == suppressed {
-      completionHandler([])
-    } else {
-      completionHandler([.banner, .list, .sound])
+    let body = notification.request.content.userInfo["body"] as? [String: Any]
+    let deepLink = body?["deepLink"] as? String
+    let (suppressed, onlyMyAgents, suppressedAgents) = lock.withLock {
+      (suppressedDeepLink, openBotOnlyMyAgents, suppressedOpenBotAgentKeys)
     }
+    // The thread on screen already shows what the notification says.
+    if let deepLink, deepLink == suppressed {
+      completionHandler([])
+      return
+    }
+    if onlyMyAgents, let body, let agentKey = Self.openBotAgentKey(from: body),
+      suppressedAgents.contains(agentKey)
+    {
+      completionHandler([])
+      return
+    }
+    completionHandler([.banner, .list, .sound])
   }
 
   public func userNotificationCenter(

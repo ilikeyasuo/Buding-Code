@@ -244,6 +244,7 @@ export interface ChannelTimelineRowProps {
   readonly row: DisplayChannelRow;
   readonly showUnread: boolean;
   readonly highlighted: boolean;
+  readonly searchMatch?: "active" | "match" | undefined;
   readonly decisionRoute?: OpenBotChannelDecisionRoute | undefined;
   readonly waitNodes?: ReadonlyArray<ReactNode> | undefined;
 }
@@ -255,6 +256,7 @@ function areChannelTimelineRowPropsEqual(
   return (
     prev.showUnread === next.showUnread &&
     prev.highlighted === next.highlighted &&
+    prev.searchMatch === next.searchMatch &&
     prev.waitNodes === next.waitNodes &&
     decisionRoutesEqual(prev.decisionRoute, next.decisionRoute) &&
     channelRowsEqual(prev.row, next.row)
@@ -264,10 +266,18 @@ function areChannelTimelineRowPropsEqual(
 export const ChannelTimelineRow = memo(function ChannelTimelineRow(props: ChannelTimelineRowProps) {
   const ctx = use(ChannelTimelineContext);
   if (!ctx) return null;
-  const { row } = props;
+  const { row, searchMatch } = props;
   return (
     <View className="pb-1">
-      <View className={cn(props.highlighted && "-mx-2 rounded-2xl bg-primary/15 px-2 py-1")}>
+      <View
+        className={cn(
+          props.highlighted || searchMatch === "active"
+            ? "-mx-2 rounded-2xl border border-primary/50 bg-primary/15 px-2 py-1"
+            : searchMatch === "match"
+              ? "-mx-2 rounded-2xl bg-primary/8 px-2 py-1"
+              : undefined,
+        )}
+      >
         {row.kind !== "day" && props.showUnread ? <UnreadDivider /> : null}
         {row.kind === "day" ? (
           <DaySeparator at={row.at} />

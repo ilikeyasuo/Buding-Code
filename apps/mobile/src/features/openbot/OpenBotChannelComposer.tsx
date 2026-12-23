@@ -10,6 +10,7 @@ import type {
   OpenBotChannelMessage,
 } from "@t3tools/contracts";
 import { ChatAttachmentId, OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH } from "@t3tools/contracts";
+import { leadingAddress } from "@t3tools/shared/chat-tag-references";
 import {
   channelMessageCopyText,
   serializeChannelCitations,
@@ -57,6 +58,7 @@ import {
   type ComposerMediaSource,
 } from "../../lib/composerImages";
 import { useServerConfigs } from "../../state/entities";
+import { workspaceConnections } from "../../state/workspace";
 import {
   appendComposerDraftAttachments,
   clearComposerDraft,
@@ -81,6 +83,13 @@ import {
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
 import { MemberAvatar } from "./OpenBotAvatars";
+import {
+  discardOpenBotChannelMessage,
+  enqueueOpenBotChannelMessage,
+  retryOpenBotChannelMessage,
+  startOpenBotChannelOutbox,
+  useOpenBotChannelOutbox,
+} from "./openbotChannelOutbox";
 
 /** Draft key under the environment, so the composer upload worker sends its files there. */
 const channelDraftKey = (environmentId: EnvironmentId, channelId: string) =>
@@ -262,8 +271,19 @@ export function OpenBotChannelComposer(props: {
   const selectionRef = useRef<ComposerEditorSelection>(selection);
   const [manualMentionOpen, setManualMentionOpen] = useState(false);
   const attachments = useAtomValue(composerDraftsAtom)[key]?.attachments ?? [];
+  const queuedMessages = useOpenBotChannelOutbox(environmentId, channel.id);
+  const environments = useAtomValue(workspaceConnections.environmentsAtom);
+  const environmentConnected = environments.some(
+    (environment) =>
+      environment.environmentId === environmentId && environment.connectionState === "connected",
+  );
   const configs = useServerConfigs();
   const capabilities = configs.get(environmentId)?.environment.capabilities;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates persisted channel outbox and reconnect flush on mount
+  useEffect(() => {
+    void startOpenBotChannelOutbox();
+  }, []);
 
   const minEditorHeight = Math.max(36, Math.ceil(bodyText.lineHeight + 8));
   const maxEditorHeight = Math.max(128, Math.ceil(bodyText.lineHeight * 5));
@@ -306,10 +326,29 @@ export function OpenBotChannelComposer(props: {
     }),
     afterSequence: props.afterSequence,
   });
+  const enqueueSend = (text: string, sendAttachments: ReadonlyArray<ChatAttachment>) => {
+    enqueueOpenBotChannelMessage({
+      environmentId,
+      channelId: channel.id,
+      channelName: channel.name,
+      text,
+      recipientAgentId: leadingAddress(text).mentions[0]?.id ?? null,
+      replyToMessageId: props.replyTo?.id ?? null,
+      attachments: sendAttachments,
+    });
+    props.onCancelReply();
+  };
+
   const conversation = useVoiceConversation(
     environmentId,
     `${environmentId}:openbot-channel:${channel.id}:`,
-    async (text) => ((await props.onSend(text, [])) ? replySource() : null),
+    async (text) => {
+      if (environmentConnected && queuedMessages.length === 0) {
+        return (await props.onSend(text, [])) ? replySource() : null;
+      }
+      enqueueSend(text, []);
+      return null;
+    },
   );
   const pendingVoiceLaunch = useAtomValue(pendingOpenBotVoiceLaunchAtom);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fulfills pending Siri/Shortcut OpenBot voice launch for this channel
@@ -554,8 +593,8 @@ export function OpenBotChannelComposer(props: {
     ).trim();
     if (fullText.length === 0 && attachments.length === 0) return;
     setSending(true);
-    const sent = await props
-      .onSend(
+    try {
+      enqueueSend(
         fullText,
         attachments.map((attachment) => ({
           type: attachment.type,
@@ -564,10 +603,14 @@ export function OpenBotChannelComposer(props: {
           mimeType: attachment.mimeType,
           sizeBytes: attachment.sizeBytes,
         })),
-      )
-      .finally(() => setSending(false));
-    if (!sent) return;
-    conversation.call.dictated(dictated ? replySource() : null, conversation.scope);
+      );
+    } finally {
+      setSending(false);
+    }
+    conversation.call.dictated(
+      dictated && environmentConnected ? replySource() : null,
+      conversation.scope,
+    );
     update(emptyOpenBotMentionDraft);
     setSelectionBoth({ start: 0, end: 0 });
     setContentHeight(0);
@@ -631,6 +674,89 @@ export function OpenBotChannelComposer(props: {
               ) : null}
             </View>
           </ComposerPopoverAnchor>
+        ) : null}
+
+        {queuedMessages.length > 0 ? (
+          <View className="gap-1.5">
+            {queuedMessages.map((item) => {
+              const failed = item.state === "failed";
+              const itemSending = item.state === "sending";
+              const previewText = openBotQuoteText(channelMessageCopyText(item.text)).trim();
+              const attachmentCount = item.attachments.length;
+              const statusText = itemSending
+                ? gt`Sending…`
+                : failed
+                  ? (item.error ?? gt`Could not send the message.`)
+                  : environmentConnected
+                    ? gt`Queued · retrying…`
+                    : gt`Queued · waiting to reconnect`;
+              return (
+                <View
+                  key={item.clientMessageId}
+                  className={cn(
+                    "gap-1.5 rounded-xl border bg-sheet/95 px-3 py-2",
+                    failed ? "border-danger/60" : "border-border-subtle",
+                  )}
+                >
+                  <View className="flex-row items-center gap-2">
+                    {itemSending ? (
+                      <AppActivityIndicator size="small" />
+                    ) : (
+                      <SymbolView
+                        name={failed ? "exclamationmark.triangle" : "clock"}
+                        size={13}
+                        tintColorClassName={failed ? "accent-danger" : "accent-foreground-muted"}
+                      />
+                    )}
+                    <View className="min-w-0 flex-1">
+                      <Text className="text-xs text-foreground" numberOfLines={2}>
+                        {previewText.length > 0
+                          ? previewText
+                          : attachmentCount === 1
+                            ? gt`1 attachment`
+                            : gt`${{ count: attachmentCount }} attachments`}
+                      </Text>
+                      <Text
+                        className={cn(
+                          "text-[11px]",
+                          failed ? "text-danger" : "text-foreground-muted",
+                        )}
+                        numberOfLines={2}
+                      >
+                        {statusText}
+                      </Text>
+                    </View>
+                  </View>
+                  {itemSending ? null : (
+                    <View className="flex-row items-center gap-3 pl-5">
+                      {failed || environmentConnected ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => retryOpenBotChannelMessage(item.clientMessageId)}
+                          hitSlop={6}
+                          className="active:opacity-70"
+                        >
+                          <Text className="font-t3-medium text-xs text-primary-text">
+                            <T>Retry</T>
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => discardOpenBotChannelMessage(item.clientMessageId)}
+                        hitSlop={6}
+                        className="active:opacity-70"
+                      >
+                        <Text className="font-t3-medium text-xs text-foreground-muted">
+                          <T>Discard</T>
+                        </Text>
+                      </Pressable>
+                    </View>
+                  )}
+                </View>
+              );
+            })}
+          </View>
         ) : null}
 
         {props.replyTo ? (

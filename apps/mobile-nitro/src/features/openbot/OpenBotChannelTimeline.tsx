@@ -19,6 +19,7 @@ import {
   collectAssistantCitations,
 } from "@t3tools/shared/assistantCitations";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import {
   formatHandoffMarkdown,
@@ -137,105 +138,134 @@ export function ChannelTimelineRow(props: {
   readonly waits: ReadonlyArray<ReactNode> | undefined;
   readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>> | undefined;
   readonly unreadFromId: string | null;
+  readonly searchMatch?: "active" | "match" | undefined;
   readonly archived: boolean;
   readonly actions: ChannelTimelineActions;
 }) {
   const m = useMessages();
   const theme = useTheme();
-  const { row, bots } = props;
+  const { row, bots, searchMatch } = props;
   const canAdmin = useEnvironmentScope(props.threadRef.environmentId, AuthAccessWriteScope);
   const environmentId = props.threadRef.environmentId;
   const statusLabel = useRunStatusLabel();
   const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? id;
   return (
     <View layout={{ paddingBottom: 4 }}>
-      {row.kind !== "day" && row.key === props.unreadFromId ? <UnreadDivider /> : null}
-      {row.kind === "day" ? (
-        <DaySeparator at={row.at} />
-      ) : row.kind === "routing" ? (
-        <View
-          layout={{
-            flexDirection: "row",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 6,
-            paddingTop: 4,
-            paddingBottom: 4,
-          }}
-        >
-          <Text fontSize={12} color={theme.secondary}>
-            {row.routing.action === "assigned"
-              ? m(msg({ context: "a channel request went to this bot" })`Assigned to`)
-              : m(
-                  msg({
-                    context: "this bot keeps working on the channel request",
-                  })`Continuing with`,
-                )}
+      <View
+        layout={
+          searchMatch
+            ? {
+                paddingLeft: 8,
+                paddingRight: 8,
+                paddingTop: 4,
+                paddingBottom: 4,
+                borderWidth: searchMatch === "active" ? 1 : 0,
+              }
+            : undefined
+        }
+        style={
+          searchMatch === "active"
+            ? {
+                background: themeColorWithAlpha(theme.primary, 0.14),
+                borderColor: theme.primary,
+                cornerRadius: 12,
+              }
+            : searchMatch === "match"
+              ? {
+                  background: themeColorWithAlpha(theme.primary, 0.06),
+                  cornerRadius: 12,
+                }
+              : undefined
+        }
+      >
+        {row.kind !== "day" && row.key === props.unreadFromId ? <UnreadDivider /> : null}
+        {row.kind === "day" ? (
+          <DaySeparator at={row.at} />
+        ) : row.kind === "routing" ? (
+          <View
+            layout={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              paddingTop: 4,
+              paddingBottom: 4,
+            }}
+          >
+            <Text fontSize={12} color={theme.secondary}>
+              {row.routing.action === "assigned"
+                ? m(msg({ context: "a channel request went to this bot" })`Assigned to`)
+                : m(
+                    msg({
+                      context: "this bot keeps working on the channel request",
+                    })`Continuing with`,
+                  )}
+            </Text>
+            {row.routing.agentIds.map((agentId) => (
+              <Fragment key={agentId}>
+                <MemberAvatar
+                  environmentId={environmentId}
+                  bots={bots}
+                  id={agentId}
+                  name={botName(agentId)}
+                  size={16}
+                />
+                <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                  {botName(agentId)}
+                </Text>
+              </Fragment>
+            ))}
+          </View>
+        ) : row.kind === "routine-group" ? (
+          <FoldedRoutineGroup items={row.items} statusLabel={statusLabel} />
+        ) : row.kind === "routine" ? (
+          <Folded
+            label={row.entry.author.name}
+            badge={statusLabel(row.status)}
+            tone={row.status}
+            text={expandChatTagReferences(row.entry.message.text)}
+          />
+        ) : row.kind === "reset" ? (
+          <Divider
+            label={m(
+              msg({ context: "divider: members forgot the messages above" })`New conversation`,
+            )}
+            color={theme.secondary}
+            line={theme.border}
+          />
+        ) : row.kind === "notice" ? (
+          <Text
+            fontSize={12}
+            color={theme.secondary}
+            numberOfLines={0}
+            layout={{ alignSelf: "center", paddingTop: 4, paddingBottom: 4 }}
+          >
+            {row.entry.message.text}
           </Text>
-          {row.routing.agentIds.map((agentId) => (
-            <Fragment key={agentId}>
-              <MemberAvatar
-                environmentId={environmentId}
-                bots={bots}
-                id={agentId}
-                name={botName(agentId)}
-                size={16}
-              />
-              <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
-                {botName(agentId)}
-              </Text>
-            </Fragment>
-          ))}
-        </View>
-      ) : row.kind === "routine-group" ? (
-        <FoldedRoutineGroup items={row.items} statusLabel={statusLabel} />
-      ) : row.kind === "routine" ? (
-        <Folded
-          label={row.entry.author.name}
-          badge={statusLabel(row.status)}
-          tone={row.status}
-          text={expandChatTagReferences(row.entry.message.text)}
-        />
-      ) : row.kind === "reset" ? (
-        <Divider
-          label={m(
-            msg({ context: "divider: members forgot the messages above" })`New conversation`,
-          )}
-          color={theme.secondary}
-          line={theme.border}
-        />
-      ) : row.kind === "notice" ? (
-        <Text
-          fontSize={12}
-          color={theme.secondary}
-          numberOfLines={0}
-          layout={{ alignSelf: "center", paddingTop: 4, paddingBottom: 4 }}
-        >
-          {row.entry.message.text}
-        </Text>
-      ) : row.kind === "handoff" ? (
-        <Handoff
-          threadRef={props.threadRef}
-          entry={row.entry}
-          hue={lookOf(bots, row.entry.author.id).hue}
-        />
-      ) : row.kind === "commentary" ? (
-        <Commentary entry={row.entry} hue={lookOf(bots, row.entry.author.id).hue} />
-      ) : (
-        <MessageRow
-          canAdmin={canAdmin}
-          threadRef={props.threadRef}
-          entry={row.entry}
-          continued={row.continued}
-          messages={props.messages}
-          bots={bots}
-          decisionRoute={row.entry.decisionRoute ?? props.decisionRoutes?.[row.entry.id]}
-          archived={props.archived}
-          actions={props.actions}
-        />
-      )}
-      {props.waits}
+        ) : row.kind === "handoff" ? (
+          <Handoff
+            threadRef={props.threadRef}
+            entry={row.entry}
+            hue={lookOf(bots, row.entry.author.id).hue}
+          />
+        ) : row.kind === "commentary" ? (
+          <Commentary entry={row.entry} hue={lookOf(bots, row.entry.author.id).hue} />
+        ) : (
+          <MessageRow
+            canAdmin={canAdmin}
+            threadRef={props.threadRef}
+            entry={row.entry}
+            continued={row.continued}
+            messages={props.messages}
+            bots={bots}
+            decisionRoute={row.entry.decisionRoute ?? props.decisionRoutes?.[row.entry.id]}
+            archived={props.archived}
+            actions={props.actions}
+          />
+        )}
+        {props.waits}
+      </View>
     </View>
   );
 }
@@ -248,25 +278,38 @@ export function ChannelTimeline(props: {
   readonly waits: ReadonlyMap<string, ReactNode[]>;
   readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>> | undefined;
   readonly unreadFromId: string | null;
+  readonly searchMatchIds?: ReadonlySet<string> | undefined;
+  readonly activeSearchMatchId?: string | null | undefined;
   readonly archived: boolean;
   readonly actions: ChannelTimelineActions;
 }) {
   return (
     <View>
-      {props.rows.map((row) => (
-        <ChannelTimelineRow
-          key={row.key}
-          threadRef={props.threadRef}
-          row={row}
-          messages={props.messages}
-          bots={props.bots}
-          waits={props.waits.get(row.key)}
-          decisionRoutes={props.decisionRoutes}
-          unreadFromId={props.unreadFromId}
-          archived={props.archived}
-          actions={props.actions}
-        />
-      ))}
+      {props.rows.map((row) => {
+        const isRoutineGroup = row.kind === "routine-group";
+        const groupHasActive =
+          isRoutineGroup && row.items.some((item) => props.activeSearchMatchId === item.key);
+        const groupHasMatch =
+          isRoutineGroup && row.items.some((item) => props.searchMatchIds?.has(item.key) === true);
+        const isActive = props.activeSearchMatchId === row.key || groupHasActive;
+        const isMatch = isActive || props.searchMatchIds?.has(row.key) === true || groupHasMatch;
+        const searchMatch = isActive ? "active" : isMatch ? "match" : undefined;
+        return (
+          <ChannelTimelineRow
+            key={row.key}
+            threadRef={props.threadRef}
+            row={row}
+            messages={props.messages}
+            bots={props.bots}
+            waits={props.waits.get(row.key)}
+            decisionRoutes={props.decisionRoutes}
+            unreadFromId={props.unreadFromId}
+            searchMatch={searchMatch}
+            archived={props.archived}
+            actions={props.actions}
+          />
+        );
+      })}
     </View>
   );
 }

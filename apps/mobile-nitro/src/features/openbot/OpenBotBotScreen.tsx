@@ -135,6 +135,9 @@ function BotEditorForm({
   const latestBotRunStatus = latestBotThread?.latestRun?.status ?? null;
   const latestBotNeedsApproval = latestBotThread?.hasPendingApprovals === true;
   const latestBotNeedsInput = latestBotThread?.hasPendingUserInput === true;
+  const canManageRoutineFeed = useAtomValue(
+    serverEnvironment.changeOpenBotRoutineFeed.permissionAtom(environmentId),
+  );
 
   useEffect(() => {
     if (!bot) return;
@@ -562,7 +565,9 @@ function BotEditorForm({
         modelSelection={selection}
         onInstall={() => navigation.goBack()}
       />
-      {bot ? <BotRoutineFeed environmentId={environmentId} bots={bots} /> : null}
+      {bot && canManageRoutineFeed ? (
+        <BotRoutineFeed environmentId={environmentId} bots={bots} />
+      ) : null}
       {bot ? (
         <BotRoutineFlows
           environmentId={environmentId}

@@ -4,6 +4,7 @@ import { Appearance } from "nitro-ui-renderer";
 
 import { applyLanguage } from "../i18n/messages.ts";
 import { t3Platform } from "../platform/native.ts";
+import { setGlobalHapticsEnabled } from "../ui/uikit.ts";
 import { applyLoadedConnectionTraces, setConnectionTracesEnabled } from "./connectionTraces.ts";
 import {
   decodePreferences,
@@ -62,6 +63,7 @@ export function loadPreferences(): void {
   const preferences = raw === undefined ? DEFAULT_PREFERENCES : decodePreferences(raw);
   if (preferences !== DEFAULT_PREFERENCES) appAtomRegistry.set(preferencesAtom, preferences);
   Appearance.setColorScheme(preferences.theme);
+  setGlobalHapticsEnabled(preferences.hapticsEnabled);
   applyLoadedConnectionTraces(preferences.connectionTracesEnabled);
   void applyLanguage(preferences.language, systemLocales());
   appAtomRegistry.set(preferencesLoadedAtom, true);
@@ -76,6 +78,7 @@ export function savePreferences(patch: Partial<Preferences>): Promise<void> {
   const next = { ...readPreferences(), ...patch };
   appAtomRegistry.set(preferencesAtom, next);
   if (patch.theme !== undefined) Appearance.setColorScheme(patch.theme);
+  if (patch.hapticsEnabled !== undefined) setGlobalHapticsEnabled(patch.hapticsEnabled);
   if (patch.language !== undefined) void applyLanguage(patch.language, systemLocales());
   if (patch.connectionTracesEnabled !== undefined) {
     setConnectionTracesEnabled(patch.connectionTracesEnabled);

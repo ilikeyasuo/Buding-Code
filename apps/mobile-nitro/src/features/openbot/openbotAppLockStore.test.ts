@@ -14,6 +14,8 @@ import {
   isOpenBotScopeLocked,
   isOpenBotScopeProtected,
   openbotPinBlockedUntil,
+  requiresOpenBotReauthForConfigChange,
+  requiresOpenBotReauthForPinChange,
   shouldLockAfterAway,
   verifyOpenBotPinHashWithCrypto,
   type PinCryptoAdapter,
@@ -122,5 +124,78 @@ describe("openbotAppLock.logic", () => {
     expect(shouldLockAfterAway(immediate, undefined, false)).toBe(false);
 
     expect(openbotPinBlockedUntil({ failures: 5, lastFailureAt: 1000 }, 2000)).toBe(31_000);
+  });
+
+  it("requires re-authentication before disabling lock, changing PIN, or weakening protected scopes", () => {
+    const pinHash = hashOpenBotPinWithCrypto("2468", nodeCrypto, 10);
+    const armedDefault = {
+      ...DEFAULT_OPENBOT_LOCK_CONFIG,
+      enabled: true,
+      pinHash,
+      biometricEnabled: true,
+      protectApp: false,
+      protectVault: true,
+      protectRemoteDesktop: true,
+      protectHub: false,
+      lockAfterMs: 60_000,
+    };
+
+    expect(
+      requiresOpenBotReauthForConfigChange(armedDefault, { ...armedDefault, enabled: false }),
+    ).toBe(true);
+    expect(
+      requiresOpenBotReauthForConfigChange(armedDefault, { ...armedDefault, protectVault: false }),
+    ).toBe(true);
+    expect(
+      requiresOpenBotReauthForConfigChange(armedDefault, {
+        ...armedDefault,
+        protectRemoteDesktop: false,
+      }),
+    ).toBe(true);
+    expect(
+      requiresOpenBotReauthForConfigChange(
+        { ...armedDefault, protectApp: true },
+        { ...armedDefault, protectApp: false },
+      ),
+    ).toBe(true);
+    expect(
+      requiresOpenBotReauthForConfigChange(
+        { ...armedDefault, protectHub: true },
+        { ...armedDefault, protectHub: false },
+      ),
+    ).toBe(true);
+    expect(
+      requiresOpenBotReauthForConfigChange(armedDefault, {
+        ...armedDefault,
+        biometricEnabled: false,
+      }),
+    ).toBe(true);
+    expect(
+      requiresOpenBotReauthForConfigChange(armedDefault, {
+        ...armedDefault,
+        privacyCurtain: false,
+      }),
+    ).toBe(true);
+    expect(
+      requiresOpenBotReauthForConfigChange(armedDefault, { ...armedDefault, lockWithPhone: false }),
+    ).toBe(true);
+    expect(
+      requiresOpenBotReauthForConfigChange(armedDefault, { ...armedDefault, lockAfterMs: 300_000 }),
+    ).toBe(true);
+
+    expect(requiresOpenBotReauthForPinChange(armedDefault)).toBe(true);
+    expect(requiresOpenBotReauthForPinChange({ ...armedDefault, enabled: false })).toBe(true);
+    expect(requiresOpenBotReauthForPinChange(DEFAULT_OPENBOT_LOCK_CONFIG)).toBe(false);
+
+    // Strengthening changes do not require re-auth.
+    expect(
+      requiresOpenBotReauthForConfigChange(armedDefault, { ...armedDefault, protectApp: true }),
+    ).toBe(false);
+    expect(
+      requiresOpenBotReauthForConfigChange(armedDefault, { ...armedDefault, protectHub: true }),
+    ).toBe(false);
+    expect(
+      requiresOpenBotReauthForConfigChange(armedDefault, { ...armedDefault, lockAfterMs: 0 }),
+    ).toBe(false);
   });
 });

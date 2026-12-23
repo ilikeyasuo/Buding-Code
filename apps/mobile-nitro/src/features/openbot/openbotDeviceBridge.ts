@@ -49,6 +49,22 @@ export function setDeviceBridgeAlwaysAllowed(
   } catch {}
 }
 
+export function isNativeLocationAvailable(): boolean {
+  try {
+    return t3Platform().isLocationAvailable();
+  } catch {
+    return false;
+  }
+}
+
+export function isNativeHealthAvailable(): boolean {
+  try {
+    return t3Platform().isHealthAvailable();
+  } catch {
+    return false;
+  }
+}
+
 export interface NativeLocationResult {
   readonly ok: boolean;
   readonly location?: OpenBotMobileLocationPayload;

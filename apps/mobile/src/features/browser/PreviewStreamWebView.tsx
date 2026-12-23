@@ -14,6 +14,7 @@ import {
 } from "@t3tools/client-runtime/preview/server-browser-stream";
 import type { EnvironmentId, PreviewStreamHostSetup } from "@t3tools/contracts";
 import {
+  useEffect,
   useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
@@ -35,7 +36,16 @@ import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
 import { removeDocumentPickerCacheFiles } from "../../lib/composerImages";
 import { beginForegroundHandoff } from "../../lib/foreground-handoff";
 import { usePreviewStreamAccess } from "../../state/preview";
+import { BrowserHttpSignInCard, parseAuthDialogMessage } from "./BrowserHttpSignInCard";
+import { BrowserKeyTarget, type BrowserKeyTargetHandle } from "./BrowserKeyTarget";
+import {
+  boundedPasteText,
+  hardwareClipboardAction,
+  hardwareKeyInputs,
+  type HardwareKey,
+} from "./browserKeys";
 import { previewPromptText } from "./previewPromptText";
+import { useBrowserLocationRequest } from "./useBrowserLocationRequest";
 
 import {
   previewStreamDocument,
@@ -180,8 +190,10 @@ export function PreviewStreamWebView(
 
 function AuthorizedPreviewStream({
   ref,
+  environmentId,
   ...props
-}: Omit<PreviewStreamConfiguration, "labels"> & NativeStreamBridge) {
+}: Omit<PreviewStreamConfiguration, "labels"> &
+  NativeStreamBridge & { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const [attempt, setAttempt] = useState(0);
   const [previousAccess, setPreviousAccess] = useState(props.access);
@@ -209,6 +221,9 @@ function AuthorizedPreviewStream({
     <PreviewStreamDocumentView
       key={`${attempt}:${configuration}`}
       {...props}
+      environmentId={environmentId}
+      threadId={props.threadId}
+      tabId={props.tabId}
       ref={ref}
       configuration={configuration}
       onUnauthorized={() => {
@@ -238,6 +253,9 @@ function AuthorizedPreviewStream({
 
 function PreviewStreamDocumentView({
   ref,
+  environmentId,
+  threadId,
+  tabId,
   configuration,
   interactive,
   background,
@@ -254,6 +272,9 @@ function PreviewStreamDocumentView({
   onStreaming,
   onRecoverProcess,
 }: Omit<NativeStreamBridge, "onUnauthorized" | "onRefused"> & {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: string;
+  readonly tabId: string;
   readonly configuration: string;
   readonly interactive: boolean;
   readonly background: string;
@@ -263,6 +284,7 @@ function PreviewStreamDocumentView({
   readonly onRecoverProcess: () => boolean;
 }) {
   const webView = useRef<WebView<object>>(null);
+  const keyTarget = useRef<BrowserKeyTargetHandle>(null);
   const gt = useGT();
   const messages = useMessages();
   const active = useRef(false);
@@ -275,7 +297,19 @@ function PreviewStreamDocumentView({
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
   const dialogRef = useRef<PreviewStreamControl["dialog"]>(null);
   const [promptText, setPromptText] = useState("");
-  const [password, setPassword] = useState("");
+  const [authUsername, setAuthUsername] = useState<{
+    readonly key: string;
+    readonly value: string;
+  }>({
+    key: "",
+    value: "",
+  });
+  const [refusedAuthKey, setRefusedAuthKey] = useState<string | null>(null);
+  const lastSubmittedAuth = useRef<{
+    readonly siteKey: string;
+    readonly challengeId: string;
+  } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [fileChooser, setFileChooser] = useState<PreviewStreamFileChooser | null>(null);
   const [uploadingChooser, setUploadingChooser] = useState<PreviewStreamFileChooser | null>(null);
   const fileChooserBusy = fileChooser !== null && uploadingChooser === fileChooser;
@@ -307,10 +341,62 @@ function PreviewStreamDocumentView({
   const paste = () =>
     void Clipboard.getStringAsync().then(
       (text) => {
-        if (text) command({ type: "text", text });
+        const bounded = boundedPasteText(text);
+        if (bounded) command({ type: "text", text: bounded });
       },
       () => Dialog.alert(messages(msg("Could not read the clipboard"))),
     );
+  const hardwareKeysEnabled =
+    !compact &&
+    interactive &&
+    status === "streaming" &&
+    control?.controller === "you" &&
+    !control.dialog &&
+    !fileChooser &&
+    !selectMenu;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- captures the native hardware-keyboard responder while this live browser view has control
+  useEffect(() => {
+    if (!hardwareKeysEnabled) return;
+    void keyTarget.current?.capture().catch(() => undefined);
+  }, [hardwareKeysEnabled]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-clears transient browser companion notices
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 2_200);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const handleHardwareKey = (key: HardwareKey) => {
+    if (!hardwareKeysEnabled) return;
+    if (hardwareClipboardAction(key) === "paste") {
+      paste();
+      return;
+    }
+    for (const input of hardwareKeyInputs(key)) {
+      command(input);
+    }
+  };
+  useBrowserLocationRequest({
+    environmentId,
+    threadId,
+    tabId,
+    dialog: control?.dialog ?? null,
+    enabled: !compact && interactive && status === "streaming",
+    onAnswerStreamDialog: (answer) => {
+      command({
+        type: "dialog",
+        accept: answer.allow,
+        ...(answer.location
+          ? {
+              promptText: JSON.stringify({
+                location: answer.location,
+                ...(answer.always ? { always: true } : {}),
+              }),
+            }
+          : {}),
+      });
+    },
+    notify: setNotice,
+  });
   const clearBootstrapTimer = () => {
     if (bootstrapTimer.current === null) return;
     clearTimeout(bootstrapTimer.current);
@@ -426,7 +512,19 @@ function PreviewStreamDocumentView({
                 const previousDialog = dialogRef.current;
                 dialogRef.current = message.dialog;
                 setPromptText((draft) => previewPromptText(previousDialog, message.dialog, draft));
-                setPassword((draft) => previewPromptText(previousDialog, message.dialog, draft));
+                if (message.dialog?.type === "auth") {
+                  const parsed = parseAuthDialogMessage(message.dialog.message);
+                  const siteKey = `${tabId}\n${parsed.site}`;
+                  const challengeId =
+                    message.dialog.authChallengeId ?? message.dialog.dialogId ?? "";
+                  const last = lastSubmittedAuth.current;
+                  if (last && last.siteKey === siteKey && last.challengeId !== challengeId) {
+                    setRefusedAuthKey(challengeId || siteKey);
+                  }
+                } else {
+                  setRefusedAuthKey(null);
+                  lastSubmittedAuth.current = null;
+                }
                 onControl?.(message);
                 return;
               }
@@ -548,86 +646,108 @@ function PreviewStreamDocumentView({
           />
         </Sheet>
       ) : null}
-      {!compact && control?.dialog ? (
-        <View className="absolute inset-x-3 top-16 gap-3 rounded-xl border border-secondary-border bg-secondary p-4">
-          <AppText className="text-sm text-secondary-foreground">{control.dialog.message}</AppText>
-          {control.controller === "you" ? (
-            <>
-              {control.dialog.type === "prompt" ? (
-                <TextInput
-                  accessibilityLabel={gt`Dialog response`}
-                  className="rounded-lg border border-input-border bg-input px-3 py-2 text-foreground"
-                  placeholderTextColorClassName="accent-placeholder"
-                  selectionColorClassName="accent-focus/32"
-                  value={promptText}
-                  onChangeText={setPromptText}
+      {!compact && control?.dialog && control.dialog.type !== "geolocation" ? (
+        control.dialog.type === "auth" && control.controller === "you" ? (
+          (() => {
+            const authDialog = control.dialog;
+            const parsed = parseAuthDialogMessage(authDialog.message);
+            const siteKey = `${tabId}\n${parsed.site}`;
+            const challengeId = authDialog.authChallengeId ?? authDialog.dialogId ?? "";
+            const refused = refusedAuthKey === (challengeId || siteKey);
+            return (
+              <View className="absolute inset-x-3 top-16">
+                <BrowserHttpSignInCard
+                  key={`${siteKey}\n${challengeId}`}
+                  site={parsed.site}
+                  realm={parsed.realm}
+                  refused={refused}
+                  initialUsername={authUsername.key === siteKey ? authUsername.value : ""}
+                  onUsernameChange={(value) => setAuthUsername({ key: siteKey, value })}
+                  answer={(value) => {
+                    if (value) {
+                      lastSubmittedAuth.current = { siteKey, challengeId };
+                      command({
+                        type: "dialog",
+                        accept: true,
+                        authChallengeId: authDialog.authChallengeId,
+                        username: value.username,
+                        password: value.password,
+                      });
+                    } else {
+                      lastSubmittedAuth.current = null;
+                      setRefusedAuthKey(null);
+                      command({
+                        type: "dialog",
+                        accept: false,
+                        authChallengeId: authDialog.authChallengeId,
+                      });
+                    }
+                  }}
                 />
-              ) : null}
-              {control.dialog.type === "auth" ? (
-                <>
+              </View>
+            );
+          })()
+        ) : (
+          <View className="absolute inset-x-3 top-16 gap-3 rounded-xl border border-secondary-border bg-secondary p-4">
+            <AppText className="text-sm text-secondary-foreground">
+              {control.dialog.message}
+            </AppText>
+            {control.controller === "you" ? (
+              <>
+                {control.dialog.type === "prompt" ? (
                   <TextInput
-                    accessibilityLabel={gt`Username`}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    className="min-h-[48px] rounded-lg border border-input-border bg-input px-3 py-2 text-foreground android:min-h-[50px]"
-                    placeholder={gt`Username`}
+                    accessibilityLabel={gt`Dialog response`}
+                    className="rounded-lg border border-input-border bg-input px-3 py-2 text-foreground"
                     placeholderTextColorClassName="accent-placeholder"
                     selectionColorClassName="accent-focus/32"
                     value={promptText}
                     onChangeText={setPromptText}
                   />
-                  <TextInput
-                    accessibilityLabel={gt`Password`}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    secureTextEntry
-                    className="min-h-[48px] rounded-lg border border-input-border bg-input px-3 py-2 text-foreground android:min-h-[50px]"
-                    placeholder={gt`Password`}
-                    placeholderTextColorClassName="accent-placeholder"
-                    selectionColorClassName="accent-focus/32"
-                    value={password}
-                    onChangeText={setPassword}
+                ) : null}
+                <View className="flex-row justify-end gap-3">
+                  <Button
+                    label={gt({ context: "rejects a page dialog" })`Dismiss`}
+                    tone="text"
+                    onPress={() =>
+                      command({
+                        type: "dialog",
+                        accept: false,
+                        authChallengeId: control.dialog?.authChallengeId,
+                      })
+                    }
                   />
-                </>
-              ) : null}
-              <View className="flex-row justify-end gap-3">
-                <Button
-                  label={gt({ context: "rejects a page dialog" })`Dismiss`}
-                  tone="text"
-                  onPress={() =>
-                    command({
-                      type: "dialog",
-                      accept: false,
-                      authChallengeId: control.dialog?.authChallengeId,
-                    })
-                  }
-                />
-                <Button
-                  label={gt({ context: "accepts a page dialog" })`Accept`}
-                  tone="secondary"
-                  onPress={() =>
-                    command({
-                      type: "dialog",
-                      accept: true,
-                      ...(control.dialog?.type === "prompt" ? { promptText } : {}),
-                      ...(control.dialog?.type === "auth"
-                        ? {
-                            authChallengeId: control.dialog.authChallengeId,
-                            username: promptText,
-                            password,
-                          }
-                        : {}),
-                    })
-                  }
-                />
-              </View>
-            </>
-          ) : (
-            <AppText className="text-xs text-foreground-muted">
-              {gt`Take control to respond.`}
-            </AppText>
-          )}
+                  <Button
+                    label={gt({ context: "accepts a page dialog" })`Accept`}
+                    tone="secondary"
+                    onPress={() =>
+                      command({
+                        type: "dialog",
+                        accept: true,
+                        ...(control.dialog?.type === "prompt" ? { promptText } : {}),
+                      })
+                    }
+                  />
+                </View>
+              </>
+            ) : (
+              <AppText className="text-xs text-foreground-muted">
+                {gt`Take control to respond.`}
+              </AppText>
+            )}
+          </View>
+        )
+      ) : null}
+      {!compact && notice ? (
+        <View
+          pointerEvents="none"
+          accessibilityLiveRegion="polite"
+          className="absolute bottom-6 self-center rounded-full border border-secondary-border bg-secondary px-4 py-2"
+        >
+          <AppText className="text-xs text-foreground">{notice}</AppText>
         </View>
+      ) : null}
+      {!compact ? (
+        <BrowserKeyTarget ref={keyTarget} enabled={hardwareKeysEnabled} onKey={handleHardwareKey} />
       ) : null}
       {status !== "streaming" ? (
         <View

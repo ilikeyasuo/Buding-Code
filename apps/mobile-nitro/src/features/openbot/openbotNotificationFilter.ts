@@ -22,6 +22,70 @@ export function openbotAgentFilterKey(environmentId: string, botId: string): str
   return `${environmentId}:${botId}`;
 }
 
+const knownHiddenAgentKeys = new Set<string>();
+
+export function computeSuppressedOpenBotAgentKeys(
+  state: OpenBotNotificationFilterState,
+  hiddenKeys: ReadonlySet<string> = knownHiddenAgentKeys,
+): string[] {
+  if (!state.onlyMyAgents) return [];
+  const myKeys = new Set(state.myAgentKeys);
+  const suppressed = new Set<string>();
+  for (const key of state.otherMemberAgentKeys) {
+    if (!myKeys.has(key)) suppressed.add(key);
+  }
+  for (const key of hiddenKeys) {
+    if (!myKeys.has(key)) suppressed.add(key);
+  }
+  return [...suppressed];
+}
+
+export function syncForegroundOpenBotNotificationFilterToNative(
+  state: OpenBotNotificationFilterState,
+): void {
+  try {
+    t3Platform().setForegroundSuppressedOpenBotAgents(
+      state.onlyMyAgents,
+      computeSuppressedOpenBotAgentKeys(state),
+    );
+  } catch {}
+}
+
+export function syncKnownHiddenOpenBotAgents(
+  environmentId: string,
+  hiddenBotIds: ReadonlyArray<string>,
+  currentFilter?: OpenBotNotificationFilterState,
+): void {
+  const prefix = `${environmentId}:`;
+  for (const key of knownHiddenAgentKeys) {
+    if (key.startsWith(prefix)) knownHiddenAgentKeys.delete(key);
+  }
+  for (const botId of hiddenBotIds) {
+    knownHiddenAgentKeys.add(openbotAgentFilterKey(environmentId, botId));
+  }
+  if (currentFilter !== undefined) {
+    syncForegroundOpenBotNotificationFilterToNative(currentFilter);
+  }
+}
+
+export function setKnownHiddenOpenBotAgent(
+  environmentId: string,
+  botId: string,
+  hidden: boolean,
+  currentFilter?: OpenBotNotificationFilterState,
+): void {
+  const key = openbotAgentFilterKey(environmentId, botId);
+  if (hidden) knownHiddenAgentKeys.add(key);
+  else knownHiddenAgentKeys.delete(key);
+  if (currentFilter !== undefined) {
+    syncForegroundOpenBotNotificationFilterToNative(currentFilter);
+  }
+}
+
+export function isKnownHiddenOpenBotAgent(environmentId: string, botId: string): boolean {
+  return knownHiddenAgentKeys.has(openbotAgentFilterKey(environmentId, botId));
+}
+
 export function isMyOpenBotAgent(
   state: OpenBotNotificationFilterState,
   environmentId: string,
@@ -79,6 +143,7 @@ function persistState(registry: RegistryLike, next: OpenBotNotificationFilterSta
     t3Platform().setSecureItem(STORAGE_KEY, JSON.stringify(next));
   } catch {}
   registry.set(openbotNotificationFilterAtom, next);
+  syncForegroundOpenBotNotificationFilterToNative(next);
 }
 
 export function setOpenBotOnlyMyAgents(registry: RegistryLike, onlyMyAgents: boolean): void {

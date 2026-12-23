@@ -443,6 +443,14 @@ private enum T3HealthCatalog {
 #endif
 
 enum T3HealthBridge {
+  static func isAvailable() -> Bool {
+    #if canImport(HealthKit)
+    return HKHealthStore.isHealthDataAvailable()
+    #else
+    return false
+    #endif
+  }
+
   static func read(optionsJson: String, mayAskPermission: Bool) async -> String {
     #if canImport(HealthKit)
     guard HKHealthStore.isHealthDataAvailable() else {

@@ -77,6 +77,9 @@ function ArchivedThreadsContent({
   const snapshotResult = useAtomValue(
     serverEnvironment.openbotArchivedThreads({ environmentId, input: {} }),
   );
+  const liveBotsResult = useAtomValue(
+    serverEnvironment.openbotBotsLive({ environmentId, input: {} }),
+  );
   const canManage = useAtomValue(
     serverEnvironment.openbotArchivedThreadsAction.permissionAtom(environmentId),
   );
@@ -103,6 +106,8 @@ function ArchivedThreadsContent({
   }
 
   const snapshot = snapshotResult.value;
+  const resolvedBots =
+    bots.length > 0 ? bots : (AsyncResult.getOrElse(liveBotsResult, () => null)?.bots ?? []);
   const committed: PolicyDraft = {
     enabled: snapshot.policy.enabled,
     idleAfterDays: String(snapshot.policy.idleAfterDays),
@@ -117,7 +122,8 @@ function ArchivedThreadsContent({
       policyDraft.maxOpenThreadsPerAgent !== committed.maxOpenThreadsPerAgent ||
       policyDraft.checkIntervalMinutes !== committed.checkIntervalMinutes);
 
-  const agentName = (agentId: string) => bots.find((bot) => bot.id === agentId)?.name ?? agentId;
+  const agentName = (agentId: string) =>
+    resolvedBots.find((bot) => bot.id === agentId)?.name ?? agentId;
 
   const reasonLabel = (reason: OpenBotArchivedThreadReason) => {
     switch (reason) {
@@ -343,7 +349,7 @@ function ArchivedThreadsContent({
           />
         </View>
 
-        {bots.length > 0 ? (
+        {resolvedBots.length > 0 ? (
           <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
             <Button
               compact
@@ -355,7 +361,7 @@ function ArchivedThreadsContent({
                 void loadList("", false);
               }}
             />
-            {bots.map((bot) => (
+            {resolvedBots.map((bot) => (
               <Button
                 key={bot.id}
                 compact

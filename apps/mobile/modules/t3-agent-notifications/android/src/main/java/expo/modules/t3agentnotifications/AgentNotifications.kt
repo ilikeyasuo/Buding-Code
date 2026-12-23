@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -47,6 +48,13 @@ object AgentNotifications {
   private const val STORE = "t3-agent-notifications"
   private const val ACTIVITY_CHANNEL = "agent-activity"
   private const val ALERT_CHANNEL = "agent-alerts"
+  private val OPENBOT_SOUND_RESOURCES = mapOf(
+    "openbot" to ("openbot_task" to "OpenBot"),
+    "warm" to ("openbot_warm" to "Warm"),
+    "mech" to ("openbot_mech" to "Mechanical"),
+    "bubble" to ("openbot_bubble" to "Bubbly"),
+    "press" to ("openbot_press" to "Clicky"),
+  )
   private const val ACTIVITY_TAG = "t3-agent-activity"
   private const val ALERT_TAG = "t3-agent-alert"
   private const val ALERT_THREAD_TAG = "$ALERT_TAG-thread:"
@@ -99,6 +107,29 @@ object AgentNotifications {
 
   fun setThreadOnScreen(path: String?) {
     threadOnScreen = path
+  }
+
+  @Synchronized
+  fun setAlertSound(context: Context, sound: String) {
+    val normalized = when {
+      sound == "none" || sound == "default" || OPENBOT_SOUND_RESOURCES.containsKey(sound) -> sound
+      else -> "openbot"
+    }
+    context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+      .edit().putString("alertSound", normalized).apply()
+    channels(context)
+  }
+
+  private fun activeAlertChannel(context: Context): String {
+    val sound = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+      .getString("alertSound", null)
+      ?: return ALERT_CHANNEL
+    return when {
+      sound == "none" -> "openbot.sound.none"
+      sound == "default" -> "openbot.sound.default"
+      OPENBOT_SOUND_RESOURCES.containsKey(sound) -> "openbot.sound.$sound.v2"
+      else -> ALERT_CHANNEL
+    }
   }
 
   @Synchronized
@@ -171,9 +202,10 @@ object AgentNotifications {
         (seen.takeLast(63) + alertId).joinToString("\n")
       ).apply()
       // Android drops posts to a blocked channel, so that alert shows nothing.
+      val alertChannel = activeAlertChannel(context)
       return !onScreen && current && (
         Build.VERSION.SDK_INT < 26 ||
-          manager(context).getNotificationChannel(ALERT_CHANNEL)?.importance !=
+          manager(context).getNotificationChannel(alertChannel)?.importance !=
           NotificationManager.IMPORTANCE_NONE
         )
     }
@@ -195,7 +227,8 @@ object AgentNotifications {
     val tag = threadGroup?.let { "$ALERT_THREAD_TAG$it" } ?: ALERT_TAG
     val id = if (threadGroup != null) 0 else alertId.hashCode()
     val group = threadGroup ?: ALERT_TAG
-    val notification = base(context, ALERT_CHANNEL)
+    val alertChannel = activeAlertChannel(context)
+    val notification = base(context, alertChannel)
       .setContentTitle(title).setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setAutoCancel(true)
@@ -242,7 +275,7 @@ object AgentNotifications {
     children.forEach {
       style.addLine(it.notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
     }
-    val summary = base(context, ALERT_CHANNEL)
+    val summary = base(context, activeAlertChannel(context))
       .setContentTitle(data["alert_title"].orEmpty().take(120))
       .setContentText(data["alert_body"].orEmpty().take(608))
       .setStyle(style)
@@ -455,31 +488,78 @@ object AgentNotifications {
 
   private fun channels(context: Context) {
     if (Build.VERSION.SDK_INT >= 26) {
-      manager(context).createNotificationChannels(
-        listOf(
-          NotificationChannel(ALERT_CHANNEL, "Agent alerts", NotificationManager.IMPORTANCE_HIGH),
+      val notificationManager = manager(context)
+      val audioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
+      val soundChannels = buildList {
+        add(NotificationChannel(ALERT_CHANNEL, "Agent alerts", NotificationManager.IMPORTANCE_HIGH))
+        add(
           NotificationChannel(
             ACTIVITY_CHANNEL,
             "Ongoing agent activity",
             NotificationManager.IMPORTANCE_LOW
-          ),
+          )
         )
-      )
+        for ((sound, spec) in OPENBOT_SOUND_RESOURCES) {
+          val (rawName, label) = spec
+          notificationManager.deleteNotificationChannel("openbot.sound.$sound")
+          val channel = NotificationChannel(
+            "openbot.sound.$sound.v2",
+            "Agent notifications ($label)",
+            NotificationManager.IMPORTANCE_HIGH
+          )
+          val resId = context.resources.getIdentifier(rawName, "raw", context.packageName)
+          if (resId != 0) {
+            channel.setSound(
+              Uri.parse("android.resource://${context.packageName}/$resId"),
+              audioAttributes
+            )
+          }
+          add(channel)
+        }
+        add(
+          NotificationChannel(
+            "openbot.sound.default",
+            "Agent notifications (Android default)",
+            NotificationManager.IMPORTANCE_HIGH
+          )
+        )
+        add(
+          NotificationChannel(
+            "openbot.sound.none",
+            "Agent notifications (no sound)",
+            NotificationManager.IMPORTANCE_HIGH
+          ).apply {
+            setSound(null, null)
+            enableVibration(false)
+          }
+        )
+      }
+      notificationManager.createNotificationChannels(soundChannels)
     }
   }
+
+  private fun isAlertChannel(channel: String): Boolean =
+    channel == ALERT_CHANNEL || channel.startsWith("openbot.sound.")
 
   private fun base(context: Context, channel: String): NotificationCompat.Builder =
     NotificationCompat.Builder(context, channel)
       .setPriority(
-        if (channel ==
-          ALERT_CHANNEL
-        ) {
+        if (isAlertChannel(channel)) {
           NotificationCompat.PRIORITY_HIGH
         } else {
           NotificationCompat.PRIORITY_LOW
         }
       )
-      .setDefaults(if (channel == ALERT_CHANNEL) Notification.DEFAULT_ALL else 0)
+      .setDefaults(
+        if (channel == ALERT_CHANNEL || channel == "openbot.sound.default") {
+          Notification.DEFAULT_ALL
+        } else {
+          0
+        }
+      )
       .setSmallIcon(R.drawable.agent_activity_mark)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setShowWhen(false)

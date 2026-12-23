@@ -259,17 +259,19 @@ object T3AgentNotifications {
       }.getOrDefault(false)
       val visibleThread = threadOnScreen
       val onScreen = resumed && visibleThread != null && data["alert_path"] == visibleThread
+      val filteredByAgent = HybridT3Platform.isOpenBotNotificationSuppressed(null, data)
       val current = advanceThreadAlert(prefs, data)
-      if (!onScreen && current) {
+      if (!onScreen && !filteredByAgent && current) {
         postAlert(context, scheme, data, alertId)
       }
       prefs.edit().remove("seenAlerts").putString(
         "seenAlertsOrdered",
         (seen.takeLast(63) + alertId).joinToString("\n"),
       ).apply()
-      return !onScreen && current && (
+      val alertChannel = T3AndroidNotificationSounds.activeChannelId(context, ALERT_CHANNEL)
+      return !onScreen && !filteredByAgent && current && (
         Build.VERSION.SDK_INT < 26 ||
-          manager(context).getNotificationChannel(ALERT_CHANNEL)?.importance !=
+          manager(context).getNotificationChannel(alertChannel)?.importance !=
           NotificationManager.IMPORTANCE_NONE
         )
     }
@@ -288,7 +290,8 @@ object T3AgentNotifications {
     val tag = threadGroup?.let { "$ALERT_THREAD_TAG$it" } ?: ALERT_TAG
     val id = if (threadGroup != null) 0 else alertId.hashCode()
     val group = threadGroup ?: ALERT_TAG
-    val notification = base(context, ALERT_CHANNEL)
+    val alertChannel = T3AndroidNotificationSounds.activeChannelId(context, ALERT_CHANNEL)
+    val notification = base(context, alertChannel)
       .setContentTitle(title)
       .setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -334,7 +337,7 @@ object T3AgentNotifications {
     children.forEach {
       style.addLine(it.notification.extras.getCharSequence(Notification.EXTRA_TEXT))
     }
-    val summary = base(context, ALERT_CHANNEL)
+    val summary = base(context, T3AndroidNotificationSounds.activeChannelId(context, ALERT_CHANNEL))
       .setContentTitle(data["alert_title"].orEmpty().take(120))
       .setContentText(data["alert_body"].orEmpty().take(608))
       .setStyle(style)
@@ -472,6 +475,7 @@ object T3AgentNotifications {
           ),
         ),
       )
+      T3AndroidNotificationSounds.ensureChannels(context)
     }
   }
 
@@ -480,15 +484,23 @@ object T3AgentNotifications {
     return if (mark != 0) mark else context.applicationInfo.icon
   }
 
-  private fun base(context: Context, channel: String): NotificationCompat.Builder =
-    NotificationCompat.Builder(context, channel)
+  private fun base(context: Context, channel: String): NotificationCompat.Builder {
+    val isAlert = channel == ALERT_CHANNEL || T3AndroidNotificationSounds.isAlertSoundChannel(channel)
+    return NotificationCompat.Builder(context, channel)
       .setPriority(
-        if (channel == ALERT_CHANNEL) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW,
+        if (isAlert) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW,
       )
-      .setDefaults(if (channel == ALERT_CHANNEL) Notification.DEFAULT_ALL else 0)
+      .setDefaults(
+        if (channel == ALERT_CHANNEL || channel == "openbot.sound.default") {
+          Notification.DEFAULT_ALL
+        } else {
+          0
+        },
+      )
       .setSmallIcon(smallIconRes(context))
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setShowWhen(false)
+  }
 
   private fun contentIntent(
     context: Context,

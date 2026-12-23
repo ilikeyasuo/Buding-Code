@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["BrowserKeysModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.openbotbrowserkeys.BrowserKeysModule"]
+  }
+}

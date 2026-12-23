@@ -82,6 +82,18 @@ export function AboutScreen() {
           onPress={() => navigation.push("Diagnostics", undefined)}
         />
         <GroupedRow
+          icon="doc.text"
+          title={m(msg("Support log"))}
+          chevron
+          onPress={() => navigation.push("SupportLog", undefined)}
+        />
+        <GroupedRow
+          icon="star"
+          title={m(msg("Rate app"))}
+          chevron
+          onPress={() => navigation.push("RateApp", undefined)}
+        />
+        <GroupedRow
           icon="doc.on.doc"
           title={m(msg("Open source licenses"))}
           chevron
@@ -512,6 +524,7 @@ function CrashRow(props: { readonly record: StartupCrashRecord }) {
 
 /** Diagnostics: connection traces toggle, 7-day startup crash log, and frame hitch recording. */
 export function DiagnosticsScreen() {
+  const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const theme = useTheme();
   const m = useMessages();
   const preferences = useAtomValue(preferencesAtom);
@@ -552,6 +565,15 @@ export function DiagnosticsScreen() {
           onChange={(connectionTracesEnabled) => {
             void savePreferences({ connectionTracesEnabled });
           }}
+        />
+      </GroupedSection>
+
+      <GroupedSection key="support-log" title={m(msg("Support log"))}>
+        <GroupedRow
+          icon="doc.text"
+          title={m(msg("Show support log"))}
+          chevron
+          onPress={() => navigation.push("SupportLog", undefined)}
         />
       </GroupedSection>
 

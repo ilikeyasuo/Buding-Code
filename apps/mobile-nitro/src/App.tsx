@@ -27,6 +27,8 @@ import { IssuesScreen } from "./features/issues/IssuesScreen.tsx";
 import { HardwareKeyboardCommandProvider } from "./features/keyboard/HardwareKeyboardCommandProvider.tsx";
 import { ForgeListScreen } from "./features/forge/forgeList.tsx";
 import { OpenBotAppLockCoordinator } from "./features/openbot/OpenBotAppLock.tsx";
+import { isRatingAskDue, withRecordedRatingUse } from "./features/rating-ask/ratingAsk.ts";
+import { installSupportLogCapture } from "./features/support/supportLogCapture.ts";
 import { OpenBotBotScreen } from "./features/openbot/OpenBotBotScreen.tsx";
 import { OpenBotChannelScreen } from "./features/openbot/OpenBotChannelScreen.tsx";
 import { OpenBotChannelSettingsScreen } from "./features/openbot/OpenBotChannelSettingsScreen.tsx";
@@ -58,6 +60,7 @@ import {
   attachRootNavigation,
   flushRootNavigation,
   installAppLinks,
+  openAppLink,
   openNewChatWithDraft,
   recordRootNavigationState,
   syncComposeTabVisibility,
@@ -72,7 +75,7 @@ import type {
   UsageRoutes,
 } from "./routes.ts";
 import { beginNewChat, restoreUnsentNewChats } from "./state/newChat.ts";
-import { preferencesAtom, preferencesLoadedAtom } from "./state/preferences.ts";
+import { preferencesAtom, preferencesLoadedAtom, savePreferences } from "./state/preferences.ts";
 import { installIdleThreadPages } from "./state/threads.ts";
 import { appAtomRegistry } from "./state/registry.ts";
 import { workspaceConnections } from "./state/threadList.ts";
@@ -236,6 +239,7 @@ export function App() {
       else void flushComposerDrafts();
     });
     const stopShortcuts = installAppShortcuts();
+    const stopSupportLog = installSupportLogCapture();
     const stopIntents = installAppIntents();
     const stopShares = installIncomingShareRuntime();
     const stopSplitSync = subscribeTabSplitLayout(syncComposeTabVisibility);
@@ -248,6 +252,7 @@ export function App() {
       stopDraftFlush();
       stopAgentRowLayout();
       stopShortcuts();
+      stopSupportLog();
       stopIntents();
       stopShares();
       stopSplitSync();
@@ -257,6 +262,7 @@ export function App() {
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
       <ConnectDeviceApprovalCoordinator />
+      <RatingAskGateCoordinator />
       <WidgetSyncCoordinator />
       <NavigationContainer
         ref={attachRootNavigation}
@@ -278,6 +284,40 @@ export function App() {
       <HardwareKeyboardCommandProvider />
     </RegistryContext.Provider>
   );
+}
+
+let ratingAskPromptedThisLaunch = false;
+
+function RatingAskGateCoordinator() {
+  const loaded = useAtomValue(preferencesLoadedAtom);
+  const ratingAsk = useAtomValue(preferencesAtom, (prefs) => prefs.ratingAsk);
+
+  useEffect(() => {
+    if (!loaded) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const visit = () => {
+      const updated = withRecordedRatingUse(ratingAsk);
+      const effective = updated ?? ratingAsk;
+      if (updated) void savePreferences({ ratingAsk: updated });
+      if (timer || ratingAskPromptedThisLaunch || !isRatingAskDue(effective)) return;
+      timer = setTimeout(() => {
+        if (ratingAskPromptedThisLaunch) return;
+        ratingAskPromptedThisLaunch = true;
+        void savePreferences({ ratingAsk: { ...effective, lastAsked: Date.now() } });
+        openAppLink({ kind: "settings", screen: { name: "RateApp" } });
+      }, 1_500);
+    };
+    visit();
+    const stop = onAppStateChange((state) => {
+      if (state === "active") visit();
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      stop();
+    };
+  }, [loaded, ratingAsk]);
+
+  return null;
 }
 
 function NativeChromeSync() {

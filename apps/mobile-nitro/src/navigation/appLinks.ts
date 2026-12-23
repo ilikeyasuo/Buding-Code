@@ -173,6 +173,10 @@ const SETTINGS_PAGES: Readonly<Record<string, SettingsLinkScreen>> = {
   "environment-new": { name: "AddEnvironment" },
   notifications: { name: "Notifications" },
   appearance: { name: "Appearance" },
+  "app-icon": { name: "AppIcon" },
+  haptics: { name: "Haptics" },
+  animations: { name: "Animations" },
+  "quick-actions": { name: "QuickActions" },
   "thread-rows": { name: "ThreadRows" },
   navigation: { name: "NavigationTabs" },
   "navigation-tabs": { name: "NavigationTabs" },
@@ -195,6 +199,8 @@ const SETTINGS_PAGES: Readonly<Record<string, SettingsLinkScreen>> = {
   about: { name: "About" },
   "client-storage": { name: "ClientStorage" },
   diagnostics: { name: "Diagnostics" },
+  "support-log": { name: "SupportLog" },
+  "rate-app": { name: "RateApp" },
   "open-source-licenses": { name: "Licenses" },
   legal: { name: "Legal" },
   labs: { name: "Labs" },
@@ -477,6 +483,8 @@ export function parseAppLink(href: string): AppLink | null {
         host,
       );
     }
+    case "rate-app":
+      return segments.length === 1 ? { kind: "settings", screen: { name: "RateApp" } } : null;
     case "connect-onboarding":
       return segments.length === 1
         ? { kind: "settings", screen: { name: "ConnectOnboarding" } }

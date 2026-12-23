@@ -30,6 +30,9 @@ class T3FirebaseMessagingService : FirebaseMessagingService() {
     if (HybridT3Platform.isDeepLinkForegroundSuppressed(deepLink)) {
       return
     }
+    if (HybridT3Platform.isOpenBotNotificationSuppressed(bodyJson, message.data)) {
+      return
+    }
 
     val title = message.notification?.title
       ?: message.data["title"]
@@ -59,6 +62,7 @@ class T3FirebaseMessagingService : FirebaseMessagingService() {
 
   private fun showNotification(title: String, text: String, bodyJson: String?) {
     ensureChannel()
+    val channelId = T3AndroidNotificationSounds.activeChannelId(this, CHANNEL_ID)
     val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
       flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
       if (!bodyJson.isNullOrEmpty()) {
@@ -73,7 +77,7 @@ class T3FirebaseMessagingService : FirebaseMessagingService() {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
       )
     }
-    val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+    val builder = NotificationCompat.Builder(this, channelId)
       .setSmallIcon(applicationInfo.icon)
       .setContentTitle(title)
       .setContentText(text)
@@ -91,6 +95,7 @@ class T3FirebaseMessagingService : FirebaseMessagingService() {
   }
 
   private fun ensureChannel() {
+    T3AndroidNotificationSounds.ensureChannels(this)
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
     if (manager.getNotificationChannel(CHANNEL_ID) != null) return
     val channel = NotificationChannel(

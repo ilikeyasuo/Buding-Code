@@ -18,8 +18,16 @@ import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { chooseOption, prompt, promptSecrets, shareUrl, showAlert } from "../../ui/uikit.ts";
+import { chooseOption, prompt, shareUrl, showAlert } from "../../ui/uikit.ts";
 import { type RunScript, WebView } from "../../ui/WebView.tsx";
+import { BrowserHttpSignInCard, parseAuthDialogMessage } from "./BrowserHttpSignInCard.tsx";
+import { useBrowserHardwareKeys } from "./BrowserKeyTarget.tsx";
+import {
+  boundedPasteText,
+  hardwareClipboardAction,
+  hardwareKeyInputs,
+  type HardwareKey,
+} from "./browserKeys.ts";
 import previewStreamScript from "./previewStream.generated.ts";
 import {
   previewStreamDocument,
@@ -27,6 +35,7 @@ import {
   type PreviewStreamConfiguration,
 } from "./previewStreamDocument.ts";
 import { previewPromptText } from "./previewPromptText.ts";
+import { useBrowserLocationRequest } from "./useBrowserLocationRequest.ts";
 
 // apps/mobile's PreviewStreamWebView: the server browser tab's frames, drawn by
 // preview-stream.browser.ts in a WebView, with its control, dialogs and menus in native UI.
@@ -193,6 +202,10 @@ function AuthorizedPreviewStream(
 
 function PreviewStreamDocumentView(
   props: StreamBridge & {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: string;
+    readonly tabId: string;
+    readonly interactive: boolean;
     readonly configuration: string;
     readonly background: string;
     readonly onUnauthorizedMessage: () => boolean;
@@ -201,7 +214,19 @@ function PreviewStreamDocumentView(
     readonly onRecoverProcess: () => boolean;
   },
 ) {
-  const { compact, background, pdfUri, onRetry, onRecoverProcess, configuration, ref } = props;
+  const {
+    compact,
+    background,
+    pdfUri,
+    onRetry,
+    onRecoverProcess,
+    configuration,
+    ref,
+    environmentId,
+    threadId,
+    tabId,
+    interactive,
+  } = props;
   const theme = useTheme();
   const m = useMessages();
   const run = useRef<RunScript | null>(null);
@@ -215,6 +240,16 @@ function PreviewStreamDocumentView(
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
   const dialogRef = useRef<PreviewStreamControl["dialog"]>(null);
   const promptDraft = useRef("");
+  const [authUsername, setAuthUsername] = useState<{
+    readonly key: string;
+    readonly value: string;
+  }>({ key: "", value: "" });
+  const [refusedAuthKey, setRefusedAuthKey] = useState<string | null>(null);
+  const lastSubmittedAuth = useRef<{
+    readonly siteKey: string;
+    readonly challengeId: string;
+  } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const handlers = useRef(props);
   useLayoutEffect(() => {
     handlers.current = props;
@@ -229,10 +264,55 @@ function PreviewStreamDocumentView(
       .pastedText()
       .then(
         (text) => {
-          if (text && active.current) command({ type: "text", text });
+          const bounded = text ? boundedPasteText(text) : "";
+          if (bounded && active.current) command({ type: "text", text: bounded });
         },
         () => void showAlert(m(msg("Could not read the clipboard")), ""),
       );
+  const hardwareKeysEnabled =
+    !compact &&
+    interactive &&
+    status === "streaming" &&
+    control?.controller === "you" &&
+    !control.dialog;
+  const handleHardwareKey = (key: HardwareKey) => {
+    if (!hardwareKeysEnabled) return;
+    if (hardwareClipboardAction(key) === "paste") {
+      paste();
+      return;
+    }
+    for (const input of hardwareKeyInputs(key)) {
+      command(input);
+    }
+  };
+  useBrowserHardwareKeys({ enabled: hardwareKeysEnabled, onKey: handleHardwareKey });
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 2_200);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  useBrowserLocationRequest({
+    environmentId,
+    threadId,
+    tabId,
+    dialog: control?.dialog ?? null,
+    enabled: !compact && interactive && status === "streaming",
+    onAnswerStreamDialog: (answer) => {
+      command({
+        type: "dialog",
+        accept: answer.allow,
+        ...(answer.location
+          ? {
+              promptText: JSON.stringify({
+                location: answer.location,
+                ...(answer.always ? { always: true } : {}),
+              }),
+            }
+          : {}),
+      });
+    },
+    notify: setNotice,
+  });
   const clearBootstrapTimer = () => {
     if (bootstrapTimer.current === null) return;
     clearTimeout(bootstrapTimer.current);
@@ -301,25 +381,7 @@ function PreviewStreamDocumentView(
       else command({ type: "dialog", accept: true, promptText: text });
       return;
     }
-    if (dialog.type === "auth") {
-      const values = await promptSecrets({
-        title: dialog.message,
-        message: "",
-        fields: [
-          { label: m(msg("Username")), placeholder: m(msg("Username")), secure: false },
-          { label: m(msg("Password")), placeholder: m(msg("Password")), secure: true },
-        ],
-        confirmText: m(msg({ context: "accepts a page dialog" })`Accept`),
-      });
-      if (values === undefined) dismiss();
-      else
-        command({
-          type: "dialog",
-          accept: true,
-          authChallengeId: dialog.authChallengeId,
-          username: values[0] ?? "",
-          password: values[1] ?? "",
-        });
+    if (dialog.type === "auth" || dialog.type === "geolocation") {
       return;
     }
     const index = await showAlert(dialog.message, "", [
@@ -331,7 +393,14 @@ function PreviewStreamDocumentView(
   };
 
   useEffect(() => {
-    const dialog = control?.controller === "you" && !compact ? control.dialog : null;
+    const dialog =
+      control?.controller === "you" &&
+      !compact &&
+      control.dialog !== null &&
+      control.dialog.type !== "auth" &&
+      control.dialog.type !== "geolocation"
+        ? control.dialog
+        : null;
     if (dialog === shownDialog.current) return;
     shownDialog.current = dialog;
     if (dialog === null) return;
@@ -353,6 +422,18 @@ function PreviewStreamDocumentView(
           message.dialog,
           promptDraft.current,
         );
+        if (message.dialog?.type === "auth") {
+          const parsed = parseAuthDialogMessage(message.dialog.message);
+          const siteKey = `${tabId}\n${parsed.site}`;
+          const challengeId = message.dialog.authChallengeId ?? message.dialog.dialogId ?? "";
+          const last = lastSubmittedAuth.current;
+          if (last && last.siteKey === siteKey && last.challengeId !== challengeId) {
+            setRefusedAuthKey(challengeId || siteKey);
+          }
+        } else {
+          setRefusedAuthKey(null);
+          lastSubmittedAuth.current = null;
+        }
         current.onControl?.(message);
         return;
       }
@@ -476,6 +557,77 @@ function PreviewStreamDocumentView(
           </View>
         ) : null}
       </View>
+      {!compact && control?.controller === "you" && control.dialog?.type === "auth"
+        ? (() => {
+            const authDialog = control.dialog;
+            const parsed = parseAuthDialogMessage(authDialog.message);
+            const siteKey = `${tabId}\n${parsed.site}`;
+            const challengeId = authDialog.authChallengeId ?? authDialog.dialogId ?? "";
+            const refused = refusedAuthKey === (challengeId || siteKey);
+            return (
+              <View layout={{ position: "absolute", top: 56, left: 12, right: 12 }}>
+                <BrowserHttpSignInCard
+                  key={`${siteKey}\n${challengeId}`}
+                  site={parsed.site}
+                  realm={parsed.realm}
+                  refused={refused}
+                  initialUsername={authUsername.key === siteKey ? authUsername.value : ""}
+                  onUsernameChange={(value) => setAuthUsername({ key: siteKey, value })}
+                  answer={(value) => {
+                    if (value) {
+                      lastSubmittedAuth.current = { siteKey, challengeId };
+                      command({
+                        type: "dialog",
+                        accept: true,
+                        authChallengeId: authDialog.authChallengeId,
+                        username: value.username,
+                        password: value.password,
+                      });
+                    } else {
+                      lastSubmittedAuth.current = null;
+                      setRefusedAuthKey(null);
+                      command({
+                        type: "dialog",
+                        accept: false,
+                        authChallengeId: authDialog.authChallengeId,
+                      });
+                    }
+                  }}
+                />
+              </View>
+            );
+          })()
+        : null}
+      {!compact && notice ? (
+        <View
+          layout={{
+            position: "absolute",
+            bottom: 24,
+            left: 24,
+            right: 24,
+            alignItems: "center",
+          }}
+        >
+          <View
+            layout={{
+              paddingLeft: 14,
+              paddingRight: 14,
+              paddingTop: 8,
+              paddingBottom: 8,
+              borderWidth: 1,
+            }}
+            style={{
+              background: theme.card,
+              cornerRadius: 999,
+              borderColor: theme.border,
+            }}
+          >
+            <Text fontSize={12} color={theme.foreground}>
+              {notice}
+            </Text>
+          </View>
+        </View>
+      ) : null}
       {status !== "streaming" ? (
         <View
           layout={{

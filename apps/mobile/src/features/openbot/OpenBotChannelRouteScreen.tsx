@@ -25,7 +25,7 @@ import {
   type OpenBotChannelWorkStep,
 } from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
-import { leadingAddress } from "@t3tools/shared/chat-tag-references";
+import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-tag-references";
 import {
   awaitingChannelReplies,
   channelRows,
@@ -74,6 +74,8 @@ import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import { ComposerPopoverHost } from "../threads/ComposerPopoverHost";
 import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
+import { BotSafeModeBanner } from "./BotSafeModeBanner";
+import { ChannelSearchBar } from "./ChannelSearchBar";
 import { ChannelAvatar } from "./OpenBotAvatars";
 import {
   OpenBotChannelComposer,
@@ -245,6 +247,11 @@ function ChannelView(props: {
   const [awaitingOpen, setAwaitingOpen] = useState(false);
   const [stoppedOpen, setStoppedOpen] = useState(false);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIndex, setSearchIndex] = useState(0);
+  const [searchFocusRequestId, setSearchFocusRequestId] = useState(0);
+  const [topOverlayHeight, setTopOverlayHeight] = useState(0);
   const [jumpNotice, setJumpNotice] = useState<string | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [maintainAtEnd, setMaintainAtEnd] = useState(true);
@@ -300,6 +307,41 @@ function ChannelView(props: {
     () => foldConsecutiveRoutineRuns(rows, unreadFromId),
     [rows, unreadFromId],
   );
+  const searchTerms = useMemo(
+    () => (searchOpen ? searchQuery.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean) : []),
+    [searchOpen, searchQuery],
+  );
+  const searchMatchKeys = useMemo(
+    () =>
+      searchTerms.length === 0
+        ? []
+        : rows.flatMap((row) => {
+            if (row.kind === "day" || row.kind === "routing" || row.kind === "reset") return [];
+            const haystack =
+              `${row.entry.author.name} ${expandChatTagReferences(row.entry.message.text)}`.toLocaleLowerCase();
+            return searchTerms.every((term) => haystack.includes(term)) ? [row.key] : [];
+          }),
+    [rows, searchTerms],
+  );
+  const clampedSearchIndex =
+    searchMatchKeys.length > 0
+      ? ((searchIndex % searchMatchKeys.length) + searchMatchKeys.length) % searchMatchKeys.length
+      : 0;
+  const activeSearchMatchId =
+    searchOpen && searchMatchKeys.length > 0 ? (searchMatchKeys[clampedSearchIndex] ?? null) : null;
+  const searchMatchIds = useMemo(
+    () => (searchOpen && searchMatchKeys.length > 0 ? new Set(searchMatchKeys) : undefined),
+    [searchOpen, searchMatchKeys],
+  );
+  const openSearch = () => {
+    setSearchOpen(true);
+    setSearchFocusRequestId((current) => current + 1);
+  };
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchQuery("");
+    setSearchIndex(0);
+  };
   const atBottom = useRef(true);
   const userScrolledAwayRef = useRef(false);
   const [seenLatest, setSeenLatest] = useState(true);
@@ -329,6 +371,23 @@ function ChannelView(props: {
       if (jumpNoticeTimerRef.current) clearTimeout(jumpNoticeTimerRef.current);
     };
   }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls LegendList to the active search match when navigating results
+  useEffect(() => {
+    if (!activeSearchMatchId) return;
+    const index = latestRowsRef.current.findIndex(
+      (row) =>
+        row.key === activeSearchMatchId ||
+        (row.kind === "routine-group" &&
+          row.items.some((item) => item.key === activeSearchMatchId)),
+    );
+    if (index < 0) return;
+    didInitialScrollRef.current = true;
+    userScrolledAwayRef.current = true;
+    atBottom.current = false;
+    setMaintainAtEnd(false);
+    void listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.35 });
+  }, [activeSearchMatchId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls LegendList to a quoted target once auto-loaded older pages commit into rows
   useEffect(() => {
@@ -836,18 +895,18 @@ function ChannelView(props: {
     onSendCardReply: channel.archived ? undefined : stableOnSendCardReply,
   };
 
-  const listExtraData = `${highlightedMessageId ?? ""}|${unreadFromId ?? ""}|${waitsKey}|${decisionRoutesKey}`;
+  const listExtraData = `${highlightedMessageId ?? ""}|${activeSearchMatchId ?? ""}|${searchOpen ? searchQuery : ""}|${searchMatchKeys.length}|${unreadFromId ?? ""}|${waitsKey}|${decisionRoutesKey}`;
   const listContentContainerStyle = useMemo(
     () => ({
       paddingHorizontal: 16,
-      paddingTop: barOverlap + 16,
+      paddingTop: barOverlap + topOverlayHeight + 16,
       paddingBottom: scrollBottomInset + 16,
     }),
-    [barOverlap, scrollBottomInset],
+    [barOverlap, topOverlayHeight, scrollBottomInset],
   );
   const listScrollIndicatorInsets = useMemo(
-    () => ({ top: barOverlap, bottom: scrollBottomInset }),
-    [barOverlap, scrollBottomInset],
+    () => ({ top: barOverlap + topOverlayHeight, bottom: scrollBottomInset }),
+    [barOverlap, topOverlayHeight, scrollBottomInset],
   );
   const listHeader = useMemo(
     () =>
@@ -880,19 +939,31 @@ function ChannelView(props: {
       ) : null}
     </View>
   );
-  const renderRow = ({ item }: LegendListRenderItemProps<DisplayChannelRow>) => (
-    <ChannelTimelineRow
-      row={item}
-      showUnread={item.kind !== "day" && item.key === unreadFromId}
-      highlighted={item.key === highlightedMessageId}
-      decisionRoute={
-        item.kind === "message"
-          ? (item.entry.decisionRoute ?? decisionRoutes?.[item.entry.id])
-          : undefined
-      }
-      waitNodes={waits.get(item.key)}
-    />
-  );
+  const renderRow = ({ item }: LegendListRenderItemProps<DisplayChannelRow>) => {
+    const isRoutineGroup = item.kind === "routine-group";
+    const groupHasActiveMatch =
+      isRoutineGroup && item.items.some((entry) => activeSearchMatchId === entry.key);
+    const groupHasSearchMatch =
+      isRoutineGroup && item.items.some((entry) => searchMatchIds?.has(entry.key) === true);
+    const isActiveSearchMatch = activeSearchMatchId === item.key || groupHasActiveMatch;
+    const isSearchMatch =
+      isActiveSearchMatch || searchMatchIds?.has(item.key) === true || groupHasSearchMatch;
+    const searchMatch = isActiveSearchMatch ? "active" : isSearchMatch ? "match" : undefined;
+    return (
+      <ChannelTimelineRow
+        row={item}
+        showUnread={item.kind !== "day" && item.key === unreadFromId}
+        highlighted={item.key === highlightedMessageId}
+        searchMatch={searchMatch}
+        decisionRoute={
+          item.kind === "message"
+            ? (item.entry.decisionRoute ?? decisionRoutes?.[item.entry.id])
+            : undefined
+        }
+        waitNodes={waits.get(item.key)}
+      />
+    );
+  };
 
   return (
     <View
@@ -910,8 +981,13 @@ function ChannelView(props: {
           .filter(Boolean)
           .join(" · ")}
         onBack={() => navigation.goBack()}
-        actions={
-          channel.archived
+        actions={[
+          {
+            icon: "magnifyingglass" as AppSymbolName,
+            accessibilityLabel: gt`Search messages`,
+            onPress: openSearch,
+          },
+          ...(channel.archived
             ? []
             : [
                 {
@@ -953,7 +1029,7 @@ function ChannelView(props: {
                     ]
                   : []),
                 {
-                  icon: "gearshape",
+                  icon: "gearshape" as AppSymbolName,
                   accessibilityLabel: gt`Channel settings`,
                   onPress: () =>
                     navigation.dispatch(
@@ -963,9 +1039,53 @@ function ChannelView(props: {
                       }),
                     ),
                 },
-              ]
-        }
+              ]),
+        ]}
       />
+
+      <View
+        pointerEvents="box-none"
+        style={{ position: "absolute", top: barOverlap, left: 0, right: 0, zIndex: 20 }}
+        className="gap-2 px-4 pt-2"
+        onLayout={(event) => {
+          const next = event.nativeEvent.layout.height;
+          setTopOverlayHeight((current) => (Math.abs(current - next) < 1 ? current : next));
+        }}
+      >
+        <BotSafeModeBanner
+          environmentId={environmentId}
+          onOpenAdminPolicies={() =>
+            navigation.dispatch(
+              StackActions.push("SettingsOpenBotSection", {
+                environmentId,
+                section: "policies",
+              }),
+            )
+          }
+        />
+        <ChannelSearchBar
+          open={searchOpen}
+          query={searchQuery}
+          currentIndex={clampedSearchIndex}
+          totalMatches={searchMatchKeys.length}
+          focusRequestId={searchFocusRequestId}
+          onQueryChange={(next) => {
+            setSearchQuery(next);
+            setSearchIndex(0);
+          }}
+          onPrevious={() => {
+            if (searchMatchKeys.length === 0) return;
+            setSearchIndex(
+              (current) => (current - 1 + searchMatchKeys.length) % searchMatchKeys.length,
+            );
+          }}
+          onNext={() => {
+            if (searchMatchKeys.length === 0) return;
+            setSearchIndex((current) => (current + 1) % searchMatchKeys.length);
+          }}
+          onClose={closeSearch}
+        />
+      </View>
 
       <ChannelTimelineContext value={timelineContext}>
         <ChannelMessagesContext value={messagesById}>
@@ -982,7 +1102,7 @@ function ChannelView(props: {
             estimatedItemSize={96}
             drawDistance={500}
             initialScrollAtEnd
-            maintainScrollAtEnd={maintainAtEnd}
+            maintainScrollAtEnd={maintainAtEnd && !searchOpen}
             maintainVisibleContentPosition
             contentInsetAdjustmentBehavior="never"
             contentContainerStyle={listContentContainerStyle}

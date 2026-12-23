@@ -49,6 +49,18 @@ export function SettingsAppearanceRouteScreen() {
             onValueChange={(value) => void savePreferences({ usageLimitsShowUsed: value })}
           />
           <SettingsRow icon="text.alignleft" label={gt`Thread rows`} target="SettingsThreadRows" />
+          <SettingsRow icon="iphone" label={gt`App Icon`} target="SettingsAppIcon" />
+          <SettingsRow
+            icon="slider.horizontal.3"
+            label={gt`Animations`}
+            target="SettingsAnimations"
+          />
+          <SettingsRow icon="waveform" label={gt`Haptics`} target="SettingsHaptics" />
+          <SettingsRow
+            icon="square.grid.2x2"
+            label={gt`Quick Actions`}
+            target="SettingsQuickActions"
+          />
         </SettingsSection>
       </ScrollView>
     </SettingsScreen>

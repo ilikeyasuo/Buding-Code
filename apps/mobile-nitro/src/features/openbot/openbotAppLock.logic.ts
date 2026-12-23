@@ -283,3 +283,33 @@ export function shouldLockAfterAway(
   if (awayDurationMs === undefined) return false;
   return awayDurationMs >= state.config.lockAfterMs;
 }
+
+/** Whether changing the PIN requires re-authenticating with the existing PIN or biometrics first. */
+export function requiresOpenBotReauthForPinChange(current: OpenBotAppLockConfig): boolean {
+  return current.pinHash !== null || (current.enabled && hasOpenBotUnlockMethod(current));
+}
+
+/**
+ * Whether transitioning from `current` to `next` weakens App Lock protection and therefore MUST
+ * require fresh current-PIN or biometric re-authentication before persisting.
+ */
+export function requiresOpenBotReauthForConfigChange(
+  current: OpenBotAppLockConfig,
+  next: OpenBotAppLockConfig,
+): boolean {
+  if (current.pinHash !== null && next.pinHash !== current.pinHash) {
+    return true;
+  }
+  const armed = current.enabled && hasOpenBotUnlockMethod(current);
+  if (!armed) return false;
+  if (!next.enabled) return true;
+  if (current.protectApp && !next.protectApp) return true;
+  if (current.protectVault && !next.protectVault) return true;
+  if (current.protectRemoteDesktop && !next.protectRemoteDesktop) return true;
+  if (current.protectHub && !next.protectHub) return true;
+  if (current.biometricEnabled && !next.biometricEnabled) return true;
+  if (current.privacyCurtain && !next.privacyCurtain) return true;
+  if (current.lockWithPhone !== false && next.lockWithPhone === false) return true;
+  if (next.lockAfterMs > current.lockAfterMs) return true;
+  return false;
+}

@@ -7,6 +7,7 @@ import { parseAppLink } from "../../navigation/appLinks.ts";
 import { activeNavigationRouteAtom, openAppLink } from "../../navigation/rootNavigation.ts";
 import { t3Platform } from "../../platform/native.ts";
 import { environmentCatalog, environmentPresentations } from "../../state/environments.ts";
+import { readPreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
@@ -137,7 +138,14 @@ export function installAppShortcuts(): () => void {
       save: saveRecentThreadShortcuts,
       publish: (list) => {
         try {
-          platform.setAppShortcuts(buildAppShortcutItems(list, m, readOpenBotShortcutTargets()));
+          platform.setAppShortcuts(
+            buildAppShortcutItems(
+              list,
+              m,
+              readOpenBotShortcutTargets(),
+              readPreferences().quickActionKinds,
+            ),
+          );
         } catch {}
       },
     });

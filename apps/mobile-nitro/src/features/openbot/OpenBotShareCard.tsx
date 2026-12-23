@@ -129,7 +129,10 @@ export function openBotShareSummaryText(target: OpenBotShareCardTarget): string 
   return `${target.label} (${target.cardCount})${top ? `: ${top}` : ""}`;
 }
 
-export function openBotShareFileSlug(target: OpenBotShareCardTarget, ext: "png" | "txt"): string {
+export function openBotShareFileSlug(
+  target: OpenBotShareCardTarget,
+  ext: "png" | "svg" | "txt",
+): string {
   const raw =
     target.kind === "bot"
       ? target.name
@@ -298,13 +301,24 @@ export function OpenBotShareCardSheet({
   const m = useMessages();
   const theme = useTheme();
   const [exporting, setExporting] = useState(false);
+  const [copied, setCopied] = useState(false);
 
-  const exportCardPng = async () => {
+  const exportCardFile = async () => {
     setExporting(true);
     try {
       const svg = buildOpenBotShareCardSvg(target);
-      const pngBuffer = await rasterizeSvg(svg, 1200);
-      await shareFile(new Uint8Array(pngBuffer), openBotShareFileSlug(target, "png"));
+      try {
+        const pngBuffer = await rasterizeSvg(svg, 1200);
+        const pngBytes = new Uint8Array(pngBuffer);
+        if (pngBytes.byteLength > 0) {
+          await shareFile(pngBytes, openBotShareFileSlug(target, "png"));
+          return;
+        }
+      } catch {
+        // Fall through to sharing the raw SVG card when native rasterization fails.
+      }
+      const svgBytes = new TextEncoder().encode(svg);
+      await shareFile(svgBytes, openBotShareFileSlug(target, "svg"));
     } catch {
       alert(m(msg("Share card")), m(msg("Could not export share card.")));
     } finally {
@@ -365,8 +379,11 @@ export function OpenBotShareCardSheet({
               <Button
                 compact
                 tone="secondary"
-                label={m(msg("Copy summary"))}
-                onPress={() => copyText(openBotShareSummaryText(target))}
+                label={copied ? m(msg("Summary copied")) : m(msg("Copy summary"))}
+                onPress={() => {
+                  copyText(openBotShareSummaryText(target));
+                  setCopied(true);
+                }}
               />
               <Button
                 compact
@@ -379,8 +396,8 @@ export function OpenBotShareCardSheet({
                 compact
                 tone="primary"
                 disabled={exporting}
-                label={exporting ? m(msg("Exporting…")) : m(msg("Share PNG"))}
-                onPress={() => void exportCardPng()}
+                label={exporting ? m(msg("Exporting…")) : m(msg("Export card"))}
+                onPress={() => void exportCardFile()}
               />
             </View>
           </View>

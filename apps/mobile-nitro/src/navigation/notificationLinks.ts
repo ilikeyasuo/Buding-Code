@@ -110,9 +110,15 @@ export function notificationLinkFromBody(body: string): AppLink | null {
   return null;
 }
 
-export function notificationOpenBotAgentFromBody(
-  body: string,
-): { readonly environmentId: string; readonly botId: string } | null {
+function optionalBoolean(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+export function notificationOpenBotAgentFromBody(body: string): {
+  readonly environmentId: string;
+  readonly botId: string;
+  readonly hidden?: boolean;
+} | null {
   let data: unknown;
   try {
     data = JSON.parse(body);
@@ -121,14 +127,22 @@ export function notificationOpenBotAgentFromBody(
   }
   if (typeof data !== "object" || data === null) return null;
   const record = data as Readonly<Record<string, unknown>>;
+  const hidden =
+    optionalBoolean(record.hidden) ??
+    optionalBoolean(record.botHidden) ??
+    optionalBoolean(record.agentHidden);
   const environmentId = nonEmptyString(record.environmentId);
   const botId = nonEmptyString(record.botId) ?? nonEmptyString(record.agentId);
   if (environmentId !== null && botId !== null) {
-    return { environmentId, botId };
+    return { environmentId, botId, ...(hidden !== undefined ? { hidden } : undefined) };
   }
   const link = notificationLinkFromBody(body);
   if (link?.kind === "openbot-bot") {
-    return { environmentId: link.environmentId, botId: link.botId };
+    return {
+      environmentId: link.environmentId,
+      botId: link.botId,
+      ...(hidden !== undefined ? { hidden } : undefined),
+    };
   }
   return null;
 }

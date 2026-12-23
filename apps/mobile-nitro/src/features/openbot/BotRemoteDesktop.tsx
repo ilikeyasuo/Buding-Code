@@ -282,6 +282,9 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
   const [pasteInputKey, setPasteInputKey] = useState(0);
   const [touchMode, setTouchMode] = useState<TouchMode>("trackpad");
   const [viewMode, setViewMode] = useState<ViewMode>("stream");
+  const [streamStatus, setStreamStatus] = useState<
+    "connecting" | "connected" | "switching" | "fallback"
+  >("connecting");
   const [streamFallbackReason, setStreamFallbackReason] = useState<string | null>(null);
   const [activeModifiers, setActiveModifiers] = useState<readonly ModifierKey[]>([]);
   const [zoom, setZoom] = useState<number>(1);
@@ -472,6 +475,7 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
       }
     }
     setStreamFallbackReason(null);
+    setStreamStatus(activeViewerUrl ? "connecting" : "fallback");
     setViewMode(activeViewerUrl ? "stream" : "frame");
     setViewingSessionId(sessionId);
     void captureSessionFrame(sessionId);
@@ -1171,9 +1175,27 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                   gap: 8,
                 }}
               >
-                <Text fontSize={12} fontWeight="semibold" color={theme.foreground}>
-                  {m(msg("Interactive remote viewer"))}
-                </Text>
+                <View layout={{ flex: 1, gap: 2 }}>
+                  <Text fontSize={12} fontWeight="semibold" color={theme.foreground}>
+                    {m(msg("Interactive remote viewer"))}
+                  </Text>
+                  <Text fontSize={11} color={theme.secondary} numberOfLines={1}>
+                    {viewMode === "stream" && activeViewerUrl
+                      ? streamStatus === "connected"
+                        ? m(
+                            msg`Connected · ${{
+                              route:
+                                webrtcStats?.route ??
+                                activeStreamSession?.transport ??
+                                (proxyHandle ? "loopback" : "direct"),
+                            }}`,
+                          )
+                        : streamStatus === "switching"
+                          ? m(msg("Switching display…"))
+                          : m(msg("Connecting WebRTC stream…"))
+                      : m(msg`Frame mode · ${{ transport: viewingSession?.transport ?? "" }}`)}
+                  </Text>
+                </View>
                 <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                   <Button
                     compact
@@ -1189,6 +1211,7 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                         label={m(msg("Live stream"))}
                         onPress={() => {
                           setStreamFallbackReason(null);
+                          setStreamStatus("connecting");
                           setViewMode("stream");
                         }}
                       />
@@ -1196,7 +1219,10 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                         compact
                         tone={viewMode === "frame" ? "primary" : "secondary"}
                         label={m(msg("Frames"))}
-                        onPress={() => setViewMode("frame")}
+                        onPress={() => {
+                          setStreamStatus("fallback");
+                          setViewMode("frame");
+                        }}
                       />
                     </>
                   ) : null}
@@ -1306,13 +1332,18 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                             tone={activeDisplayId === display.id ? "primary" : "secondary"}
                             label={`${display.label} (${display.width}×${display.height})`}
                             disabled={busyKey !== null || !canManageExtensions}
-                            onPress={() =>
+                            onPress={() => {
+                              setStreamStatus("switching");
                               void invokeSunshine(
                                 `viewer-display:${display.id}`,
                                 { _tag: "selectRemoteDisplay", displayId: display.id },
                                 m(msg("Could not select display")),
-                              )
-                            }
+                              ).finally(() => {
+                                if (viewMode === "stream" && activeViewerUrl) {
+                                  setStreamStatus("connected");
+                                }
+                              });
+                            }}
                           />
                         ))}
                       </View>
@@ -1328,9 +1359,35 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
               ) : null}
 
               {streamFallbackReason ? (
-                <Text fontSize={12} color={theme.secondary}>
-                  {streamFallbackReason}
-                </Text>
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <Text
+                    fontSize={12}
+                    color={theme.secondary}
+                    layout={{ flex: 1 }}
+                    numberOfLines={0}
+                  >
+                    {streamFallbackReason}
+                  </Text>
+                  {activeViewerUrl ? (
+                    <Button
+                      compact
+                      tone="secondary"
+                      label={m(msg("Retry stream"))}
+                      onPress={() => {
+                        setStreamFallbackReason(null);
+                        setStreamStatus("connecting");
+                        setViewMode("stream");
+                      }}
+                    />
+                  ) : null}
+                </View>
               ) : null}
 
               {viewMode === "stream" && activeViewerUrl ? (
@@ -1364,12 +1421,15 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                         source={{ url: effectiveUrl }}
                         allowedURLs={[effectiveUrl, activeViewerUrl]}
                         mediaPlaybackRequiresUserAction={false}
+                        onLoadEnd={() => setStreamStatus("connected")}
                         onMessage={handleStreamMessage}
                         onLoadError={() => {
+                          setStreamStatus("fallback");
                           setStreamFallbackReason(
-                            m(msg("Stream unavailable; switched to frame mode.")),
+                            m(msg("Direct/relay stream unavailable; fell back to frame mode.")),
                           );
                           setViewMode("frame");
+                          if (viewingSession) void captureSessionFrame(viewingSession.sessionId);
                         }}
                         layout={{ flex: 1 }}
                       />

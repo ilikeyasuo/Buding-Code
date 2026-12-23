@@ -281,14 +281,24 @@ export function extractAgentNotificationDeepLink(response: unknown): string | nu
   return null;
 }
 
-export function extractAgentNotificationOpenBotAgent(
-  response: unknown,
-): { readonly environmentId: string; readonly botId: string } | null {
+function optionalBoolean(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+export function extractAgentNotificationOpenBotAgent(response: unknown): {
+  readonly environmentId: string;
+  readonly botId: string;
+  readonly hidden?: boolean;
+} | null {
   const data = dataFromNotificationResponse(response);
+  const hidden =
+    optionalBoolean(data?.hidden) ??
+    optionalBoolean(data?.botHidden) ??
+    optionalBoolean(data?.agentHidden);
   const environmentId = nonEmptyString(data?.environmentId);
   const botId = nonEmptyString(data?.botId) ?? nonEmptyString(data?.agentId);
   if (environmentId && botId) {
-    return { environmentId, botId };
+    return { environmentId, botId, ...(hidden !== undefined ? { hidden } : undefined) };
   }
   const deepLink = extractAgentNotificationDeepLink(response);
   if (!deepLink) return null;
@@ -298,6 +308,7 @@ export function extractAgentNotificationOpenBotAgent(
     return {
       environmentId: decodeURIComponent(match[1]),
       botId: decodeURIComponent(match[2]),
+      ...(hidden !== undefined ? { hidden } : undefined),
     };
   } catch {
     return null;

@@ -1,5 +1,4 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { msg } from "gt-i18n";
 import { Platform } from "nitro-ui-core";
 
 import { m } from "../../i18n/messages.ts";
@@ -12,6 +11,7 @@ import {
 import { readPreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import {
+  isKnownHiddenOpenBotAgent,
   openbotNotificationFilterAtom,
   shouldNotifyForOpenBotAgent,
 } from "../openbot/openbotNotificationFilter.ts";
@@ -23,6 +23,7 @@ export interface OpenBotLiveActivityInput {
   readonly targetId: string;
   readonly targetName: string;
   readonly botName?: string;
+  readonly hidden?: boolean | undefined;
   readonly statusText: string;
   readonly phase:
     | "starting"
@@ -85,12 +86,14 @@ export async function syncOpenBotLiveActivity(input: OpenBotLiveActivityInput): 
     if (!activeOpenBotEntries.has(key)) return;
     activeOpenBotEntries.delete(key);
   } else {
+    const hidden = input.hidden ?? isKnownHiddenOpenBotAgent(input.environmentId, input.targetId);
     if (
       input.kind === "bot" &&
       !shouldNotifyForOpenBotAgent(
         appAtomRegistry.get(openbotNotificationFilterAtom),
         input.environmentId,
         input.targetId,
+        hidden,
       )
     ) {
       return;
@@ -106,30 +109,29 @@ export async function syncOpenBotLiveActivity(input: OpenBotLiveActivityInput): 
   }
 
   const items = [...activeOpenBotEntries.values()];
-  const staleDateMs = Date.now() + AGENT_ACTIVITY_WIDGET_STALE_AFTER_MS;
-  const subtitle =
-    items.length > 0
-      ? items[0]!.status
-      : input.phase === "failed"
-        ? m(msg("OpenBot run failed"))
-        : m(msg("OpenBot run completed"));
-
-  const payload = {
-    text: agentActivityText(Math.max(1, items.length), m),
-    title: "Bud Code",
-    subtitle,
-    activeCount: items.length,
-    updatedAt: nowIso,
-    activities: items.length > 0 ? items : [buildOpenBotLiveActivityRow(input, nowIso)],
-  };
-
   try {
     const platform = t3Platform();
     const activeIds = platform.getActiveAgentLiveActivityIds();
+    if (items.length === 0) {
+      for (const activityId of activeIds) {
+        await platform.endAgentLiveActivity(activityId);
+      }
+      return;
+    }
+
+    const staleDateMs = Date.now() + AGENT_ACTIVITY_WIDGET_STALE_AFTER_MS;
+    const payload = {
+      text: agentActivityText(items.length, m),
+      title: "Bud Code",
+      subtitle: items[0]!.status,
+      activeCount: items.length,
+      updatedAt: nowIso,
+      activities: items,
+    };
     const serialized = JSON.stringify(payload);
     if (activeIds.length > 0) {
       await platform.updateAgentLiveActivity(activeIds[0]!, serialized, staleDateMs);
-    } else if (items.length > 0) {
+    } else {
       await platform.startAgentLiveActivity(serialized, staleDateMs);
     }
   } catch {
@@ -142,5 +144,35 @@ export function clearOpenBotLiveActivityTarget(
   kind: "channel" | "bot" | "voice",
   targetId: string,
 ): void {
-  activeOpenBotEntries.delete(entryKey({ environmentId, kind, targetId }));
+  const removed = activeOpenBotEntries.delete(entryKey({ environmentId, kind, targetId }));
+  if (!removed) return;
+  if (Platform.OS !== "ios" && Platform.OS !== "android") return;
+  try {
+    const platform = t3Platform();
+    const activeIds = platform.getActiveAgentLiveActivityIds();
+    const remaining = [...activeOpenBotEntries.values()];
+    if (remaining.length === 0) {
+      for (const activityId of activeIds) {
+        void platform.endAgentLiveActivity(activityId).catch(() => undefined);
+      }
+      return;
+    }
+    if (activeIds.length > 0 && readPreferences().liveActivitiesEnabled !== false) {
+      const nowIso = new Date().toISOString();
+      const staleDateMs = Date.now() + AGENT_ACTIVITY_WIDGET_STALE_AFTER_MS;
+      const payload = {
+        text: agentActivityText(remaining.length, m),
+        title: "Bud Code",
+        subtitle: remaining[0]!.status,
+        activeCount: remaining.length,
+        updatedAt: nowIso,
+        activities: remaining,
+      };
+      void platform
+        .updateAgentLiveActivity(activeIds[0]!, JSON.stringify(payload), staleDateMs)
+        .catch(() => undefined);
+    }
+  } catch {
+    // Non-fatal if Live Activities are disabled or unsupported.
+  }
 }

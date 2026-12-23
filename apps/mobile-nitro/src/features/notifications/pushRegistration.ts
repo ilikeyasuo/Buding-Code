@@ -19,8 +19,10 @@ import {
   notificationOpenBotAgentFromBody,
 } from "../../navigation/notificationLinks.ts";
 import {
+  isKnownHiddenOpenBotAgent,
   openbotNotificationFilterAtom,
   shouldNotifyForOpenBotAgent,
+  syncForegroundOpenBotNotificationFilterToNative,
 } from "../openbot/openbotNotificationFilter.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
@@ -584,17 +586,32 @@ export async function readNotificationPermission(): Promise<NotificationPermissi
   return toPermission(await t3Platform().getNotificationPermission());
 }
 
+/** Returns whether an incoming notification payload passes the OpenBot "Only my agents" filter. */
+export function shouldPresentOpenBotNotification(body: string): boolean {
+  const agent = notificationOpenBotAgentFromBody(body);
+  if (agent === null) return true;
+  const hidden = agent.hidden ?? isKnownHiddenOpenBotAgent(agent.environmentId, agent.botId);
+  return shouldNotifyForOpenBotAgent(
+    appAtomRegistry.get(openbotNotificationFilterAtom),
+    agent.environmentId,
+    agent.botId,
+    hidden,
+  );
+}
+
+/** Keeps native foreground notification suppression synchronized with the OpenBot agent filter. */
+export function installForegroundOpenBotNotificationFilter(): () => void {
+  syncForegroundOpenBotNotificationFilterToNative(
+    appAtomRegistry.get(openbotNotificationFilterAtom),
+  );
+  return appAtomRegistry.subscribe(openbotNotificationFilterAtom, (next) => {
+    syncForegroundOpenBotNotificationFilterToNative(next);
+  });
+}
+
 /** Parses and routes an incoming push notification payload (thread or OpenBot channel/bot/section). */
 export function handleIncomingNotificationPayload(body: string): boolean {
-  const agent = notificationOpenBotAgentFromBody(body);
-  if (
-    agent !== null &&
-    !shouldNotifyForOpenBotAgent(
-      appAtomRegistry.get(openbotNotificationFilterAtom),
-      agent.environmentId,
-      agent.botId,
-    )
-  ) {
+  if (!shouldPresentOpenBotNotification(body)) {
     return false;
   }
   const link = notificationLinkFromBody(body);

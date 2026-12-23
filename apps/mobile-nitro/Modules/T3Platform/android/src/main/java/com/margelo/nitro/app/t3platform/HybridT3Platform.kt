@@ -454,6 +454,13 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     T3AgentNotifications.setThreadOnScreen(deepLink)
   }
 
+  override fun setForegroundSuppressedOpenBotAgents(
+    onlyMyAgents: Boolean,
+    suppressedAgentKeys: Array<String>,
+  ) {
+    AndroidAppEvents.setForegroundSuppressedOpenBotAgents(onlyMyAgents, suppressedAgentKeys)
+  }
+
   private fun currentNotificationPermission(): String {
     val context = AndroidHost.context
     val notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
@@ -564,6 +571,9 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     Promise.async {
       T3AgentNotifications.publishLocalActivity(AndroidHost.context, propsJson, staleDateMs)
     }
+
+  override fun endAgentLiveActivity(activityId: String): Promise<Unit> =
+    Promise.async { T3AgentNotifications.endLocalActivity(AndroidHost.context) }
 
   override fun endAllAgentLiveActivities(): Promise<Unit> =
     Promise.async { T3AgentNotifications.endLocalActivity(AndroidHost.context) }
@@ -680,6 +690,12 @@ class HybridT3Platform : HybridT3PlatformSpec() {
   override fun writeHealthData(samplesJson: String, mayAskPermission: Boolean): Promise<String> =
     Promise.async { T3AndroidDeviceBridge.writeHealthData(samplesJson, mayAskPermission) }
 
+  override fun isLocationAvailable(): Boolean =
+    AndroidHost.context.getSystemService(Context.LOCATION_SERVICE) is android.location.LocationManager
+
+  // Health Connect reads/writes are not implemented on Android yet, matching apps/mobile.
+  override fun isHealthAvailable(): Boolean = false
+
   override fun getBiometricType(): String =
     T3AndroidDeviceBridge.getBiometricType(AndroidHost.context)
 
@@ -726,6 +742,70 @@ class HybridT3Platform : HybridT3PlatformSpec() {
   ) {
     T3AndroidRemoteViewerProxy.setEventListener(listener)
   }
+
+  override fun setOpenBotNotificationSound(sound: String) {
+    T3AndroidNotificationSounds.setSound(AndroidHost.context, sound)
+  }
+
+  override fun previewNotificationSound(sound: String): Promise<Unit> =
+    Promise.async { T3AndroidNotificationSounds.preview(AndroidHost.context, sound) }
+
+  override fun setBrowserHardwareKeyListener(
+    listener: Callback<(key: String, text: String, modifiers: Double) -> Unit>?,
+  ) {
+    T3AndroidBrowserKeys.setListener(listener)
+  }
+
+  override fun getAppIcon(): Promise<String?> =
+    Promise.async { T3AndroidAppIconManager.getIcon(AndroidHost.context) }
+
+  override fun setAppIcon(id: String): Promise<Unit> =
+    Promise.async { T3AndroidAppIconManager.setIcon(AndroidHost.context, id) }
+
+  override fun cropCacheImage(
+    path: String,
+    originX: Double,
+    originY: Double,
+    width: Double,
+    height: Double,
+    outputSize: Double,
+    quality: Double,
+  ): Promise<ArrayBuffer> =
+    Promise.async {
+      val file = cacheFile(path)
+      val source =
+        android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+          ?: error("Could not decode cached image")
+      try {
+        val imgWidth = source.width
+        val imgHeight = source.height
+        val cropW = width.toInt().coerceIn(1, imgWidth)
+        val cropH = height.toInt().coerceIn(1, imgHeight)
+        val cropX = originX.toInt().coerceIn(0, (imgWidth - cropW).coerceAtLeast(0))
+        val cropY = originY.toInt().coerceIn(0, (imgHeight - cropH).coerceAtLeast(0))
+        val cropped = android.graphics.Bitmap.createBitmap(source, cropX, cropY, cropW, cropH)
+        val maxEdge = maxOf(cropW, cropH)
+        val targetEdge = outputSize.toInt().coerceIn(1, maxEdge)
+        val targetW = ((cropW.toDouble() / maxEdge) * targetEdge).toInt().coerceAtLeast(1)
+        val targetH = ((cropH.toDouble() / maxEdge) * targetEdge).toInt().coerceAtLeast(1)
+        val scaled =
+          if (targetW == cropW && targetH == cropH) cropped
+          else android.graphics.Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+        try {
+          val out = java.io.ByteArrayOutputStream()
+          val q = (quality * 100.0).toInt().coerceIn(10, 100)
+          check(scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, q, out)) {
+            "Could not encode cropped JPEG"
+          }
+          ArrayBuffer.copy(ByteBuffer.wrap(out.toByteArray()))
+        } finally {
+          if (scaled !== cropped) scaled.recycle()
+          if (cropped !== source) cropped.recycle()
+        }
+      } finally {
+        source.recycle()
+      }
+    }
 
   private fun privateKey(scalar: ArrayBuffer) =
     KeyFactory.getInstance("EC").generatePrivate(ECPrivateKeySpec(BigInteger(1, scalar.toByteArray()), P256))
@@ -783,6 +863,11 @@ class HybridT3Platform : HybridT3PlatformSpec() {
       if (AndroidDeviceSignals.appState != "active") return false
       return AndroidAppEvents.suppressedDeepLink == deepLink
     }
+
+    fun isOpenBotNotificationSuppressed(
+      bodyJson: org.json.JSONObject?,
+      data: Map<String, String> = emptyMap(),
+    ): Boolean = AndroidAppEvents.isOpenBotAgentSuppressed(bodyJson, data)
 
     private fun cacheFile(path: String): File {
       val parts = path.split('/').filter { it.isNotEmpty() }
@@ -1036,6 +1121,8 @@ private object AndroidAppEvents {
   private val pendingNotifs = mutableListOf<String>()
   @Volatile var suppressedDeepLink: String? = null
     private set
+  @Volatile private var openBotOnlyMyAgents = false
+  @Volatile private var suppressedOpenBotAgentKeys: Set<String> = emptySet()
 
   fun emitURL(url: String) {
     val target = synchronized(lock) {
@@ -1087,6 +1174,60 @@ private object AndroidAppEvents {
 
   fun setForegroundSuppressedDeepLink(deepLink: String?) {
     suppressedDeepLink = deepLink
+  }
+
+  fun setForegroundSuppressedOpenBotAgents(
+    onlyMyAgents: Boolean,
+    suppressedAgentKeys: Array<String>,
+  ) {
+    openBotOnlyMyAgents = onlyMyAgents
+    suppressedOpenBotAgentKeys = suppressedAgentKeys.toSet()
+  }
+
+  fun isOpenBotAgentSuppressed(
+    bodyJson: org.json.JSONObject?,
+    data: Map<String, String>,
+  ): Boolean {
+    if (!openBotOnlyMyAgents) return false
+    val keys = suppressedOpenBotAgentKeys
+    if (keys.isEmpty()) return false
+    val key = extractOpenBotAgentKey(bodyJson, data) ?: return false
+    return keys.contains(key)
+  }
+
+  private fun extractOpenBotAgentKey(
+    bodyJson: org.json.JSONObject?,
+    data: Map<String, String>,
+  ): String? {
+    val envId = bodyJson?.optString("environmentId")?.trim()?.takeIf { it.isNotEmpty() }
+      ?: data["environmentId"]?.trim()?.takeIf { it.isNotEmpty() }
+    val botId = bodyJson?.optString("botId")?.trim()?.takeIf { it.isNotEmpty() }
+      ?: bodyJson?.optString("agentId")?.trim()?.takeIf { it.isNotEmpty() }
+      ?: data["botId"]?.trim()?.takeIf { it.isNotEmpty() }
+      ?: data["agentId"]?.trim()?.takeIf { it.isNotEmpty() }
+    if (envId != null && botId != null) return "$envId:$botId"
+
+    val deepLink = bodyJson?.optString("deepLink")?.trim()?.takeIf { it.isNotEmpty() }
+      ?: data["deepLink"]?.trim()?.takeIf { it.isNotEmpty() }
+      ?: data["alert_path"]?.trim()?.takeIf { it.isNotEmpty() }
+      ?: return null
+    val pathOnly = deepLink.substringBefore('#').substringBefore('?')
+    if (pathOnly.startsWith("openbot://")) {
+      val parts = pathOnly.removePrefix("openbot://").split('/').filter { it.isNotEmpty() }
+      if (parts.size == 3 && (parts[0] == "bots" || parts[0] == "agents")) {
+        val decodedEnv = runCatching { java.net.URLDecoder.decode(parts[1], "UTF-8") }.getOrNull()
+        val decodedBot = runCatching { java.net.URLDecoder.decode(parts[2], "UTF-8") }.getOrNull()
+        if (!decodedEnv.isNullOrEmpty() && !decodedBot.isNullOrEmpty()) return "$decodedEnv:$decodedBot"
+      }
+    } else if (pathOnly.startsWith("/settings/bots/bot/")) {
+      val parts = pathOnly.removePrefix("/settings/bots/bot/").split('/').filter { it.isNotEmpty() }
+      if (parts.size == 2) {
+        val decodedEnv = runCatching { java.net.URLDecoder.decode(parts[0], "UTF-8") }.getOrNull()
+        val decodedBot = runCatching { java.net.URLDecoder.decode(parts[1], "UTF-8") }.getOrNull()
+        if (!decodedEnv.isNullOrEmpty() && !decodedBot.isNullOrEmpty()) return "$decodedEnv:$decodedBot"
+      }
+    }
+    return null
   }
 }
 
@@ -1275,4 +1416,121 @@ private object AndroidAccelerometerSignal : SensorEventListener {
   }
 
   override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+}
+
+private object T3AndroidAppIconManager {
+  private const val ALIAS_PREFIX = "AppIcon"
+  private val lock = Any()
+  private var pending: String? = null
+  private val started = mutableSetOf<Int>()
+  private var callbacksRegistered = false
+
+  fun getIcon(context: Context): String? = synchronized(lock) {
+    pending ?: current(context.applicationContext)
+  }
+
+  fun setIcon(context: Context, id: String) {
+    val appContext = context.applicationContext
+    val known = aliases(appContext)
+    if (!known.containsKey(id)) {
+      throw IllegalArgumentException("The app has no icon \"$id\"")
+    }
+    synchronized(lock) {
+      pending = if (id == current(appContext)) null else id
+      if (pending != null) ensureLifecycleRegistered(appContext)
+    }
+  }
+
+  private fun ensureLifecycleRegistered(appContext: Context) {
+    if (callbacksRegistered) return
+    val application = appContext as? Application ?: return
+    callbacksRegistered = true
+    application.registerActivityLifecycleCallbacks(
+      object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+
+        override fun onActivityStarted(activity: Activity) {
+          synchronized(lock) { started.add(System.identityHashCode(activity)) }
+        }
+
+        override fun onActivityResumed(activity: Activity) = Unit
+
+        override fun onActivityPaused(activity: Activity) = Unit
+
+        override fun onActivityStopped(activity: Activity) {
+          val idToApply = synchronized(lock) {
+            started.remove(System.identityHashCode(activity))
+            if (started.isEmpty() && !activity.isChangingConfigurations) {
+              val next = pending
+              pending = null
+              next
+            } else {
+              null
+            }
+          }
+          if (idToApply != null) apply(appContext, idToApply)
+        }
+
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+        override fun onActivityDestroyed(activity: Activity) = Unit
+      },
+    )
+  }
+
+  private fun aliases(context: Context): Map<String, ComponentName> {
+    val intent =
+      Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName)
+    @Suppress("DEPRECATION")
+    val activities =
+      context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DISABLED_COMPONENTS)
+    return activities
+      .mapNotNull { resolved ->
+        val name = resolved.activityInfo?.name ?: return@mapNotNull null
+        val simple = name.substringAfterLast('.')
+        if (!simple.startsWith(ALIAS_PREFIX) || simple.length == ALIAS_PREFIX.length) {
+          return@mapNotNull null
+        }
+        simple.removePrefix(ALIAS_PREFIX).replaceFirstChar { it.lowercase() } to
+          ComponentName(context.packageName, name)
+      }
+      .toMap()
+  }
+
+  private fun enabled(context: Context, component: ComponentName): Boolean =
+    when (context.packageManager.getComponentEnabledSetting(component)) {
+      PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+      PackageManager.COMPONENT_ENABLED_STATE_DEFAULT ->
+        try {
+          @Suppress("DEPRECATION")
+          context.packageManager
+            .getActivityInfo(component, PackageManager.MATCH_DISABLED_COMPONENTS)
+            .enabled
+        } catch (_: PackageManager.NameNotFoundException) {
+          false
+        }
+      else -> false
+    }
+
+  private fun current(context: Context): String? =
+    aliases(context).entries.firstOrNull { enabled(context, it.value) }?.key
+
+  private fun apply(context: Context, id: String) {
+    val known = aliases(context)
+    val next = known[id] ?: return
+    val manager = context.packageManager
+    manager.setComponentEnabledSetting(
+      next,
+      PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+      PackageManager.DONT_KILL_APP,
+    )
+    for ((other, component) in known) {
+      if (other == id) continue
+      manager.setComponentEnabledSetting(
+        component,
+        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+        PackageManager.DONT_KILL_APP,
+      )
+    }
+  }
 }

@@ -366,6 +366,12 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     T3AppEvents.shared.setForegroundSuppressedDeepLink(deepLink)
   }
 
+  func setForegroundSuppressedOpenBotAgents(onlyMyAgents: Bool, suppressedAgentKeys: [String])
+    throws
+  {
+    T3AppEvents.shared.setForegroundSuppressedOpenBotAgents(onlyMyAgents, suppressedAgentKeys)
+  }
+
   func setAccelerometerListener(
     listener: (any Callback<(Double, Double, Double, Double), Void>)?
   ) throws {
@@ -434,6 +440,12 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     return .async {
       await T3LiveActivityManager.shared.update(
         activityId: activityId, propsJson: propsJson, staleDateMs: staleDateMs)
+    }
+  }
+
+  func endAgentLiveActivity(activityId: String) throws -> any Promise<Void> {
+    return .async {
+      await T3LiveActivityManager.shared.end(activityId: activityId)
     }
   }
 
@@ -535,6 +547,14 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     }
   }
 
+  func isLocationAvailable() throws -> Bool {
+    true
+  }
+
+  func isHealthAvailable() throws -> Bool {
+    T3HealthBridge.isAvailable()
+  }
+
   func getBiometricType() throws -> String {
     T3BiometricAuth.biometricType()
   }
@@ -589,6 +609,89 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     listener: (any Callback<(String, String), Void>)?
   ) throws {
     T3RemoteViewerProxy.shared.setEventListener(listener)
+  }
+
+  func setOpenBotNotificationSound(sound: String) throws {
+    T3OpenBotNotificationSound.shared.setSound(sound)
+  }
+
+  func previewNotificationSound(sound: String) throws -> any Promise<Void> {
+    return .async {
+      T3OpenBotNotificationSound.shared.preview(sound)
+    }
+  }
+
+  func setBrowserHardwareKeyListener(
+    listener: (any Callback<(String, String, Double), Void>)?
+  ) throws {
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        T3BrowserHardwareKeys.shared.setListener(listener)
+      }
+    }
+  }
+
+  func getAppIcon() throws -> any Promise<String?> {
+    return .async {
+      await T3AppIconManager.shared.getIcon()
+    }
+  }
+
+  func setAppIcon(id: String) throws -> any Promise<Void> {
+    return .async {
+      try await T3AppIconManager.shared.setIcon(id)
+    }
+  }
+
+  func cropCacheImage(
+    path: String,
+    originX: Double,
+    originY: Double,
+    width: Double,
+    height: Double,
+    outputSize: Double,
+    quality: Double
+  ) throws -> any Promise<ArrayBuffer> {
+    return .async {
+      let url = try Self.cacheURL(path)
+      guard let image = UIImage(contentsOfFile: url.path) else {
+        throw RuntimeError("Could not decode cached image")
+      }
+      let imgWidth = image.size.width * image.scale
+      let imgHeight = image.size.height * image.scale
+      guard imgWidth > 0, imgHeight > 0 else {
+        throw RuntimeError("Cached image has empty dimensions")
+      }
+      let cropW = max(1.0, min(width, imgWidth))
+      let cropH = max(1.0, min(height, imgHeight))
+      let cropX = max(0.0, min(originX, imgWidth - cropW))
+      let cropY = max(0.0, min(originY, imgHeight - cropH))
+      let maxEdge = max(cropW, cropH)
+      let targetEdge = max(1.0, min(outputSize, maxEdge))
+      let targetWidth = max(1.0, ((cropW / maxEdge) * targetEdge).rounded())
+      let targetHeight = max(1.0, ((cropH / maxEdge) * targetEdge).rounded())
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1.0
+      format.opaque = true
+      let renderer = UIGraphicsImageRenderer(
+        size: CGSize(width: targetWidth, height: targetHeight),
+        format: format)
+      let rendered = renderer.image { _ in
+        let scaleX = targetWidth / cropW
+        let scaleY = targetHeight / cropH
+        image.draw(
+          in: CGRect(
+            x: -cropX * scaleX,
+            y: -cropY * scaleY,
+            width: imgWidth * scaleX,
+            height: imgHeight * scaleY))
+      }
+      let clampedQuality = max(0.1, min(1.0, quality))
+      guard let jpeg = rendered.jpegData(compressionQuality: clampedQuality) else {
+        throw RuntimeError("Could not encode cropped JPEG")
+      }
+      return ArrayBuffer.copy(data: jpeg)
+    }
   }
 
   private static func describe(_ status: UNAuthorizationStatus) -> String {
@@ -816,6 +919,38 @@ private final class AccelerometerSignal: @unchecked Sendable {
       guard let data else { return }
       next.callAndForget(
         data.acceleration.x, data.acceleration.y, data.acceleration.z, data.timestamp * 1_000)
+    }
+  }
+}
+
+private final class T3AppIconManager: @unchecked Sendable {
+  static let shared = T3AppIconManager()
+  private let iconPrefix = "AppIcon"
+  private let defaultIcon = "default"
+
+  @MainActor
+  func getIcon() -> String? {
+    guard UIApplication.shared.supportsAlternateIcons else { return nil }
+    guard let name = UIApplication.shared.alternateIconName, name.hasPrefix(iconPrefix) else {
+      return defaultIcon
+    }
+    let suffix = name.dropFirst(iconPrefix.count)
+    return suffix.prefix(1).lowercased() + suffix.dropFirst()
+  }
+
+  @MainActor
+  func setIcon(_ id: String) async throws {
+    let name: String? =
+      id == defaultIcon ? nil : iconPrefix + id.prefix(1).uppercased() + id.dropFirst()
+    guard UIApplication.shared.alternateIconName != name else { return }
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      UIApplication.shared.setAlternateIconName(name) { error in
+        if let error {
+          continuation.resume(throwing: error)
+        } else {
+          continuation.resume(returning: ())
+        }
+      }
     }
   }
 }

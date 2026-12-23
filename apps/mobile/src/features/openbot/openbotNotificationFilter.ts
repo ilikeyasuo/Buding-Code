@@ -116,6 +116,35 @@ export function setBotMarkedOtherMember(
   });
 }
 
+const knownHiddenAgentKeys = new Set<string>();
+
+export function syncKnownHiddenOpenBotAgents(
+  environmentId: string,
+  hiddenBotIds: ReadonlyArray<string>,
+): void {
+  const prefix = `${environmentId}:`;
+  for (const key of knownHiddenAgentKeys) {
+    if (key.startsWith(prefix)) knownHiddenAgentKeys.delete(key);
+  }
+  for (const botId of hiddenBotIds) {
+    knownHiddenAgentKeys.add(botNotificationFilterKey(environmentId, botId));
+  }
+}
+
+export function setKnownHiddenOpenBotAgent(
+  environmentId: string,
+  botId: string,
+  hidden: boolean,
+): void {
+  const key = botNotificationFilterKey(environmentId, botId);
+  if (hidden) knownHiddenAgentKeys.add(key);
+  else knownHiddenAgentKeys.delete(key);
+}
+
+export function isKnownHiddenOpenBotAgent(environmentId: string, botId: string): boolean {
+  return knownHiddenAgentKeys.has(botNotificationFilterKey(environmentId, botId));
+}
+
 export function isBotMarkedOtherMember(
   environmentId: string,
   botId: string,

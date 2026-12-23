@@ -1,4 +1,9 @@
-import { runAtomCommand, settlePromise } from "@t3tools/client-runtime/state/runtime";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import {
+  runAtomCommand,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   OPENBOT_AVATAR_HUES,
   type EnvironmentId,
@@ -8,19 +13,30 @@ import {
   type OpenBotChannel,
   type OpenBotChannelIcon,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { T3UIKit } from "app-t3uikit";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { useState } from "react";
-import { Text, View } from "nitro-ui-renderer";
+import { useMemo, useRef, useState } from "react";
+import {
+  GestureRecognizerState,
+  Image,
+  PanGestureRecognizer,
+  renderRoot,
+  Text,
+  View,
+  ViewController,
+} from "nitro-ui-renderer";
+import { ImageLoader } from "nitro-ui-renderer/hybrids";
 
-import { useMessages } from "../../i18n/messages.ts";
+import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { alert } from "../../ui/uikit.ts";
+import { alert, chooseOption, showCameraError } from "../../ui/uikit.ts";
 import {
   CHANNEL_ICON_NAMES,
   ChannelAvatar,
@@ -28,12 +44,289 @@ import {
   hueBackground,
   MemberAvatar,
 } from "./OpenBotAvatars.tsx";
-import { pickOpenBotPicture } from "./openbotPicture.ts";
+import {
+  clampOpenBotCropOffset,
+  computeOpenBotSquareCrop,
+  cropOpenBotPicture,
+  openBotCropDisplaySize,
+  PICTURE_CROP_MAX_SCALE,
+  pickOpenBotPictureSource,
+  releaseOpenBotPictureSource,
+  type OpenBotPictureSource,
+  type OpenBotPictureSourceKind,
+  type OpenBotSquareCrop,
+} from "./openbotPicture.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 /** OpenBot's default channel color: a new icon starts blue. */
 const DEFAULT_CHANNEL_ICON_HUE = 215;
 const SECTION = { gap: 12, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 };
+const CROP_VIEWPORT_SIDE = 280;
+const CROP_MASK_EXTENT = 160;
+const ZOOM_STEP = 0.5;
+
+interface PictureCropSheetState {
+  readonly session: number;
+  readonly source: OpenBotPictureSource;
+  readonly cornerRatio: number;
+  readonly resolve: (crop: OpenBotSquareCrop | null) => void;
+}
+
+const cropSheetAtom = Atom.make<PictureCropSheetState | null>(null).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:openbot:picture-crop-sheet"),
+);
+const cropTransformAtom = Atom.make<{
+  readonly scale: number;
+  readonly tx: number;
+  readonly ty: number;
+}>({ scale: 1, tx: 0, ty: 0 }).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:openbot:picture-crop-transform"),
+);
+
+let cropController: ViewController | undefined;
+let cropUIKit: T3UIKit | undefined;
+let cropSession = 0;
+
+function uikit(): T3UIKit {
+  return (cropUIKit ??= new T3UIKit());
+}
+
+function currentCropFor(source: OpenBotPictureSource): OpenBotSquareCrop {
+  const { scale, tx, ty } = appAtomRegistry.get(cropTransformAtom);
+  return computeOpenBotSquareCrop(source, CROP_VIEWPORT_SIDE, scale, tx, ty);
+}
+
+function finishCropSheet(session: number, crop: OpenBotSquareCrop | null, dismissNative: boolean) {
+  const active = appAtomRegistry.get(cropSheetAtom);
+  if (!active || active.session !== session) return;
+  appAtomRegistry.set(cropSheetAtom, null);
+  if (dismissNative) uikit().dismissSheet();
+  active.resolve(crop);
+}
+
+function PictureCropSheetContent(props: { readonly state: PictureCropSheetState }) {
+  const m = useMessages();
+  const theme = useTheme();
+  const { state } = props;
+  const side = CROP_VIEWPORT_SIDE;
+  const cornerRadius = side * state.cornerRatio;
+  const shown = openBotCropDisplaySize(state.source, side);
+  const transform = useAtomValue(cropTransformAtom);
+  const panStartRef = useRef({ tx: 0, ty: 0 });
+
+  const imageLoader = useMemo(
+    () =>
+      new ImageLoader(() => t3Platform().readCacheFileBytes(state.source.path), {
+        allowCaching: true,
+      }),
+    [state.source.path],
+  );
+
+  const gestureRecognizers = useMemo(() => {
+    const pan = new PanGestureRecognizer();
+    pan.minimumNumberOfTouches = 1;
+    pan.maximumNumberOfTouches = 1;
+    pan.onPan = (recognizer, view) => {
+      switch (recognizer.state) {
+        case GestureRecognizerState.Began: {
+          const current = appAtomRegistry.get(cropTransformAtom);
+          panStartRef.current = { tx: current.tx, ty: current.ty };
+          break;
+        }
+        case GestureRecognizerState.Changed:
+        case GestureRecognizerState.Ended: {
+          const delta = recognizer.translation(view);
+          const current = appAtomRegistry.get(cropTransformAtom);
+          const next = clampOpenBotCropOffset(
+            state.source,
+            CROP_VIEWPORT_SIDE,
+            current.scale,
+            panStartRef.current.tx + delta.x,
+            panStartRef.current.ty + delta.y,
+          );
+          appAtomRegistry.set(cropTransformAtom, next);
+          break;
+        }
+        default:
+          break;
+      }
+    };
+    return [pan];
+  }, [state.source]);
+
+  const stepZoom = (delta: number) => {
+    const current = appAtomRegistry.get(cropTransformAtom);
+    const next = clampOpenBotCropOffset(
+      state.source,
+      CROP_VIEWPORT_SIDE,
+      current.scale + delta,
+      current.tx,
+      current.ty,
+    );
+    appAtomRegistry.set(cropTransformAtom, next);
+  };
+
+  const resetTransform = () => {
+    appAtomRegistry.set(cropTransformAtom, { scale: 1, tx: 0, ty: 0 });
+  };
+
+  return (
+    <View
+      layout={{
+        flex: 1,
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 20,
+        paddingLeft: 20,
+        paddingRight: 20,
+        paddingTop: 20,
+        paddingBottom: 24,
+      }}
+      style={{ background: theme.sheet }}
+    >
+      <Text fontSize={13} color={theme.secondary}>
+        {m(msg("Drag to move and use zoom controls to frame."))}
+      </Text>
+
+      <View
+        gestureRecognizers={gestureRecognizers}
+        layout={{ width: side, height: side, overflow: "hidden" }}
+        style={{ background: "#000000", cornerRadius: 16 }}
+      >
+        <View
+          isUserInteractionEnabled={false}
+          layout={{
+            position: "absolute",
+            left: (side - shown.width) / 2,
+            top: (side - shown.height) / 2,
+            width: shown.width,
+            height: shown.height,
+          }}
+          style={{
+            translateX: transform.tx,
+            translateY: transform.ty,
+            scale: transform.scale,
+          }}
+        >
+          <Image
+            image={imageLoader}
+            resizeMode="cover"
+            layout={{ width: shown.width, height: shown.height }}
+          />
+        </View>
+
+        <View
+          isUserInteractionEnabled={false}
+          layout={{
+            position: "absolute",
+            left: -CROP_MASK_EXTENT,
+            top: -CROP_MASK_EXTENT,
+            width: side + CROP_MASK_EXTENT * 2,
+            height: side + CROP_MASK_EXTENT * 2,
+            borderWidth: CROP_MASK_EXTENT,
+          }}
+          style={{
+            cornerRadius: cornerRadius + CROP_MASK_EXTENT,
+            borderColor: "rgba(0, 0, 0, 0.62)",
+          }}
+        />
+        <View
+          isUserInteractionEnabled={false}
+          layout={{
+            position: "absolute",
+            left: 0,
+            top: 0,
+            width: side,
+            height: side,
+            borderWidth: 1,
+          }}
+          style={{
+            cornerRadius,
+            borderColor: "rgba(255, 255, 255, 0.78)",
+          }}
+        />
+      </View>
+
+      <View layout={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <Button
+          compact
+          tone="secondary"
+          label={m(msg("Zoom out"))}
+          disabled={transform.scale <= 1}
+          onPress={() => stepZoom(-ZOOM_STEP)}
+        />
+        <Button
+          compact
+          tone="text"
+          label={transform.scale === 1 ? m(msg("Reset")) : `${transform.scale.toFixed(1)}×`}
+          onPress={resetTransform}
+        />
+        <Button
+          compact
+          tone="secondary"
+          label={m(msg("Zoom in"))}
+          disabled={transform.scale >= PICTURE_CROP_MAX_SCALE}
+          onPress={() => stepZoom(ZOOM_STEP)}
+        />
+      </View>
+
+      <View layout={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <Button
+          compact
+          tone="text"
+          label={m(msg("Cancel"))}
+          onPress={() => finishCropSheet(state.session, null, true)}
+        />
+        <Button
+          compact
+          tone="primary"
+          label={m(msg("Choose"))}
+          onPress={() => finishCropSheet(state.session, currentCropFor(state.source), true)}
+        />
+      </View>
+    </View>
+  );
+}
+
+function PictureCropSheetHost() {
+  const state = useAtomValue(cropSheetAtom);
+  if (!state) return null;
+  return <PictureCropSheetContent key={state.session} state={state} />;
+}
+
+function requestPictureCrop(
+  source: OpenBotPictureSource,
+  cornerRatio: number,
+): Promise<OpenBotSquareCrop | null> {
+  return new Promise((resolve) => {
+    const previous = appAtomRegistry.get(cropSheetAtom);
+    if (previous) {
+      finishCropSheet(previous.session, null, false);
+    }
+    const session = ++cropSession;
+    appAtomRegistry.set(cropTransformAtom, { scale: 1, tx: 0, ty: 0 });
+    appAtomRegistry.set(cropSheetAtom, { session, source, cornerRatio, resolve });
+    if (cropController === undefined) {
+      cropController = new ViewController();
+      renderRoot(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <PictureCropSheetHost />
+        </RegistryContext.Provider>,
+        cropController,
+      );
+    }
+    uikit().presentSheet(
+      cropController,
+      mNow(msg("Move and scale")),
+      "",
+      () => {},
+      () => finishCropSheet(session, null, false),
+      () => finishCropSheet(session, currentCropFor(source), false),
+    );
+  });
+}
 
 function HueRow(props: {
   readonly selected: number | null;
@@ -73,10 +366,39 @@ function Label(props: { readonly children: string }) {
   );
 }
 
-/** Asks for a photo and reports a failure; null when cancelled or failed. */
-async function choosePicture(failureTitle: string): Promise<OpenBotAvatarImage | null> {
-  const picked = await settlePromise(pickOpenBotPicture);
-  if (AsyncResult.isSuccess(picked)) return picked.value;
+/** Prompts camera vs library, opens interactive square/circular cropper, and returns cropped JPEG. */
+async function choosePicture(
+  failureTitle: string,
+  cornerRatio: number,
+): Promise<OpenBotAvatarImage | null> {
+  const index = await chooseOption(mNow(msg("Choose photo")), [
+    { title: mNow(msg("Take photo")), selected: false },
+    { title: mNow(msg("Choose from library")), selected: false },
+  ]);
+  const kind: OpenBotPictureSourceKind | null =
+    index === 0 ? "camera" : index === 1 ? "library" : null;
+  if (kind === null) return null;
+
+  const picked = await settlePromise(() => pickOpenBotPictureSource(kind));
+  if (AsyncResult.isFailure(picked)) {
+    const error = squashAtomCommandFailure(picked);
+    if (kind === "camera") {
+      await showCameraError(failureTitle, error);
+    } else {
+      alert(failureTitle, "");
+    }
+    return null;
+  }
+  const source = picked.value;
+  if (!source) return null;
+
+  const crop = await requestPictureCrop(source, cornerRatio);
+  if (!crop) {
+    releaseOpenBotPictureSource(source);
+    return null;
+  }
+  const cropped = await settlePromise(() => cropOpenBotPicture(source, crop));
+  if (AsyncResult.isSuccess(cropped)) return cropped.value;
   alert(failureTitle, "");
   return null;
 }
@@ -102,7 +424,7 @@ export function BotPictureSection(props: {
     reportOpenBotFailure(failure, result, m);
   };
   const upload = async () => {
-    const image = await choosePicture(failure);
+    const image = await choosePicture(failure, 0.5);
     if (image) await change({ avatarImage: image });
   };
   return (
@@ -208,7 +530,7 @@ export function ChannelPictureSection(props: {
     if (hasImage) await changeImage(null);
   };
   const upload = async () => {
-    const image = await choosePicture(failure);
+    const image = await choosePicture(failure, 0.28);
     if (image) await changeImage(image);
   };
 

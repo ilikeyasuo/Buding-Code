@@ -47,6 +47,7 @@ import {
   installAppShortcuts,
   registerOpenBotShortcutActionHandler,
   registerOpenBotShortcutTargetsReader,
+  registerQuickActionKindsReader,
   republishAppShortcuts,
   recordAppShortcutNavigationState,
 } from "./features/shortcuts/appShortcutsRuntime";
@@ -77,6 +78,11 @@ import {
 import { environmentShell, shellCachesReadAtom } from "./state/shell";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { OpenBotAppLockOverlay } from "./features/openbot/OpenBotAppLock";
+import { isRatingAskDue, withRecordedRatingUse } from "./features/rating-ask/ratingAsk";
+import { installSupportLogCapture } from "./features/support/supportLogCapture";
+import { mobilePreferencesAtom, saveMobilePreferences } from "./state/preferences";
+import { useAtomCommand } from "./state/use-atom-command";
+import { AsyncResult } from "effect/reactivity";
 import { useControlTheme } from "./components/ui/useControlTheme";
 import { preloadWelcomeArt } from "./components/ui/WelcomeIntro";
 import {
@@ -312,12 +318,18 @@ const appServiceDisposers = [
   (() => {
     registerOpenBotShortcutTargetsReader(readOpenBotShortcutTargets);
     registerOpenBotShortcutActionHandler(handleOpenBotShortcutAction);
+    registerQuickActionKindsReader(() => {
+      const prefs = appAtomRegistry.get(mobilePreferencesAtom);
+      return AsyncResult.isSuccess(prefs) ? prefs.value.quickActionKinds : undefined;
+    });
     return () => {
       registerOpenBotShortcutTargetsReader(null);
       registerOpenBotShortcutActionHandler(null);
+      registerQuickActionKindsReader(null);
     };
   })(),
   installAppShortcuts(linkToAppPath),
+  installSupportLogCapture(),
   installAppUpdateChecks(),
   installShowcaseCapture(rootPathnameFromState),
 ];
@@ -436,6 +448,46 @@ export default function App() {
   );
 }
 
+let ratingAskPromptedThisLaunch = false;
+
+function RatingAskGateCoordinator() {
+  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences, { reportFailure: false });
+  const preferencesReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
+  const ratingAsk = AsyncResult.isSuccess(preferencesResult)
+    ? preferencesResult.value.ratingAsk
+    : undefined;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records daily app use and opens the rating prompt once eligible
+  useEffect(() => {
+    if (!preferencesReady) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const visit = () => {
+      const updated = withRecordedRatingUse(ratingAsk);
+      const effective = updated ?? ratingAsk;
+      if (updated) void savePreferences({ ratingAsk: updated });
+      if (timer || ratingAskPromptedThisLaunch || !isRatingAskDue(effective)) return;
+      timer = setTimeout(() => {
+        if (ratingAskPromptedThisLaunch) return;
+        ratingAskPromptedThisLaunch = true;
+        const base = effective ?? { days: [], firstUse: Date.now(), lastAsked: null, done: false };
+        void savePreferences({ ratingAsk: { ...base, lastAsked: Date.now() } });
+        linkToAppPath("/settings/rate-app");
+      }, 1_500);
+    };
+    visit();
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") visit();
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      sub.remove();
+    };
+  }, [preferencesReady, ratingAsk, savePreferences]);
+
+  return null;
+}
+
 function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
@@ -452,6 +504,7 @@ function AppContent() {
     <>
       {hasCloudPublicConfig() ? <ConnectLaunch /> : <SplashScreenCoordinator />}
       <QuickActionsLanguage />
+      <RatingAskGateCoordinator />
       <SubscriptionUsageCoordinator />
       <ConnectDeviceApprovalCoordinator />
       <GestureHandlerRootView

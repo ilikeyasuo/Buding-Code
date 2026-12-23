@@ -90,6 +90,10 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
     case "Language":
       return "general";
     case "Appearance":
+    case "AppIcon":
+    case "Haptics":
+    case "Animations":
+    case "QuickActions":
       return "appearance";
     case "ThreadRows":
       return "thread-rows";
@@ -126,6 +130,8 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
     case "About":
     case "ClientStorage":
     case "Diagnostics":
+    case "SupportLog":
+    case "RateApp":
     case "Licenses":
     case "LicenseDetail":
     case "Legal":
@@ -276,6 +282,11 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`code size`,
             msg({ context: "settings search keyword" })`word break`,
             msg({ context: "settings search keyword" })`terminal size`,
+            msg({ context: "settings search keyword" })`app icon`,
+            msg({ context: "settings search keyword" })`animations`,
+            msg({ context: "settings search keyword" })`reduced motion`,
+            msg({ context: "settings search keyword" })`haptics`,
+            msg({ context: "settings search keyword" })`quick actions`,
             "material you",
           ],
           open: openPage("Appearance"),
@@ -546,6 +557,9 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`privacy`,
             msg({ context: "settings search keyword" })`terms`,
             msg({ context: "settings search keyword" })`open source licenses`,
+            msg({ context: "settings search keyword" })`support log`,
+            msg({ context: "settings search keyword" })`rate app`,
+            msg({ context: "settings search keyword" })`review`,
           ],
           open: openPage("About"),
         },

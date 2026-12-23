@@ -242,6 +242,55 @@ const NavigationTabSchema = Schema.Literals(NAVIGATION_TAB_ORDER);
 
 const ThreadRowLayoutSchema = Schema.Record(Schema.String, Schema.Array(Schema.String));
 
+export const MotionPreferencesSchema = Schema.Struct({
+  allAnimations: Schema.Boolean,
+  agentFaces: Schema.Boolean,
+  composerResize: Schema.Boolean,
+  textReveal: Schema.Boolean,
+  searchTransitions: Schema.Boolean,
+});
+export type MotionPreferences = typeof MotionPreferencesSchema.Type;
+
+export const DEFAULT_MOTION_PREFERENCES: MotionPreferences = {
+  allAnimations: true,
+  agentFaces: true,
+  composerResize: true,
+  textReveal: true,
+  searchTransitions: true,
+};
+
+export const QuickActionKindSchema = Schema.Literals([
+  "latestChat",
+  "secondChat",
+  "schedule",
+  "search",
+  "share",
+  "support",
+]);
+export type QuickActionKind = typeof QuickActionKindSchema.Type;
+
+export const DEFAULT_QUICK_ACTION_KINDS: ReadonlyArray<QuickActionKind> = [
+  "latestChat",
+  "schedule",
+  "search",
+  "support",
+];
+
+export const RatingAskRecordSchema = Schema.Struct({
+  days: Schema.Array(Schema.String),
+  firstUse: Schema.NullOr(Schema.Number),
+  lastAsked: Schema.NullOr(Schema.Number),
+  done: Schema.Boolean,
+});
+export type RatingAskRecord = typeof RatingAskRecordSchema.Type;
+
+export const DEFAULT_RATING_ASK_RECORD: RatingAskRecord = {
+  days: [],
+  firstUse: null,
+  lastAsked: null,
+  done: false,
+};
+
 const Preferences = Schema.Struct({
   /** The client `language` setting: a locale code or "system", as apps/mobile saves it. */
   language: Schema.String,
@@ -307,8 +356,18 @@ const Preferences = Schema.Struct({
   liveActivitiesEnabled: Schema.Boolean,
   /** Push only approvals, questions and failures; finished turns stay quiet. */
   notificationsOnlyWhenNeeded: Schema.Boolean,
+  /** Whether general haptic feedback across the app is enabled. */
+  hapticsEnabled: Schema.Boolean,
   /** Whether haptic ticks play while assistant replies stream in. */
   streamingHapticsEnabled: Schema.Boolean,
+  /** Per-feature animation preferences. */
+  motionPreferences: MotionPreferencesSchema,
+  /** Enabled home-screen quick actions (up to 4). */
+  quickActionKinds: Schema.Array(QuickActionKindSchema),
+  /** Last selected app icon color id. */
+  appIconColor: Schema.String,
+  /** In-app rating prompt eligibility state. */
+  ratingAsk: RatingAskRecordSchema,
   /** Scale attached images down to 2000px on the longest edge. */
   resizeImageAttachments: Schema.Boolean,
   /** Open a thread at its last user message instead of its end. */
@@ -368,7 +427,12 @@ export const DEFAULT_PREFERENCES: Preferences = {
   rawAudioEnabled: null,
   liveActivitiesEnabled: true,
   notificationsOnlyWhenNeeded: false,
+  hapticsEnabled: true,
   streamingHapticsEnabled: false,
+  motionPreferences: DEFAULT_MOTION_PREFERENCES,
+  quickActionKinds: DEFAULT_QUICK_ACTION_KINDS,
+  appIconColor: "lavender",
+  ratingAsk: DEFAULT_RATING_ASK_RECORD,
   resizeImageAttachments: true,
   openThreadsAtLastUserMessage: false,
   usageLimitsShowUsed: false,
@@ -611,10 +675,21 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.notificationsOnlyWhenNeeded,
       DEFAULT_PREFERENCES.notificationsOnlyWhenNeeded,
     ),
+    hapticsEnabled: boolOr(record.hapticsEnabled, DEFAULT_PREFERENCES.hapticsEnabled),
     streamingHapticsEnabled: boolOr(
       record.streamingHapticsEnabled,
       DEFAULT_PREFERENCES.streamingHapticsEnabled,
     ),
+    motionPreferences: fieldOr(
+      MotionPreferencesSchema,
+      record.motionPreferences,
+      DEFAULT_PREFERENCES.motionPreferences,
+    ),
+    quickActionKinds: Array.isArray(record.quickActionKinds)
+      ? record.quickActionKinds.filter(cachedSchemaIs(QuickActionKindSchema)).slice(0, 4)
+      : DEFAULT_PREFERENCES.quickActionKinds,
+    appIconColor: stringOr(record.appIconColor, DEFAULT_PREFERENCES.appIconColor),
+    ratingAsk: fieldOr(RatingAskRecordSchema, record.ratingAsk, DEFAULT_PREFERENCES.ratingAsk),
     resizeImageAttachments: boolOr(
       record.resizeImageAttachments,
       DEFAULT_PREFERENCES.resizeImageAttachments,

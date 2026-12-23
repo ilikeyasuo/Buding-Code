@@ -9,9 +9,12 @@ import { mixThemePreviewBase } from "@t3tools/shared/themePreview";
 import { msg, type Msg } from "gt-i18n";
 import { useEffect, useState } from "react";
 import { Platform } from "nitro-ui-core";
+import { useNavigation } from "nitro-ui-navigation";
+import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
 import { type MessageResolver, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import type { SettingsRoutes } from "../../routes.ts";
 import {
   preferencesAtom,
   preferencesLoadedAtom,
@@ -33,7 +36,7 @@ import {
   type ThemePreference,
 } from "../../state/preferences.logic.ts";
 import { useAppearanceTypography } from "../../ui/fonts.ts";
-import { GroupedSection } from "../../ui/Grouped.tsx";
+import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import {
   isSystemColorsAvailable,
@@ -567,6 +570,7 @@ function TerminalPreview(props: { readonly fontSize: number }) {
 }
 
 export function AppearanceScreen() {
+  const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const preferences = useAtomValue(preferencesAtom);
   const preferencesLoaded = useAtomValue(preferencesLoadedAtom);
   const typography = useAppearanceTypography();
@@ -756,6 +760,30 @@ export function AppearanceScreen() {
               )}
               value={preferencesLoaded ? preferences.usageLimitsShowUsed : null}
               onChange={(usageLimitsShowUsed) => void savePreferences({ usageLimitsShowUsed })}
+            />
+            <GroupedRow
+              icon="iphone"
+              title={m(msg("App Icon"))}
+              chevron
+              onPress={() => navigation.push("AppIcon", undefined)}
+            />
+            <GroupedRow
+              icon="slider.horizontal.3"
+              title={m(msg("Animations"))}
+              chevron
+              onPress={() => navigation.push("Animations", undefined)}
+            />
+            <GroupedRow
+              icon="waveform"
+              title={m(msg("Haptics"))}
+              chevron
+              onPress={() => navigation.push("Haptics", undefined)}
+            />
+            <GroupedRow
+              icon="square.grid.2x2"
+              title={m(msg("Quick Actions"))}
+              chevron
+              onPress={() => navigation.push("QuickActions", undefined)}
             />
           </GroupedSection>
         </>

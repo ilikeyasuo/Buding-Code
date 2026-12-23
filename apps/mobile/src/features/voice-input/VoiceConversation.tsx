@@ -1,32 +1,38 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useIsFocused } from "@react-navigation/native";
 import {
-  createMobileLiveVoice,
   mobileVoiceDraft,
   receiveMobileVoiceDraft,
   type VoiceReplySource,
   LIVE_VOICE_DOCUMENT,
   LIVE_VOICE_ORIGIN,
-  createTranscribedConversation,
   type ConversationInput,
 } from "@t3tools/client-runtime/voice-input";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { botProjects } from "../../state/botProjects";
-import { serverEnvironment } from "../../state/server";
-import { requestRecordingPermissionsAsync } from "expo-audio";
-import { WebView } from "react-native-webview";
 import { useGT, useMessages } from "gt-react-native";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { AppState, BackHandler, View } from "react-native";
+import { WebView } from "react-native-webview";
+
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { botProjects } from "../../state/botProjects";
 import { environmentPresentations } from "../../state/presentation";
+import { serverEnvironment } from "../../state/server";
 import { readAloudController } from "../read-aloud/playback";
 import { useReadAloudSettings } from "../read-aloud/useReadAloudSettings";
 import { voiceInputAtom } from "./VoiceInputProvider";
+import {
+  endOtherVoiceCalls,
+  getOrCreateVoiceCallRuntime,
+  isVoiceCallActiveForScope,
+  registerShownVoiceCallScope,
+  releaseIdleVoiceCallRuntime,
+  voiceCallWebViewHostedAtom,
+} from "./voiceCallStore";
 
 function useEffectiveReadAloudSettings(environmentId: EnvironmentId) {
   const rawSettings = useReadAloudSettings();
@@ -69,25 +75,15 @@ export function useVoiceConversation(
     (env) => env?.connection.phase == "connected",
   );
   const current = useStableCallback(() => ({ settings, send, scope }));
-  const [call] = useState(() =>
-    createTranscribedConversation({
-      current,
-      registry: appAtomRegistry,
-      session,
-      player: readAloudController,
-      canListenDuringPlayback: true,
-      resolve: m,
-      now: Date.now,
-    }),
-  );
-  const [live] = useState(() =>
-    createMobileLiveVoice({
-      command: serverEnvironment.openBotVoiceLive,
-      registry: appAtomRegistry,
-      resolve: m,
-      permission: async () => (await requestRecordingPermissionsAsync()).granted,
-    }),
-  );
+  const runtime = getOrCreateVoiceCallRuntime({
+    environmentId,
+    scope,
+    threadId,
+    currentInput: current,
+    session,
+    resolve: m,
+  });
+  const { call, live } = runtime;
   const liveState = useSyncExternalStore(live.subscribe, live.getSnapshot);
   const phoneState = useSyncExternalStore(call.subscribe, call.getSnapshot);
   const usesLive = liveState.phase != "closed";
@@ -95,24 +91,33 @@ export function useVoiceConversation(
   const open = state.phase != "closed";
   const preferLive = settings.gptLive && threadId != null;
   const start = () => {
+    endOtherVoiceCalls(scope);
     if (preferLive) {
       call.dictated(null, scope);
       readAloudController.stop();
       live.choose();
     } else call.start();
   };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release the current room's microphone, subscriptions and player when it loses focus.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track whether this voice scope is on screen; preserve active calls for VoiceCallEdgeTab when navigating away.
   useEffect(() => {
     if (!focused) return;
     call.enter(scope);
+    const unshow = registerShownVoiceCallScope(scope);
     const off =
       threadId && !draft
         ? receiveMobileVoiceDraft(appAtomRegistry, scope, call, live, Date.now)
         : undefined;
     return () => {
       off?.();
-      live.end();
-      call.leave(scope);
+      unshow();
+      if (live.getSnapshot().phase == "choosing") {
+        live.end();
+      }
+      if (!isVoiceCallActiveForScope(scope)) {
+        live.end();
+        call.leave(scope);
+        releaseIdleVoiceCallRuntime(scope);
+      }
     };
   }, [call, draft, focused, live, scope, threadId]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- An offline server cannot receive a voice turn.
@@ -120,14 +125,17 @@ export function useVoiceConversation(
     call.connection(online);
     if (!online) live.end();
   }, [call, live, online]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Native Back dismisses a call first and backgrounding releases the microphone.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Native Back dismisses the account chooser; backgrounding releases the microphone.
   useEffect(() => {
     if (!open) return;
-    const back = BackHandler.addEventListener("hardwareBackPress", () => {
-      live.end();
-      call.end();
-      return true;
-    });
+    const back =
+      state.phase == "choosing"
+        ? BackHandler.addEventListener("hardwareBackPress", () => {
+            live.end();
+            call.end();
+            return true;
+          })
+        : null;
     const app = AppState.addEventListener("change", (next) => {
       if (
         next == "background" &&
@@ -140,9 +148,9 @@ export function useVoiceConversation(
     });
     return () => {
       app.remove();
-      back.remove();
+      back?.remove();
     };
-  }, [call, live, open, session]);
+  }, [call, live, open, session, state.phase]);
   return {
     call,
     scope,
@@ -171,6 +179,7 @@ export function VoiceConversationBar(props: ReturnType<typeof useVoiceConversati
   const { call, state, live, usesLive, environmentId, threadId, settings } = props;
   const active = usesLive ? live : call;
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const hostedAtRoot = useAtomValue(voiceCallWebViewHostedAtom);
   const gt = useGT();
   const web = useRef<WebView<object>>(null);
   const { phase, muted } = state;
@@ -223,7 +232,7 @@ export function VoiceConversationBar(props: ReturnType<typeof useVoiceConversati
                   : gt`Listening`;
   return (
     <View className="gap-1 rounded-2xl bg-sheet px-3 py-2">
-      {usesLive && phase != "failed" ? (
+      {usesLive && phase != "failed" && !hostedAtRoot ? (
         <View className="absolute size-px" pointerEvents="none">
           <WebView<object>
             ref={web}

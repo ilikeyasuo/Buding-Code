@@ -207,6 +207,7 @@ const FOLLOW_UP_OPTIONS: ReadonlyArray<{
 
 export function ChatScreen() {
   const m = useMessages();
+  const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const preferences = useAtomValue(preferencesAtom);
   const preferencesLoaded = useAtomValue(preferencesLoadedAtom);
   return (
@@ -254,6 +255,12 @@ export function ChatScreen() {
         />
       </GroupedSection>
       <GroupedSection title={m(msg({ context: "settings section for haptic feedback" })`Feedback`)}>
+        <GroupedRow
+          icon="waveform"
+          title={m(msg("Haptics"))}
+          chevron
+          onPress={() => navigation.push("Haptics", undefined)}
+        />
         <ToggleRow
           title={m(msg("Streaming haptics"))}
           description={m(msg("Vibrate while replies stream in."))}

@@ -7,11 +7,21 @@ import {
   type OpenBotChannel,
   type OpenBotChannelIcon,
 } from "@t3tools/contracts";
-import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
+import * as Schema from "effect/Schema";
+import { Image } from "expo-image";
 import { T, useGT } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, View } from "react-native";
+import { Linking, Modal, Pressable, StyleSheet, View } from "react-native";
+import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
+import Animated, {
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -28,11 +38,54 @@ import {
   hueBackground,
   MemberAvatar,
 } from "./OpenBotAvatars";
-import { pickOpenBotPicture } from "./openbotPicture";
+import {
+  computeOpenBotSquareCrop,
+  cropOpenBotPicture,
+  OpenBotCameraPermissionDeniedError,
+  openBotCropDisplaySize,
+  PICTURE_CROP_MAX_SCALE,
+  pickOpenBotPictureSource,
+  releaseOpenBotPictureSource,
+  type OpenBotPictureSource,
+  type OpenBotPictureSourceKind,
+  type OpenBotSquareCrop,
+} from "./openbotPicture";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
 /** OpenBot's default channel color: a new icon starts blue. */
 const DEFAULT_CHANNEL_ICON_HUE = 215;
+const CROP_MARGIN = 20;
+const CROP_SETTLE_SPRING = { damping: 34, stiffness: 320, mass: 1 } as const;
+const ZOOM_STEP = 0.5;
+const isCameraPermissionDeniedError = Schema.is(OpenBotCameraPermissionDeniedError);
+
+const createPinchGesture = () => Gesture.Pinch();
+const createPanGesture = () => Gesture.Pan();
+const combineSimultaneousGestures = (...gestures: Parameters<typeof Gesture.Simultaneous>) =>
+  Gesture.Simultaneous(...gestures);
+
+function clampWorklet(value: number, min: number, max: number): number {
+  "worklet";
+  return Math.min(Math.max(value, min), max);
+}
+
+function rubberBandClampWorklet(
+  value: number,
+  min: number,
+  max: number,
+  dimension: number,
+): number {
+  "worklet";
+  if (value < min) {
+    const overshoot = min - value;
+    return min - (overshoot * dimension) / (overshoot + dimension * 2);
+  }
+  if (value > max) {
+    const overshoot = value - max;
+    return max + (overshoot * dimension) / (overshoot + dimension * 2);
+  }
+  return value;
+}
 
 function useHueNames(): Record<OpenBotAvatarHue, string> {
   const gt = useGT();
@@ -77,12 +130,314 @@ function HueRow(props: {
   );
 }
 
-/** Asks for a photo and reports a failure; null when cancelled or failed. */
-async function choosePicture(failureTitle: string): Promise<OpenBotAvatarImage | null> {
-  const picked = await settlePromise(pickOpenBotPicture);
-  if (AsyncResult.isSuccess(picked)) return picked.value;
-  Dialog.alert(failureTitle);
-  return null;
+function PictureCropStage(props: {
+  readonly source: OpenBotPictureSource;
+  readonly cornerRatio: number;
+  readonly saving: boolean;
+  readonly onCancel: () => void;
+  readonly onConfirm: (crop: OpenBotSquareCrop) => void;
+}) {
+  const gt = useGT();
+  const insets = useSafeAreaInsets();
+  const [frame, setFrame] = useState<{ width: number; height: number } | null>(null);
+  const [zoomPercent, setZoomPercent] = useState(100);
+
+  const side = frame
+    ? Math.max(120, Math.floor(Math.min(frame.width, frame.height) - CROP_MARGIN * 2))
+    : 0;
+  const centerX = frame ? frame.width / 2 : 0;
+  const centerY = frame ? frame.height / 2 : 0;
+  const extent = frame ? frame.width + frame.height : 0;
+  const cornerRadius = side * props.cornerRatio;
+  const borderCurve = props.cornerRatio < 0.5 ? "continuous" : "circular";
+  const shown = openBotCropDisplaySize(props.source, Math.max(1, side));
+
+  const scale = useSharedValue(1);
+  const tx = useSharedValue(0);
+  const ty = useSharedValue(0);
+  const startScale = useSharedValue(1);
+  const startX = useSharedValue(0);
+  const startY = useSharedValue(0);
+  const focalOffsetX = useSharedValue(0);
+  const focalOffsetY = useSharedValue(0);
+  const pinching = useSharedValue(false);
+
+  const bound = (length: number, atScale: number) => {
+    "worklet";
+    return Math.max(0, (length * atScale - side) / 2);
+  };
+
+  const settle = () => {
+    "worklet";
+    const target = clampWorklet(scale.get(), 1, PICTURE_CROP_MAX_SCALE);
+    const boundX = bound(shown.width, target);
+    const boundY = bound(shown.height, target);
+    scale.set(withSpring(target, CROP_SETTLE_SPRING));
+    tx.set(withSpring(clampWorklet(tx.get(), -boundX, boundX), CROP_SETTLE_SPRING));
+    ty.set(withSpring(clampWorklet(ty.get(), -boundY, boundY), CROP_SETTLE_SPRING));
+  };
+
+  const stop = () => {
+    "worklet";
+    cancelAnimation(scale);
+    cancelAnimation(tx);
+    cancelAnimation(ty);
+  };
+
+  const pinch = createPinchGesture()
+    .onStart((event) => {
+      stop();
+      pinching.set(true);
+      startScale.set(scale.get());
+      focalOffsetX.set(event.focalX - centerX - tx.get());
+      focalOffsetY.set(event.focalY - centerY - ty.get());
+    })
+    .onUpdate((event) => {
+      const next = rubberBandClampWorklet(
+        startScale.get() * event.scale,
+        1,
+        PICTURE_CROP_MAX_SCALE,
+        PICTURE_CROP_MAX_SCALE,
+      );
+      scale.set(next);
+      const ratio = startScale.get() > 0 ? next / startScale.get() : 1;
+      tx.set(event.focalX - centerX - focalOffsetX.get() * ratio);
+      ty.set(event.focalY - centerY - focalOffsetY.get() * ratio);
+    })
+    .onEnd(() => {
+      pinching.set(false);
+      settle();
+    });
+
+  const pan = createPanGesture()
+    .maxPointers(1)
+    .onStart(() => {
+      stop();
+      startX.set(tx.get());
+      startY.set(ty.get());
+    })
+    .onUpdate((event) => {
+      if (pinching.get()) return;
+      const boundX = bound(shown.width, scale.get());
+      const boundY = bound(shown.height, scale.get());
+      tx.set(rubberBandClampWorklet(startX.get() + event.translationX, -boundX, boundX, side));
+      ty.set(rubberBandClampWorklet(startY.get() + event.translationY, -boundY, boundY, side));
+    })
+    .onEnd(() => {
+      if (!pinching.get()) settle();
+    });
+
+  const pictureStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: tx.get() }, { translateY: ty.get() }, { scale: scale.get() }],
+  }));
+
+  const stepZoom = (delta: number) => {
+    const nextScale = Math.min(PICTURE_CROP_MAX_SCALE, Math.max(1, scale.get() + delta));
+    const boundX = Math.max(0, (shown.width * nextScale - side) / 2);
+    const boundY = Math.max(0, (shown.height * nextScale - side) / 2);
+    scale.set(withSpring(nextScale, CROP_SETTLE_SPRING));
+    tx.set(withSpring(Math.min(boundX, Math.max(-boundX, tx.get())), CROP_SETTLE_SPRING));
+    ty.set(withSpring(Math.min(boundY, Math.max(-boundY, ty.get())), CROP_SETTLE_SPRING));
+    setZoomPercent(Math.round(nextScale * 100));
+  };
+
+  const resetTransform = () => {
+    scale.set(withSpring(1, CROP_SETTLE_SPRING));
+    tx.set(withSpring(0, CROP_SETTLE_SPRING));
+    ty.set(withSpring(0, CROP_SETTLE_SPRING));
+    setZoomPercent(100);
+  };
+
+  const confirm = () => {
+    if (side <= 0 || props.saving) return;
+    const crop = computeOpenBotSquareCrop(props.source, side, scale.get(), tx.get(), ty.get());
+    props.onConfirm(crop);
+  };
+
+  return (
+    <GestureHandlerRootView className="flex-1 bg-sheet">
+      <View
+        className="flex-row items-center justify-between border-b border-border px-4 pb-3"
+        style={{ paddingTop: Math.max(insets.top, 14) }}
+      >
+        <Button
+          size="compact"
+          tone="text"
+          label={gt`Cancel`}
+          disabled={props.saving}
+          onPress={props.onCancel}
+        />
+        <Text className="font-t3-semibold text-base text-foreground">
+          <T>Move and scale</T>
+        </Text>
+        <Button
+          size="compact"
+          tone="primary"
+          label={props.saving ? gt`Saving…` : gt`Choose`}
+          disabled={props.saving || side <= 0}
+          onPress={confirm}
+        />
+      </View>
+
+      <View
+        className="flex-1 overflow-hidden bg-black"
+        onLayout={(event) => {
+          const { width, height } = event.nativeEvent.layout;
+          setFrame({ width, height });
+        }}
+      >
+        {frame && side > 0 ? (
+          <GestureDetector gesture={combineSimultaneousGestures(pinch, pan)}>
+            <View
+              style={StyleSheet.absoluteFill}
+              collapsable={false}
+              accessible
+              accessibilityRole="image"
+              accessibilityLabel={gt`Crop photo`}
+              accessibilityHint={gt`Drag to move and pinch to zoom.`}
+            >
+              <Animated.View
+                style={[
+                  {
+                    position: "absolute",
+                    left: centerX - shown.width / 2,
+                    top: centerY - shown.height / 2,
+                    width: shown.width,
+                    height: shown.height,
+                  },
+                  pictureStyle,
+                ]}
+              >
+                <Image
+                  source={props.source.uri}
+                  contentFit="fill"
+                  transition={0}
+                  accessible={false}
+                  style={StyleSheet.absoluteFill}
+                />
+              </Animated.View>
+              <View
+                pointerEvents="none"
+                style={{
+                  position: "absolute",
+                  left: centerX - side / 2 - extent,
+                  top: centerY - side / 2 - extent,
+                  width: side + extent * 2,
+                  height: side + extent * 2,
+                  borderCurve,
+                  borderRadius: cornerRadius + extent,
+                  borderWidth: extent,
+                  borderColor: "rgba(0, 0, 0, 0.62)",
+                }}
+              />
+              <View
+                pointerEvents="none"
+                style={{
+                  position: "absolute",
+                  left: centerX - side / 2,
+                  top: centerY - side / 2,
+                  width: side,
+                  height: side,
+                  borderCurve,
+                  borderRadius: cornerRadius,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: "rgba(255, 255, 255, 0.75)",
+                }}
+              />
+            </View>
+          </GestureDetector>
+        ) : null}
+      </View>
+
+      <View
+        className="flex-row items-center justify-center gap-3 border-t border-border bg-sheet px-4 pt-3"
+        style={{ paddingBottom: Math.max(insets.bottom, 16) }}
+      >
+        <Button
+          size="compact"
+          tone="secondary"
+          label={gt`Zoom out`}
+          disabled={props.saving}
+          onPress={() => stepZoom(-ZOOM_STEP)}
+        />
+        <Button
+          size="compact"
+          tone="text"
+          label={zoomPercent === 100 ? gt`Reset` : `${(zoomPercent / 100).toFixed(1)}×`}
+          disabled={props.saving}
+          onPress={resetTransform}
+        />
+        <Button
+          size="compact"
+          tone="secondary"
+          label={gt`Zoom in`}
+          disabled={props.saving}
+          onPress={() => stepZoom(ZOOM_STEP)}
+        />
+      </View>
+    </GestureHandlerRootView>
+  );
+}
+
+function usePictureCropFlow(props: {
+  readonly failureTitle: string;
+  readonly onCropped: (image: OpenBotAvatarImage) => Promise<void>;
+}) {
+  const gt = useGT();
+  const [source, setSource] = useState<OpenBotPictureSource | null>(null);
+  const [cropping, setCropping] = useState(false);
+
+  const pickFrom = async (kind: OpenBotPictureSourceKind) => {
+    const picked = await settlePromise(() => pickOpenBotPictureSource(kind));
+    if (AsyncResult.isSuccess(picked)) {
+      if (picked.value) setSource(picked.value);
+      return;
+    }
+    const error = squashAtomCommandFailure(picked);
+    if (isCameraPermissionDeniedError(error)) {
+      void Dialog.confirm({
+        title: gt`Camera access needed`,
+        message: gt`Allow camera access in Settings to take a photo.`,
+        confirmText: gt`Open Settings`,
+        onConfirm: () => void Linking.openSettings(),
+      });
+      return;
+    }
+    Dialog.alert(props.failureTitle);
+  };
+
+  const openPicker = () => {
+    void Dialog.choose(gt`Choose photo`, [
+      { text: gt`Take photo`, onPress: () => void pickFrom("camera") },
+      { text: gt`Choose from library`, onPress: () => void pickFrom("library") },
+    ]);
+  };
+
+  const cancelCrop = () => {
+    if (cropping) return;
+    if (source) void releaseOpenBotPictureSource(source);
+    setSource(null);
+  };
+
+  const confirmCrop = async (crop: OpenBotSquareCrop) => {
+    if (!source || cropping) return;
+    const current = source;
+    setCropping(true);
+    try {
+      const cropped = await settlePromise(() => cropOpenBotPicture(current, crop));
+      if (AsyncResult.isFailure(cropped) || !cropped.value) {
+        Dialog.alert(props.failureTitle);
+        return;
+      }
+      setSource(null);
+      await props.onCropped(cropped.value);
+    } finally {
+      setCropping(false);
+      void releaseOpenBotPictureSource(current);
+    }
+  };
+
+  return { source, cropping, openPicker, cancelCrop, confirmCrop };
 }
 
 /** OpenBot's bot picture: an uploaded image, else the initial on a color the person picks. */
@@ -105,10 +460,11 @@ export function BotPictureSection(props: {
     );
     reportOpenBotFailure(failure, result);
   };
-  const upload = async () => {
-    const image = await choosePicture(failure);
-    if (image) await change({ avatarImage: image });
-  };
+  const flow = usePictureCropFlow({
+    failureTitle: failure,
+    onCropped: (image) => change({ avatarImage: image }),
+  });
+
   return (
     <SettingsSection title={gt`Bot picture`}>
       <View className="gap-3 px-4 py-3">
@@ -125,15 +481,15 @@ export function BotPictureSection(props: {
               size="compact"
               tone="secondary"
               label={bot.avatarUrl ? gt`Change image` : gt`Upload image`}
-              disabled={busy}
-              onPress={() => void upload()}
+              disabled={busy || flow.cropping}
+              onPress={flow.openPicker}
             />
             {bot.avatarUrl ? (
               <Button
                 size="compact"
                 tone="text"
                 label={gt`Remove`}
-                disabled={busy}
+                disabled={busy || flow.cropping}
                 onPress={() => void change({ avatarImage: null })}
               />
             ) : null}
@@ -159,6 +515,22 @@ export function BotPictureSection(props: {
           onPick={(hue) => void change({ avatarHue: hue })}
         />
       </View>
+      <Modal
+        visible={flow.source !== null}
+        animationType="slide"
+        presentationStyle="fullScreen"
+        onRequestClose={flow.cancelCrop}
+      >
+        {flow.source ? (
+          <PictureCropStage
+            source={flow.source}
+            cornerRatio={0.5}
+            saving={flow.cropping}
+            onCancel={flow.cancelCrop}
+            onConfirm={(crop) => void flow.confirmCrop(crop)}
+          />
+        ) : null}
+      </Modal>
     </SettingsSection>
   );
 }
@@ -210,10 +582,10 @@ export function ChannelPictureSection(props: {
     if (reportOpenBotFailure(failure, result) || result._tag !== "Success") return;
     if (hasImage) await changeImage(null);
   };
-  const upload = async () => {
-    const image = await choosePicture(failure);
-    if (image) await changeImage(image);
-  };
+  const flow = usePictureCropFlow({
+    failureTitle: failure,
+    onCropped: (image) => run(() => changeImage(image)),
+  });
 
   return (
     <SettingsSection title={gt`Channel picture`}>
@@ -230,15 +602,15 @@ export function ChannelPictureSection(props: {
               size="compact"
               tone="secondary"
               label={hasImage ? gt`Change image` : gt`Upload image`}
-              disabled={busy}
-              onPress={() => void run(upload)}
+              disabled={busy || flow.cropping}
+              onPress={flow.openPicker}
             />
             {hasImage || icon ? (
               <Button
                 size="compact"
                 tone="text"
                 label={gt`Show member faces`}
-                disabled={busy}
+                disabled={busy || flow.cropping}
                 onPress={() =>
                   void run(async () => {
                     if (icon) await changeIcon(null);
@@ -288,6 +660,22 @@ export function ChannelPictureSection(props: {
           </View>
         ) : null}
       </View>
+      <Modal
+        visible={flow.source !== null}
+        animationType="slide"
+        presentationStyle="fullScreen"
+        onRequestClose={flow.cancelCrop}
+      >
+        {flow.source ? (
+          <PictureCropStage
+            source={flow.source}
+            cornerRatio={0.28}
+            saving={flow.cropping}
+            onCancel={flow.cancelCrop}
+            onConfirm={(crop) => void flow.confirmCrop(crop)}
+          />
+        ) : null}
+      </Modal>
     </SettingsSection>
   );
 }

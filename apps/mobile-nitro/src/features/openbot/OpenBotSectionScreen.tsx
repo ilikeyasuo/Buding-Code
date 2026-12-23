@@ -19,6 +19,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { SettingsPage, ToggleRow } from "../settings/controls.tsx";
+import { OpenBotNotificationSoundSection } from "./OpenBotNotificationSoundSection.tsx";
 import {
   isMyOpenBotAgent,
   openbotNotificationFilterAtom,
@@ -373,55 +374,64 @@ function OpenBotNotificationsSection({
   const agentFilter = useAtomValue(openbotNotificationFilterAtom);
 
   return (
-    <GroupedSection title={m(msg("Bot notifications"))}>
-      <ToggleRow
-        title={m(msg("Only my agents"))}
-        description={m(
-          msg("Silence alerts from bots marked as belonging to other members on shared servers."),
-        )}
-        value={agentFilter.onlyMyAgents}
-        onChange={(value) => setOpenBotOnlyMyAgents(appAtomRegistry, value)}
-      />
-      {agentFilter.onlyMyAgents && bots.length > 0 ? (
-        <View
-          layout={{ gap: 6, paddingLeft: 18, paddingRight: 18, paddingTop: 8, paddingBottom: 10 }}
-        >
-          {bots.map((bot) => {
-            const hidden = bot.hiddenAt != null;
-            const mine = isMyOpenBotAgent(agentFilter, environmentId, bot.id, hidden);
-            return (
-              <View
-                key={bot.id}
-                layout={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  paddingTop: 4,
-                  paddingBottom: 4,
-                }}
-              >
-                <View layout={{ flex: 1, gap: 2 }}>
-                  <Text fontSize={14} color={theme.foreground} numberOfLines={1}>
-                    {bot.name}
-                  </Text>
-                  <Text fontSize={12} color={theme.secondary}>
-                    {mine ? m(msg("My agent")) : m(msg("Other member"))}
-                  </Text>
+    <View layout={{ gap: 20 }}>
+      <GroupedSection title={m(msg("Bot notifications"))}>
+        <ToggleRow
+          title={m(msg("Only my agents"))}
+          description={m(
+            msg("Silence alerts from bots marked as belonging to other members on shared servers."),
+          )}
+          value={agentFilter.onlyMyAgents}
+          onChange={(value) => setOpenBotOnlyMyAgents(appAtomRegistry, value)}
+        />
+        {agentFilter.onlyMyAgents && bots.length > 0 ? (
+          <View
+            layout={{
+              gap: 6,
+              paddingLeft: 18,
+              paddingRight: 18,
+              paddingTop: 8,
+              paddingBottom: 10,
+            }}
+          >
+            {bots.map((bot) => {
+              const hidden = bot.hiddenAt != null;
+              const mine = isMyOpenBotAgent(agentFilter, environmentId, bot.id, hidden);
+              return (
+                <View
+                  key={bot.id}
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    paddingTop: 4,
+                    paddingBottom: 4,
+                  }}
+                >
+                  <View layout={{ flex: 1, gap: 2 }}>
+                    <Text fontSize={14} color={theme.foreground} numberOfLines={1}>
+                      {bot.name}
+                    </Text>
+                    <Text fontSize={12} color={theme.secondary}>
+                      {mine ? m(msg("My agent")) : m(msg("Other member"))}
+                    </Text>
+                  </View>
+                  <Button
+                    compact
+                    tone={mine ? "primary" : "secondary"}
+                    label={mine ? m(msg("My agent")) : m(msg("Other member"))}
+                    onPress={() =>
+                      toggleOpenBotAgentOwnership(appAtomRegistry, environmentId, bot.id, hidden)
+                    }
+                  />
                 </View>
-                <Button
-                  compact
-                  tone={mine ? "primary" : "secondary"}
-                  label={mine ? m(msg("My agent")) : m(msg("Other member"))}
-                  onPress={() =>
-                    toggleOpenBotAgentOwnership(appAtomRegistry, environmentId, bot.id, hidden)
-                  }
-                />
-              </View>
-            );
-          })}
-        </View>
-      ) : null}
-    </GroupedSection>
+              );
+            })}
+          </View>
+        ) : null}
+      </GroupedSection>
+      <OpenBotNotificationSoundSection />
+    </View>
   );
 }

@@ -44,6 +44,10 @@ class T3AgentNotificationsModule : Module() {
       AgentNotifications.setThreadOnScreen(path)
     }
 
+    Function("setAlertSound") { sound: String ->
+      appContext.reactContext?.let { AgentNotifications.setAlertSound(it, sound) }
+    }
+
     Function("openLiveUpdateSettings") {
       val context = appContext.reactContext
       if (context == null || Build.VERSION.SDK_INT < 36) {

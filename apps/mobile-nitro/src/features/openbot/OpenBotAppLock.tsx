@@ -27,9 +27,12 @@ import {
   openbotAppLockAtom,
   openbotPinBlockedUntil,
   persistOpenBotLockConfig,
+  requiresOpenBotReauthForConfigChange,
+  requiresOpenBotReauthForPinChange,
   syncOpenBotPrivacyCurtain,
   unlockOpenBotWithBiometric,
   verifyOpenBotPin,
+  type OpenBotAppLockConfig,
   type OpenBotBiometricType,
   type OpenBotLockScope,
 } from "./openbotAppLockStore.ts";
@@ -379,6 +382,15 @@ function OpenBotLockScreen({ scope }: { readonly scope: OpenBotLockScope }) {
   );
 }
 
+function currentPinLockoutSeconds(): number | null {
+  const now = Date.now();
+  const blockedUntil = openbotPinBlockedUntil(
+    appAtomRegistry.get(openbotAppLockAtom).attempts,
+    now,
+  );
+  return blockedUntil !== null ? Math.max(1, Math.ceil((blockedUntil - now) / 1000)) : null;
+}
+
 export function OpenBotAppLockSettings() {
   const m = useMessages();
   const theme = useTheme();
@@ -393,8 +405,61 @@ export function OpenBotAppLockSettings() {
   const biometricType = getOpenBotBiometricType();
   const methodLabel = biometricMethodLabel(biometricType, m);
 
+  const verifyCurrentOwner = async (reason: string): Promise<boolean> => {
+    setPinError(null);
+    if (config.biometricEnabled && biometricType !== "none") {
+      setBusyBiometric(true);
+      const outcome = await unlockOpenBotWithBiometric(appAtomRegistry, reason).finally(() =>
+        setBusyBiometric(false),
+      );
+      if (outcome === "authenticated") return true;
+      if (config.pinHash === null) {
+        setPinError(m(msg("Authentication required to change App Lock settings.")));
+        return false;
+      }
+    }
+    if (config.pinHash !== null) {
+      const blockedSec = currentPinLockoutSeconds();
+      if (blockedSec !== null) {
+        setPinError(m(msg`Try again in ${{ seconds: blockedSec }}s.`));
+        return false;
+      }
+      const entered = await promptSecret({
+        title: m(msg("Verify current PIN")),
+        message: reason,
+        placeholder: m(msg("Current PIN")),
+        confirmText: m(msg("Verify")),
+      });
+      if (entered === undefined) return false;
+      const outcome = verifyOpenBotPin(appAtomRegistry, entered.trim());
+      if (outcome === "unlocked") return true;
+      if (outcome === "blocked") {
+        const remainingSec = currentPinLockoutSeconds() ?? 30;
+        setPinError(m(msg`Try again in ${{ seconds: remainingSec }}s.`));
+        return false;
+      }
+      setPinError(m(msg("Incorrect current PIN.")));
+      return false;
+    }
+    setPinError(m(msg("Authentication required to change App Lock settings.")));
+    return false;
+  };
+
+  const applyConfigChange = async (nextConfig: OpenBotAppLockConfig, reason: string) => {
+    if (requiresOpenBotReauthForConfigChange(config, nextConfig)) {
+      const ok = await verifyCurrentOwner(reason);
+      if (!ok) return;
+    }
+    setPinError(null);
+    persistOpenBotLockConfig(appAtomRegistry, nextConfig);
+  };
+
   const configurePinSecurely = async () => {
     setPinError(null);
+    if (requiresOpenBotReauthForPinChange(config)) {
+      const ok = await verifyCurrentOwner(m(msg("Verify your identity to change your PIN.")));
+      if (!ok) return;
+    }
     const first = await promptSecret({
       title: config.pinHash ? m(msg("Change PIN")) : m(msg("Set PIN")),
       message: m(msg("Enter a 4 to 6 digit numeric PIN.")),
@@ -429,10 +494,10 @@ export function OpenBotAppLockSettings() {
   const toggleBiometric = async () => {
     if (busyBiometric || biometricType === "none") return;
     if (config.biometricEnabled) {
-      persistOpenBotLockConfig(appAtomRegistry, {
-        ...config,
-        biometricEnabled: false,
-      });
+      await applyConfigChange(
+        { ...config, biometricEnabled: false },
+        m(msg`Verify your identity to disable ${{ method: methodLabel }}.`),
+      );
       return;
     }
     setBusyBiometric(true);
@@ -476,7 +541,10 @@ export function OpenBotAppLockSettings() {
             label={config.enabled ? m(msg("Disable lock")) : m(msg("Enable lock"))}
             onPress={() => {
               if (config.enabled) {
-                persistOpenBotLockConfig(appAtomRegistry, { ...config, enabled: false });
+                void applyConfigChange(
+                  { ...config, enabled: false },
+                  m(msg("Verify your identity to disable App Lock.")),
+                );
               } else if (config.pinHash || config.biometricEnabled) {
                 persistOpenBotLockConfig(appAtomRegistry, { ...config, enabled: true });
               } else {
@@ -530,10 +598,10 @@ export function OpenBotAppLockSettings() {
                 tone={config.protectApp ? "primary" : "secondary"}
                 label={m(msg("Full App"))}
                 onPress={() =>
-                  persistOpenBotLockConfig(appAtomRegistry, {
-                    ...config,
-                    protectApp: !config.protectApp,
-                  })
+                  void applyConfigChange(
+                    { ...config, protectApp: !config.protectApp },
+                    m(msg("Verify your identity to turn off Full App lock.")),
+                  )
                 }
               />
               <Button
@@ -541,10 +609,10 @@ export function OpenBotAppLockSettings() {
                 tone={config.protectVault ? "primary" : "secondary"}
                 label={m(msg("Vault"))}
                 onPress={() =>
-                  persistOpenBotLockConfig(appAtomRegistry, {
-                    ...config,
-                    protectVault: !config.protectVault,
-                  })
+                  void applyConfigChange(
+                    { ...config, protectVault: !config.protectVault },
+                    m(msg("Verify your identity to turn off Vault lock.")),
+                  )
                 }
               />
               <Button
@@ -552,10 +620,10 @@ export function OpenBotAppLockSettings() {
                 tone={config.protectRemoteDesktop ? "primary" : "secondary"}
                 label={m(msg("Remote Desktop"))}
                 onPress={() =>
-                  persistOpenBotLockConfig(appAtomRegistry, {
-                    ...config,
-                    protectRemoteDesktop: !config.protectRemoteDesktop,
-                  })
+                  void applyConfigChange(
+                    { ...config, protectRemoteDesktop: !config.protectRemoteDesktop },
+                    m(msg("Verify your identity to turn off Remote Desktop lock.")),
+                  )
                 }
               />
               <Button
@@ -563,10 +631,10 @@ export function OpenBotAppLockSettings() {
                 tone={config.protectHub ? "primary" : "secondary"}
                 label={m(msg("OpenBot Hub"))}
                 onPress={() =>
-                  persistOpenBotLockConfig(appAtomRegistry, {
-                    ...config,
-                    protectHub: !config.protectHub,
-                  })
+                  void applyConfigChange(
+                    { ...config, protectHub: !config.protectHub },
+                    m(msg("Verify your identity to turn off OpenBot Hub lock.")),
+                  )
                 }
               />
             </View>
@@ -581,10 +649,10 @@ export function OpenBotAppLockSettings() {
                     : m(msg("Privacy curtain: Off"))
                 }
                 onPress={() =>
-                  persistOpenBotLockConfig(appAtomRegistry, {
-                    ...config,
-                    privacyCurtain: !config.privacyCurtain,
-                  })
+                  void applyConfigChange(
+                    { ...config, privacyCurtain: !config.privacyCurtain },
+                    m(msg("Verify your identity to turn off the privacy curtain.")),
+                  )
                 }
               />
               <Button
@@ -596,10 +664,10 @@ export function OpenBotAppLockSettings() {
                     : m(msg("Lock with phone: Off"))
                 }
                 onPress={() =>
-                  persistOpenBotLockConfig(appAtomRegistry, {
-                    ...config,
-                    lockWithPhone: config.lockWithPhone === false,
-                  })
+                  void applyConfigChange(
+                    { ...config, lockWithPhone: config.lockWithPhone === false },
+                    m(msg("Verify your identity to turn off Lock with phone.")),
+                  )
                 }
               />
             </View>
@@ -615,10 +683,10 @@ export function OpenBotAppLockSettings() {
                   tone={config.lockAfterMs === entry.ms ? "primary" : "secondary"}
                   label={m(entry.label)}
                   onPress={() =>
-                    persistOpenBotLockConfig(appAtomRegistry, {
-                      ...config,
-                      lockAfterMs: entry.ms,
-                    })
+                    void applyConfigChange(
+                      { ...config, lockAfterMs: entry.ms },
+                      m(msg("Verify your identity to extend the auto-lock timeout.")),
+                    )
                   }
                 />
               ))}

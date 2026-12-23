@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { useMessages } from "../../i18n/messages.ts";
 import { t3Platform } from "../../platform/native.ts";
 import { hideVoicePill, showVoicePill } from "../../ui/uikit.ts";
+import { VoiceCallEdgeTab, useVoiceCallEdgeTabVisible } from "./VoiceCallEdgeTab.tsx";
 import { formatVoiceElapsed, resolveVoiceComposerPresentation } from "./voiceInputPresentation.ts";
 import { useGlobalVoiceInput } from "./voiceSession.ts";
 
@@ -14,10 +15,12 @@ import { useGlobalVoiceInput } from "./voiceSession.ts";
  */
 export function GlobalVoiceInputControl() {
   const voice = useGlobalVoiceInput();
+  const callEdgeTabVisible = useVoiceCallEdgeTabVisible();
   const m = useMessages();
   const shownRef = useRef(false);
   const presentation = resolveVoiceComposerPresentation(voice.state, m);
   const visible =
+    !callEdgeTabVisible &&
     presentation.statusLabel !== null &&
     !(voice.ownerKey !== null && voice.focusedOwners.has(voice.ownerKey));
 
@@ -39,7 +42,9 @@ export function GlobalVoiceInputControl() {
     if (!visible) {
       if (shownRef.current) {
         shownRef.current = false;
-        hideVoicePill();
+        if (!callEdgeTabVisible) {
+          hideVoicePill();
+        }
       }
       return;
     }
@@ -61,7 +66,17 @@ export function GlobalVoiceInputControl() {
         void session.retry();
       },
     });
-  }, [visible, phase, label, statusLabel, elapsedText, retryable, openSettings, session]);
+  }, [
+    visible,
+    callEdgeTabVisible,
+    phase,
+    label,
+    statusLabel,
+    elapsedText,
+    retryable,
+    openSettings,
+    session,
+  ]);
 
   useEffect(
     () => () => {
@@ -72,5 +87,5 @@ export function GlobalVoiceInputControl() {
     },
     [],
   );
-  return null;
+  return <VoiceCallEdgeTab />;
 }

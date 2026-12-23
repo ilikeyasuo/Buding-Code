@@ -1,12 +1,14 @@
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import {
   BotMessageProvider,
-  BotSkillQuestion,
-  BotWaits,
+  BotThreadBanners,
   takePendingBotPinJump,
+  useActiveBotId,
   useBotHeaderInspectors,
   useBotPins,
 } from "../openbot/BotMessageActions.tsx";
+import { BotSafeModeBanner } from "../openbot/BotSafeModeBanner.tsx";
+import { botProjects } from "../../state/botProjects.ts";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   resolveThreadWorkingStartedAt,
@@ -60,11 +62,14 @@ import {
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import {
   AuthOrchestrationOperateScope,
+  type EnvironmentId,
   isProviderNativeSubagentThread,
   type MessageId,
+  type ProjectId,
   type RunId,
   type ScopedThreadRef,
   type ThreadGuestMessage,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { imageMimeType } from "@t3tools/shared/image";
 import { formatModelSlugName } from "@t3tools/shared/model";
@@ -761,24 +766,29 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     takePendingBotPinJump(environmentId, threadId),
   );
   const [pinJumpNonce, setPinJumpNonce] = useState(0);
+  const openBotPinThread = useCallback(
+    (id: ThreadId) => {
+      if (id !== threadId) {
+        navigation.push("Thread", {
+          environmentId,
+          threadId: id,
+          title: "",
+          subtitle: "",
+        });
+      }
+    },
+    [environmentId, navigation, threadId],
+  );
+  const jumpToBotPinMessage = useCallback((messageId: MessageId) => {
+    setPinJumpMessage(messageId);
+    setPinJumpNonce((count) => count + 1);
+  }, []);
   const openBotPins = useCallback(() => {
     botPins?.openSheet({
-      open: (id) => {
-        if (id !== threadId) {
-          navigation.push("Thread", {
-            environmentId,
-            threadId: id,
-            title: "",
-            subtitle: "",
-          });
-        }
-      },
-      onJump: (messageId) => {
-        setPinJumpMessage(messageId);
-        setPinJumpNonce((count) => count + 1);
-      },
+      open: openBotPinThread,
+      onJump: jumpToBotPinMessage,
     });
-  }, [botPins, environmentId, navigation, threadId]);
+  }, [botPins, jumpToBotPinMessage, openBotPinThread]);
 
   // apps/mobile reaches these from its command palette and the thread row; Nitro has no palette.
   const threadMenuItems = [
@@ -1339,8 +1349,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const composerAccessory = useMemo(
     () => (
       <>
-        <BotSkillQuestion />
-        <BotWaits />
         {shell && missingWorkspace ? (
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
         ) : null}
@@ -1487,6 +1495,18 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                     },
                   },
                 })}
+          />
+          <BotThreadBanners
+            contentSidesLeft={contentSides.left}
+            contentSidesRight={contentSides.right}
+            onOpenThread={openBotPinThread}
+            onJump={jumpToBotPinMessage}
+          />
+          <BotThreadSafeModeBanner
+            environmentId={environmentId}
+            projectId={projectId}
+            contentSidesLeft={contentSides.left}
+            contentSidesRight={contentSides.right}
           />
           <ThreadTimelinePane
             threadRef={threadRef}
@@ -2272,6 +2292,60 @@ function EmptyThreadPlaceholder(props: { readonly left: number; readonly right: 
       >
         {m(msg("Ask the agent to inspect the repo, run a command, or continue the active thread."))}
       </Text>
+    </View>
+  );
+}
+
+function BotThreadSafeModeBanner({
+  environmentId,
+  projectId,
+  contentSidesLeft,
+  contentSidesRight,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId | null;
+  readonly contentSidesLeft: number;
+  readonly contentSidesRight: number;
+}) {
+  const isBotProject = useAtomValue(
+    botProjects(environmentId),
+    (bots) => projectId !== null && bots?.some((entry) => entry.projectId === projectId),
+  );
+  if (!isBotProject) return null;
+  return (
+    <BotThreadSafeModeBannerInner
+      environmentId={environmentId}
+      contentSidesLeft={contentSidesLeft}
+      contentSidesRight={contentSidesRight}
+    />
+  );
+}
+
+function BotThreadSafeModeBannerInner({
+  environmentId,
+  contentSidesLeft,
+  contentSidesRight,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly contentSidesLeft: number;
+  readonly contentSidesRight: number;
+}) {
+  const activeBotId = useActiveBotId();
+  const safeTop = useSafeArea("top").top;
+  const accessResult = useAtomValue(serverEnvironment.openbotAccess({ environmentId, input: {} }));
+  if (!AsyncResult.isSuccess(accessResult) || !accessResult.value.safeMode.active) {
+    return null;
+  }
+  return (
+    <View
+      layout={{
+        paddingLeft: contentSidesLeft + 12,
+        paddingRight: contentSidesRight + 12,
+        paddingTop: activeBotId === null ? safeTop + 8 : 8,
+        paddingBottom: 6,
+      }}
+    >
+      <BotSafeModeBanner environmentId={environmentId} />
     </View>
   );
 }

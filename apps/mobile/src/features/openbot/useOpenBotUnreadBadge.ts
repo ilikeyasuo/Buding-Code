@@ -9,6 +9,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import {
   openbotNotificationFilterAtom,
   shouldNotifyForOpenBotAgent,
+  syncKnownHiddenOpenBotAgents,
 } from "./openbotNotificationFilter";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
@@ -60,6 +61,12 @@ export const openBotUnreadBadgeAtom = Atom.make((get): string | undefined => {
       get(serverEnvironment.openbotBotsLive({ environmentId, input: {} })),
       () => null,
     );
+    if (botList !== null) {
+      syncKnownHiddenOpenBotAgents(
+        environmentId,
+        botList.bots.filter((bot) => bot.hiddenAt != null).map((bot) => bot.id),
+      );
+    }
     const markers = AsyncResult.getOrElse(
       get(serverEnvironment.openbotUnread({ environmentId, input: {} })),
       () => emptyMarkers,
