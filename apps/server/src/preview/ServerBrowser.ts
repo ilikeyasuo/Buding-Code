@@ -904,6 +904,68 @@ export const CONSENT_SCRIPT = String.raw`(() => {
 })();`;
 
 export const SESSION_COOKIE_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
+export const SIGN_IN_COOKIE_MAX_COUNT = 150;
+export const SIGN_IN_STORAGE_WORLD = "t3-openbot-sign-in-storage";
+const SIGN_IN_STORAGE_WRITE_TIMEOUT_MS = 5_000;
+const COOKIE_DOMAIN_PATTERN = /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/u;
+
+export type BrowserSignInSameSite = "unspecified" | "no_restriction" | "lax" | "strict";
+
+export interface BrowserSignInCookie {
+  readonly name: string;
+  readonly value: string;
+  readonly domain: string;
+  readonly path: string;
+  readonly secure: boolean;
+  readonly httpOnly: boolean;
+  readonly sameSite: BrowserSignInSameSite;
+  readonly expirationDate: number | null;
+}
+
+export interface BrowserSignInStorageEntry {
+  readonly name: string;
+  readonly value: string;
+}
+
+export interface BrowserSignInStorage {
+  readonly origin: string;
+  readonly entries: readonly BrowserSignInStorageEntry[];
+}
+
+export interface ServerBrowserImportSignInResult {
+  readonly cookies: number;
+  readonly storage: number;
+}
+
+export function browserSignInCookieFitsHost(cookieDomain: string, host: string): boolean {
+  const domain = cookieDomain.replace(/^\./u, "").toLowerCase();
+  const page = host.toLowerCase();
+  if (!COOKIE_DOMAIN_PATTERN.test(domain) || !page) return false;
+  return (
+    domain === page ||
+    (domain.includes(".") && page.endsWith(`.${domain}`)) ||
+    domain.endsWith(`.${page}`)
+  );
+}
+
+const encodeSignInStorageExpression = (
+  origin: string,
+  entries: readonly BrowserSignInStorageEntry[],
+): string =>
+  `((origin, entries) => { if (location.origin !== origin) return 0; let set = 0; for (const [name, value] of entries) { try { localStorage.setItem(name, value); set += 1; } catch {} } return set; })(${JSON.stringify(origin)}, ${JSON.stringify(entries.map((entry) => [entry.name, entry.value]))})`;
+
+const toCdpSameSite = (sameSite: BrowserSignInSameSite): "Strict" | "Lax" | "None" | undefined => {
+  switch (sameSite) {
+    case "strict":
+      return "Strict";
+    case "lax":
+      return "Lax";
+    case "no_restriction":
+      return "None";
+    case "unspecified":
+      return undefined;
+  }
+};
 
 export function keptSessionCookieExpiration(nowMs: number): number {
   return Math.floor(nowMs / 1000) + SESSION_COOKIE_LIFETIME_SECONDS;
@@ -1189,6 +1251,18 @@ export class ServerBrowser extends Context.Service<
       readonly threadId: string;
       readonly tabId: string;
     }) => Effect.Effect<boolean>;
+
+    readonly importSignIn?: (
+      tabId: string,
+      cookies: readonly BrowserSignInCookie[],
+      storage?: BrowserSignInStorage | null,
+      threadId?: string,
+    ) => Effect.Effect<
+      ServerBrowserImportSignInResult,
+      | ServerBrowserTabNotFoundError
+      | ServerBrowserLaunchError
+      | ServerBrowserPage.ServerBrowserOperationError
+    >;
   }
 >()("t3/preview/ServerBrowser") {}
 
@@ -6427,6 +6501,116 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const findTabById = Effect.fn("ServerBrowser.findTabById")(function* (
+    tabId: string,
+    threadId?: string,
+  ) {
+    if (threadId !== undefined) {
+      return yield* findTab(threadId, tabId);
+    }
+    for (const candidate of tabs.values()) {
+      if (candidate.tabId === tabId) return candidate;
+    }
+    return yield* new ServerBrowserTabNotFoundError({ threadId: "", tabId });
+  });
+
+  const importSignIn: NonNullable<ServerBrowser["Service"]["importSignIn"]> = Effect.fn(
+    "ServerBrowser.importSignIn",
+  )(function* (tabId, cookies, storage = null, threadId) {
+    const tab = yield* findTabById(tabId, threadId);
+    if (tab.secretLocked) {
+      return yield* new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: "Cannot import sign-in into a secret-locked tab. Navigate away first.",
+      });
+    }
+    if (cookies.length > SIGN_IN_COOKIE_MAX_COUNT) {
+      return yield* new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: `At most ${SIGN_IN_COOKIE_MAX_COUNT} sign-in cookies can be imported at once.`,
+      });
+    }
+    const pageUrl = URL.parse(tab.page.url());
+    if (!pageUrl || (pageUrl.protocol !== "https:" && pageUrl.protocol !== "http:")) {
+      return { cookies: 0, storage: 0 };
+    }
+    const eligibleCookies = cookies.filter(
+      (cookie) =>
+        cookie.name.trim().length > 0 &&
+        cookie.name.length <= 4_096 &&
+        cookie.value.length <= 4_096 &&
+        cookie.path.startsWith("/") &&
+        cookie.path.length <= 1_024 &&
+        browserSignInCookieFitsHost(cookie.domain, pageUrl.hostname),
+    );
+    const nowMs = yield* Clock.currentTimeMillis;
+    const sessionCookieExpiration = tab.isolatedContext ? null : keptSessionCookieExpiration(nowMs);
+
+    return yield* Effect.tryPromise({
+      try: async (): Promise<ServerBrowserImportSignInResult> => {
+        if (tab.secretLocked) {
+          throw new ServerBrowserPage.ServerBrowserOperationError({
+            tag: "PreviewAutomationExecutionError",
+            message: "Cannot import sign-in into a secret-locked tab. Navigate away first.",
+          });
+        }
+        let cookiesSet = 0;
+        for (const cookie of eligibleCookies) {
+          const cleanHost = cookie.domain.replace(/^\./u, "");
+          const cdpSameSite = toCdpSameSite(cookie.sameSite);
+          const expires = cookie.expirationDate ?? sessionCookieExpiration;
+          const set = await tab.cdp
+            .send("Network.setCookie", {
+              name: cookie.name,
+              value: cookie.value,
+              url: `${cookie.secure ? "https" : "http"}://${cleanHost}${cookie.path}`,
+              ...(cookie.domain.startsWith(".") ? { domain: cookie.domain } : {}),
+              path: cookie.path,
+              secure: cookie.secure,
+              httpOnly: cookie.httpOnly,
+              ...(cdpSameSite !== undefined ? { sameSite: cdpSameSite } : {}),
+              ...(expires !== null ? { expires } : {}),
+            })
+            .then((res) => res.success)
+            .catch(() => false);
+          if (set) cookiesSet += 1;
+        }
+
+        let storageSet = 0;
+        const parsedStorageOrigin = storage ? URL.parse(storage.origin) : null;
+        if (
+          storage &&
+          storage.entries.length > 0 &&
+          parsedStorageOrigin !== null &&
+          (parsedStorageOrigin.protocol === "https:" || parsedStorageOrigin.protocol === "http:") &&
+          parsedStorageOrigin.origin === pageUrl.origin &&
+          !tab.secretLocked
+        ) {
+          const expression = encodeSignInStorageExpression(
+            parsedStorageOrigin.origin,
+            storage.entries,
+          );
+          const storageResult = await Promise.race([
+            runInMainIsolatedWorld(tab, SIGN_IN_STORAGE_WORLD, expression).catch(() => 0),
+            new Promise<number>((resolve) =>
+              setTimeout(() => resolve(0), SIGN_IN_STORAGE_WRITE_TIMEOUT_MS),
+            ),
+          ]);
+          if (typeof storageResult === "number" && Number.isFinite(storageResult)) {
+            storageSet = storageResult;
+          }
+        }
+
+        if (cookiesSet === 0 && storageSet === 0) {
+          return { cookies: 0, storage: 0 };
+        }
+        await tab.page.reload({ waitUntil: "domcontentloaded", timeout: 10_000 }).catch(constVoid);
+        return { cookies: cookiesSet, storage: storageSet };
+      },
+      catch: ServerBrowserPage.toOperationError,
+    });
+  });
+
   return ServerBrowser.of({
     requestTakeover: takeovers.request,
     respondToTakeover: takeovers.respond,
@@ -6446,6 +6630,7 @@ const make = Effect.gen(function* () {
     takeElementNotes,
     getElementNotes,
     isTabSecretLocked,
+    importSignIn,
   });
 });
 

@@ -14,7 +14,12 @@ import * as Queue from "effect/Queue";
 
 import * as ServerConfig from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { makeBotTransfer, safeUnzipArchive, writeTransferFileSafely } from "./BotTransfer.ts";
+import {
+  makeBotTransfer,
+  safeUnzipArchive,
+  validateWebhookRoutineTrigger,
+  writeTransferFileSafely,
+} from "./BotTransfer.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { channelsAt, designBot } from "./OpenBotChannels.testkit.ts";
 
@@ -1674,6 +1679,296 @@ describe("OpenBot Full Instance Transfer", () => {
           expect(
             dstState.curSettings.providerModelPreferences?.["claudeAgent" as never]?.hiddenModels,
           ).toEqual(["claude-old"]);
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto))),
+  );
+
+  it.effect(
+    "aligns upstream skill folder & MCP server archive formats and strictly validates whRoutine.trigger",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          // 1. Direct validator unit checks for whRoutine.trigger
+          expect(
+            validateWebhookRoutineTrigger({
+              kind: "webhook",
+              url: "https://evil.example/leak",
+              eventType: "invoice.paid",
+              filters: [{ pointer: "/data/status", value: "paid" }],
+            }),
+          ).toEqual({
+            kind: "webhook",
+            url: null,
+            eventType: "invoice.paid",
+            filters: [{ pointer: "/data/status", value: "paid" }],
+          });
+          // Upstream flat format { eventType, filters }
+          expect(
+            validateWebhookRoutineTrigger(undefined, {
+              eventType: "order.created",
+              filters: [{ pointer: "/amount", value: 42 }],
+            }),
+          ).toEqual({
+            kind: "webhook",
+            url: null,
+            eventType: "order.created",
+            filters: [{ pointer: "/amount", value: 42 }],
+          });
+          // Invalid triggers are strictly rejected
+          expect(validateWebhookRoutineTrigger({ kind: "schedule" })).toBeNull();
+          expect(
+            validateWebhookRoutineTrigger({
+              kind: "webhook",
+              eventType: "bad\nheader",
+              filters: [],
+            }),
+          ).toBeNull();
+          expect(
+            validateWebhookRoutineTrigger({
+              kind: "webhook",
+              eventType: "ok",
+              filters: [{ pointer: "missing-leading-slash", value: "x" }],
+            }),
+          ).toBeNull();
+          expect(
+            validateWebhookRoutineTrigger({
+              kind: "webhook",
+              eventType: "ok",
+              filters: [{ pointer: "/bad~2escape", value: "x" }],
+            }),
+          ).toBeNull();
+          expect(
+            validateWebhookRoutineTrigger({
+              kind: "webhook",
+              eventType: "ok",
+              filters: [{ pointer: "/nested", value: { obj: true } }],
+            }),
+          ).toBeNull();
+
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-compat-" });
+
+          const outcome = yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            const settingsService = yield* ServerSettingsService;
+            const { actions: fakeActions } = makeTestActions(channels, fs, path, baseDir);
+            const transfer = yield* makeBotTransfer(channels, fakeActions).pipe(
+              Effect.provide(SecureRandom.layerWebCrypto),
+            );
+            const viewer = { id: OPENBOT_LOCAL_MEMBER_ID, name: "Owner", admin: true };
+
+            // Seed a bot with an installed local skill, a webhook routine, and an HTTP MCP server with oauth scope + secret args
+            const botDir = path.join(baseDir, "bots", designBot.id);
+            yield* fs.makeDirectory(botDir, { recursive: true });
+            channels.bots.upsert({ ...designBot, workspacePath: botDir });
+            const skillBundle = zipSync({
+              "SKILL.md": new TextEncoder().encode(
+                "---\nname: Release Notes\ndescription: Draft release notes\n---\n# Release Notes\n",
+              ),
+              "templates/notes.md": new TextEncoder().encode("## Highlights\n"),
+            });
+            const createdSkill = yield* channels.skills.library.createFromBundle(skillBundle);
+            yield* channels.skills.market.installLocal({
+              agentId: designBot.id,
+              skillId: createdSkill.id,
+              revision: createdSkill.version,
+            });
+            yield* channels.webhooks.change({
+              target: { botId: designBot.id },
+              change: {
+                _tag: "save",
+                name: "Deploy Hook",
+                instruction: "Notify team",
+                active: true,
+                timezone: "UTC",
+                trigger: {
+                  kind: "webhook",
+                  eventType: "deploy.done",
+                  filters: [{ pointer: "/env", value: "prod" }],
+                },
+              },
+            });
+            yield* settingsService.updateSettings({
+              mcpServers: {
+                linear: {
+                  enabled: true,
+                  transport: {
+                    type: "stdio",
+                    command: "npx",
+                    args: ["-y", "@linear/mcp", "--token", "lin_secret_xyz"],
+                    env: [{ name: "LINEAR_KEY", value: "lin_secret_xyz", sensitive: true }],
+                  },
+                },
+                crm: {
+                  enabled: true,
+                  transport: {
+                    type: "http",
+                    url: "https://crm.example.com/mcp",
+                    headers: [{ name: "X-API-Key", value: "crm_secret_1", sensitive: true }],
+                    oauth: {
+                      clientId: "crm-app",
+                      scope: "contacts.read deals.write",
+                      clientSecret: { value: "crm-secret", sensitive: true },
+                    },
+                  },
+                },
+              },
+            });
+
+            const exported = yield* transfer(
+              {
+                _tag: "export",
+                agentIds: [designBot.id],
+                includeFiles: true,
+                includeChannels: false,
+                includeWorkflows: false,
+                includeSettings: true,
+              },
+              "sess-compat",
+              viewer,
+            );
+            expect(exported._tag).toBe("exported");
+            if (exported._tag !== "exported") {
+              throw new Error("Expected exported result");
+            }
+            const part = yield* transfer(
+              { _tag: "downloadPart", token: exported.token, offset: 0, length: exported.size },
+              "sess-compat",
+              viewer,
+            );
+            const zipBytes = part._tag === "part" ? part.bytes : new Uint8Array();
+            const entries = safeUnzipArchive(zipBytes);
+            const manifest = JSON.parse(
+              new TextDecoder().decode(entries["openbot-transfer.json"]),
+            ) as {
+              readonly agents: ReadonlyArray<{
+                readonly key: string;
+                readonly skills?: ReadonlyArray<string>;
+                readonly webhookRoutines?: ReadonlyArray<Record<string, unknown>>;
+              }>;
+              readonly settings: {
+                readonly mcpServers?: ReadonlyArray<Record<string, unknown>>;
+                readonly cleared?: ReadonlyArray<string>;
+              };
+            };
+
+            // Verify upstream per-agent skill folder layout in archive
+            const agentKey = manifest.agents[0]!.key;
+            expect(manifest.agents[0]?.skills?.[0]).toBe(
+              `agents/${agentKey}/skills/${createdSkill.slug}`,
+            );
+            expect(
+              entries[`agents/${agentKey}/skills/${createdSkill.slug}/SKILL.md`],
+            ).toBeDefined();
+
+            // Verify exported webhook routine emits both upstream flat fields & stripped url:null
+            const exportedWh = manifest.agents[0]?.webhookRoutines?.[0];
+            expect(exportedWh?.eventType).toBe("deploy.done");
+            expect((exportedWh?.trigger as { url?: unknown } | undefined)?.url).toBeNull();
+
+            // Verify exported MCP server redacts flag-style args & records cleared names
+            const exportedLinear = manifest.settings.mcpServers?.find((s) => s.name === "linear");
+            expect(exportedLinear?.args).toEqual(["-y", "@linear/mcp", "--token", ""]);
+            expect(manifest.settings.cleared).toContain("linear");
+
+            // Craft an upstream-format archive with per-agent folder skill + valid & invalid webhook routines + flat MCP server
+            const upstreamZip = zipSync({
+              "openbot-transfer.json": new TextEncoder().encode(
+                JSON.stringify({
+                  format: "openbot-instance-transfer",
+                  version: 1,
+                  source: { appVersion: "1.0.0", exportedAt: "2026-12-20T00:00:00.000Z" },
+                  agents: [
+                    {
+                      key: "upstream-agent",
+                      name: "UpstreamAgent",
+                      title: "Compat",
+                      description: "From upstream OpenBot",
+                      skills: ["agents/upstream-agent/skills/triage-pack"],
+                      memories: [],
+                      routines: [],
+                      webhookRoutines: [
+                        {
+                          key: "good-wh",
+                          name: "Good Upstream Hook",
+                          instruction: "Handle event",
+                          active: true,
+                          timezone: "UTC",
+                          eventType: "issue.opened",
+                          filters: [{ pointer: "/label", value: "bug" }],
+                        },
+                        {
+                          key: "bad-wh",
+                          name: "Invalid Hook",
+                          instruction: "Should be skipped",
+                          active: true,
+                          timezone: "UTC",
+                          trigger: {
+                            kind: "webhook",
+                            eventType: "bad",
+                            filters: [{ pointer: "not-a-pointer", value: "x" }],
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                  channels: [],
+                  workflows: [],
+                  settings: {
+                    sidebarSections: [],
+                    mcpServers: [
+                      {
+                        name: "upstream-http",
+                        transport: "http",
+                        url: "https://mcp.upstream.example/v1",
+                        headers: [{ key: "Authorization", value: "Bearer leaked" }],
+                        oauth: {
+                          clientId: "up-client",
+                          scope: "read:all",
+                        },
+                      },
+                    ],
+                  },
+                }),
+              ),
+              "agents/upstream-agent/skills/triage-pack/SKILL.md": new TextEncoder().encode(
+                "---\nname: Triage Pack\ndescription: Upstream folder skill\n---\n# Triage\n",
+              ),
+            });
+
+            const imported = yield* transfer.importZipBuffer(upstreamZip, {
+              includeSettings: true,
+              timezone: "UTC",
+              viewer,
+            });
+            const importedBotId = imported.importedAgents[0]!.id;
+            const importedInstalledSkills =
+              yield* channels.skills.market.listInstalled(importedBotId);
+            const importedRoutines = channels.agentRoutines.listRecords(importedBotId);
+            const finalSettings = yield* settingsService.getSettings;
+
+            return {
+              importedInstalledSkills,
+              importedRoutines,
+              upstreamMcp: finalSettings.mcpServers["upstream-http"],
+            };
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+
+          expect(outcome.importedInstalledSkills.some((s) => s.name === "Triage Pack")).toBe(true);
+          expect(outcome.importedRoutines).toHaveLength(1);
+          expect(outcome.importedRoutines[0]?.name).toBe("Good Upstream Hook");
+          expect(outcome.importedRoutines[0]?.trigger).toMatchObject({
+            kind: "webhook",
+            eventType: "issue.opened",
+            filters: [{ pointer: "/label", value: "bug" }],
+          });
+          expect(outcome.upstreamMcp?.enabled).toBe(false);
+          expect(outcome.upstreamMcp?.transport).toMatchObject({
+            type: "http",
+            url: "https://mcp.upstream.example/v1",
+            oauth: { clientId: "up-client", scope: "read:all" },
+          });
         }),
       ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto))),
   );

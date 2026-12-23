@@ -271,6 +271,8 @@ const PreviewRecordingStopTool = safeBrowserTool(
 const PREVIEW_FILL_FIELDS_MAX_FIELDS = 16;
 export const PREVIEW_FILL_FIELDS_MAX_TEXT_BYTES = 16 * 1024;
 const PREVIEW_RUN_SCRIPT_MAX_STEPS = 20;
+export const PREVIEW_RUN_SCRIPT_MAX_CHARS = 20_000;
+export const PREVIEW_RUN_SCRIPT_MAX_TIMEOUT_MS = 120_000;
 
 const PreviewFillFieldItem = Schema.Struct({
   locator: Schema.optional(TrimmedNonEmptyString),
@@ -345,10 +347,21 @@ const PreviewRunScriptStep = Schema.Struct({
 
 export const PreviewRunScriptInput = Schema.Struct({
   ...PreviewAutomationTabTargetInput.fields,
-  steps: Schema.Array(PreviewRunScriptStep).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(PREVIEW_RUN_SCRIPT_MAX_STEPS),
+  steps: Schema.optional(
+    Schema.Array(PreviewRunScriptStep).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(PREVIEW_RUN_SCRIPT_MAX_STEPS),
+    ),
   ),
+  script: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(PREVIEW_RUN_SCRIPT_MAX_CHARS)),
+  ),
+  timeoutMs: Schema.optional(
+    Schema.Int.check(
+      Schema.isBetween({ minimum: 1_000, maximum: PREVIEW_RUN_SCRIPT_MAX_TIMEOUT_MS }),
+    ),
+  ),
+  finalSnapshot: Schema.optional(Schema.Boolean),
   stopOnError: Schema.optional(
     Schema.Boolean.annotate({
       description: "Stop executing remaining steps after the first failure. Default true.",
@@ -370,17 +383,21 @@ export const PreviewRunScriptResult = Schema.Struct({
   completedSteps: Schema.Int,
   totalSteps: Schema.Int,
   results: Schema.Array(PreviewRunScriptStepResult),
+  status: Schema.optional(Schema.Literals(["completed", "failed", "timeout", "step_limit"])),
+  value: Schema.optional(Schema.Unknown),
+  error: Schema.optional(Schema.String),
+  log: Schema.optional(Schema.Array(Schema.String)),
 });
 
 const PreviewRunScriptTool = browserTool(
   Tool.make("preview_run_script", {
     description:
-      "Run 1 to 20 structured browser steps sequentially in one tool call without arbitrary JavaScript eval. Supported actions: `click`, `type`, `hover`, `select`, `press`, `scroll`, `waitFor`. For `waitFor`, pass `waitText` (or `text`), `urlIncludes`, `locator`, or `selector`. Stops on the first failed step by default (`stopOnError=true`).",
+      "Run 1 to 20 structured browser `steps` (`click`, `type`, `hover`, `select`, `set_checked`, `press`, `scroll`, `waitFor`) OR a sandboxed JS `script` driving one tab with async helpers (`navigate`, `click`, `type`, `press`, `hover`, `scroll`, `selectOption`, `setChecked`, `waitFor`, `sleep`, `evaluate`, `snapshot`, `log`). Pass either `steps` or `script`.",
     parameters: PreviewRunScriptInput,
     success: PreviewRunScriptResult,
     failure: PreviewToolFailure,
     dependencies,
-  }).annotate(Tool.Title, "Run structured browser steps"),
+  }).annotate(Tool.Title, "Run browser steps or script"),
 );
 
 export const PreviewToolkit = Toolkit.make(

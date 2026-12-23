@@ -23,7 +23,8 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
-import { claimPreviewRecording, layerStandard } from "./handlers.ts";
+import * as ServerBrowser from "../../../preview/ServerBrowser.ts";
+import { claimPreviewRecording, layerStandard, runSandboxedBrowserScript } from "./handlers.ts";
 import { PreviewStandardToolkit } from "./tools.ts";
 
 const withPreviewScope = flow(
@@ -302,5 +303,149 @@ describe("claimPreviewRecording", () => {
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "runs sandboxed JS browser scripts, blocks VM escapes, and enforces step & timeout limits",
+    () =>
+      Effect.promise(async () => {
+        const seenSteps: Array<Record<string, unknown>> = [];
+        const okResult = await runSandboxedBrowserScript({
+          script: `
+            await navigate("https://example.test/search");
+            await type("#q", "effect-ts");
+            await click(role("button", "Search"));
+            log("searched", { query: "effect-ts" });
+            const count = await evaluate(() => 3);
+            return { count };
+          `,
+          executeStep: async (step) => {
+            seenSteps.push(step);
+            if (step.action === "evaluate") return 3;
+            return { ok: true };
+          },
+        });
+        expect(okResult.ok).toBe(true);
+        expect(okResult.status).toBe("completed");
+        expect(okResult.completedSteps).toBe(4);
+        expect(okResult.value).toEqual({ count: 3 });
+        expect(okResult.log).toEqual(['searched {"query":"effect-ts"}']);
+        expect(seenSteps.map((s) => s.action)).toEqual(["navigate", "type", "click", "evaluate"]);
+
+        // Blocks process/require access and codeGeneration escapes
+        const escapeResult = await runSandboxedBrowserScript({
+          script: `
+            const hasProcess = typeof process !== "undefined";
+            const hasRequire = typeof require !== "undefined";
+            let evalBlocked = false;
+            try {
+              ({}).constructor.constructor("return 1")();
+            } catch {
+              evalBlocked = true;
+            }
+            return { hasProcess, hasRequire, evalBlocked };
+          `,
+          executeStep: async () => undefined,
+        });
+        expect(escapeResult.ok).toBe(true);
+        expect(escapeResult.value).toEqual({
+          hasProcess: false,
+          hasRequire: false,
+          evalBlocked: true,
+        });
+
+        // Enforces maxSteps limit
+        const limitResult = await runSandboxedBrowserScript({
+          script: `
+            for (let i = 0; i < 5; i += 1) {
+              await click("#next");
+            }
+          `,
+          maxSteps: 2,
+          executeStep: async () => undefined,
+        });
+        expect(limitResult.ok).toBe(false);
+        expect(limitResult.status).toBe("step_limit");
+        expect(limitResult.completedSteps).toBe(2);
+
+        // Enforces timeout on sync infinite loops
+        const timeoutResult = await runSandboxedBrowserScript({
+          script: `while (true) {}`,
+          timeoutMs: 1_000,
+          executeStep: async () => undefined,
+        });
+        expect(timeoutResult.ok).toBe(false);
+        expect(timeoutResult.status).toBe("timeout");
+      }),
+  );
+
+  it.effect(
+    "preview_run_script enforces secret lockout in JS script mode while preserving declarative steps",
+    () =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+        const connected = yield* Deferred.make<void>();
+        const tabId = PreviewTabId.make("tab-secret");
+        const events = yield* broker.connect({
+          clientId: "client-1",
+          environmentId: scope.environmentId,
+          supportedOperations: PREVIEW_AUTOMATION_SERVER_OPERATIONS,
+        });
+        yield* Stream.runForEach(events, (event) => {
+          if (event.type === "connected") return Deferred.succeed(connected, undefined);
+          return broker.respond({
+            clientId: "client-1",
+            connectionId: event.connectionId,
+            requestId: event.request.requestId,
+            ok: true,
+            result:
+              event.request.operation === "status"
+                ? {
+                    available: true,
+                    visible: false,
+                    tabId,
+                    url: "https://login.example.test",
+                    title: "Login",
+                    loading: false,
+                  }
+                : {},
+          });
+        }).pipe(Effect.forkScoped);
+        yield* Deferred.await(connected);
+
+        const toolkit = yield* PreviewStandardToolkit.pipe(
+          Effect.provide(McpToolAccess.HandlersLayer.layer(layerStandard)),
+        );
+
+        const lockedOutcome = yield* toolkit
+          .handle("preview_run_script", {
+            tabId,
+            script: `return await evaluate(() => document.title);`,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.result);
+        expect(lockedOutcome._tag).toBe("Failure");
+
+        // Declarative steps continue working cleanly
+        const stepsResults = yield* toolkit
+          .handle("preview_run_script", {
+            tabId,
+            steps: [{ action: "click", selector: "#submit" }],
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const finalStepResult = stepsResults.at(-1)?.result as {
+          readonly ok: boolean;
+          readonly completedSteps: number;
+          readonly totalSteps: number;
+        };
+        expect(finalStepResult.ok).toBe(true);
+        expect(finalStepResult.completedSteps).toBe(1);
+        expect(finalStepResult.totalSteps).toBe(1);
+      }).pipe(
+        Effect.provideService(ServerBrowser.ServerBrowser, {
+          isTabSecretLocked: () => Effect.succeed(true),
+        } as unknown as ServerBrowser.ServerBrowser["Service"]),
+        withPreviewScope,
+      ),
   );
 });

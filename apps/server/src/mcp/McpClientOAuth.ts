@@ -1,7 +1,7 @@
 // Bud Code signs agents' MCP servers in itself and keeps the tokens in its secret store.
 // Only the MCP gateway reads them, to add them to the upstream request; they never reach
 // provider config, logs, transcripts or tool output.
-import type { ResolvedMcpServer } from "@t3tools/contracts";
+import type { McpServerTransport, ResolvedMcpServer } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -53,6 +53,8 @@ const StoredToken = Schema.fromJsonString(
     resource: Schema.String,
     /** The server's URL when it was signed in; a changed URL needs a new sign-in. */
     url: Schema.String,
+    /** Custom configured OAuth scope when signed in; a scope change retires the grant. */
+    scope: Schema.optional(Schema.String),
   }),
 );
 type StoredToken = typeof StoredToken.Type;
@@ -83,6 +85,7 @@ interface PendingSignIn {
   readonly issuedClientSecret: string | undefined;
   readonly discovery: Discovery;
   readonly url: string;
+  readonly scope: string | undefined;
 }
 
 const REFRESH_MARGIN_MS = 5 * 60_000;
@@ -156,6 +159,41 @@ const configuredOAuth = (server: ResolvedMcpServer) =>
   server.transport.type === "http" ? server.transport.oauth : undefined;
 const configuredSecret = (server: ResolvedMcpServer) =>
   configuredOAuth(server)?.clientSecret?.value || undefined;
+const configuredScope = (server: ResolvedMcpServer) => {
+  const raw = configuredOAuth(server)?.scope?.trim();
+  return raw && raw.length > 0 ? raw : undefined;
+};
+
+export interface McpSignInAppSummary {
+  readonly clientId: string;
+  readonly secretSaved: boolean;
+  readonly scope: string;
+  readonly issuer?: string | undefined;
+  readonly tokenEndpoint?: string | undefined;
+}
+
+/**
+ * Returns the configured OAuth app summary for an HTTP MCP server (never exposing clientSecret),
+ * or `null` if the server uses dynamic client registration or non-HTTP transport.
+ */
+export function mcpSignInApp(server: {
+  readonly transport: McpServerTransport;
+}): McpSignInAppSummary | null {
+  if (server.transport.type !== "http" || server.transport.oauth === undefined) {
+    return null;
+  }
+  const oauth = server.transport.oauth;
+  const secretSaved =
+    oauth.clientSecret !== undefined &&
+    (oauth.clientSecret.value.length > 0 || oauth.clientSecret.valueRedacted === true);
+  return {
+    clientId: oauth.clientId,
+    secretSaved,
+    scope: oauth.scope?.trim() ?? "",
+    ...(oauth.issuer !== undefined ? { issuer: oauth.issuer } : {}),
+    ...(oauth.tokenEndpoint !== undefined ? { tokenEndpoint: oauth.tokenEndpoint } : {}),
+  };
+}
 
 /**
  * Where a client from settings may sign in: the issuer pinned in settings, else, when it has a
@@ -193,12 +231,16 @@ const grantMatches = (
     readonly clientId: string;
     readonly issuer: string;
     readonly tokenEndpoint: string;
+    readonly scope?: string | undefined;
   },
 ) => {
   const configured = configuredOAuth(server);
   if (!tokenEndpointTrusted(server, grant.issuer, grant.tokenEndpoint)) return false;
   if (grant.configuredClient !== true) return configured === undefined;
-  return configured?.clientId === grant.clientId && configuredIssuerAllowed(server, grant.issuer);
+  if (configured?.clientId !== grant.clientId || !configuredIssuerAllowed(server, grant.issuer)) {
+    return false;
+  }
+  return (grant.scope?.trim() || undefined) === configuredScope(server);
 };
 
 function discoveryFrom(
@@ -266,6 +308,8 @@ export class McpClientOAuth extends Context.Service<
     readonly holdsToken: (server: ResolvedMcpServer) => Effect.Effect<boolean>;
     /** Forgets T3's sign-in to the server, and any sign-in still waiting for its address. */
     readonly signOut: (server: ResolvedMcpServer) => Effect.Effect<void, McpClientOAuthError>;
+    /** Returns the custom OAuth app configuration summary for the server, or null. */
+    readonly signInApp?: (server: ResolvedMcpServer) => Effect.Effect<McpSignInAppSummary | null>;
   }
 >()("t3/mcp/McpClientOAuth") {}
 
@@ -542,7 +586,10 @@ const make = Effect.gen(function* () {
     params.set("code_challenge", challenge);
     params.set("code_challenge_method", "S256");
     params.set("resource", url);
-    if (discovery.scopes.length > 0) params.set("scope", discovery.scopes.join(" "));
+    const customScope = configuredScope(server);
+    const requestedScope =
+      customScope ?? (discovery.scopes.length > 0 ? discovery.scopes.join(" ") : undefined);
+    if (requestedScope !== undefined) params.set("scope", requestedScope);
     // Google issues a refresh token only when asked for offline access.
     if (authorization.hostname.endsWith("google.com")) {
       params.set("access_type", "offline");
@@ -563,6 +610,7 @@ const make = Effect.gen(function* () {
       issuedClientSecret: client.issuedClientSecret,
       discovery,
       url,
+      scope: customScope,
     });
     return { authorizationUrl: authorization.toString() };
   });
@@ -584,6 +632,7 @@ const make = Effect.gen(function* () {
         clientId: attempt.clientId,
         issuer: attempt.discovery.issuer,
         tokenEndpoint: attempt.discovery.tokenEndpoint,
+        scope: attempt.scope,
       })
     ) {
       // A newer attempt stored meanwhile stays: only this one is stale.
@@ -645,6 +694,7 @@ const make = Effect.gen(function* () {
         : { issuedClientSecret: attempt.issuedClientSecret }),
       resource: attempt.url,
       url: attempt.url,
+      ...(attempt.scope === undefined ? {} : { scope: attempt.scope }),
     };
     // Under the refresh lock: a refresh already running must not overwrite the new grant. The
     // attempt must still be the current one, or a sign-out or a newer sign-in came meanwhile.
@@ -853,7 +903,17 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return McpClientOAuth.of({ start, complete, status, accessToken, holdsToken, signOut });
+  const signInApp = (server: ResolvedMcpServer) => Effect.succeed(mcpSignInApp(server));
+
+  return McpClientOAuth.of({
+    start,
+    complete,
+    status,
+    accessToken,
+    holdsToken,
+    signOut,
+    signInApp,
+  });
 });
 
 export const layer = Layer.effect(McpClientOAuth, make);

@@ -559,4 +559,158 @@ describe("BotSpreadsheet formula evaluator and OOXML preservation", () => {
         }),
       ).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "supports the 5 preview session RPCs (open, read, select, formula, close), canvas displayList, media lookup, and LRU disposal",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-sheet-preview-" });
+          const xlsxPath = path.join(dir, "preview.xlsx");
+
+          const sheet1Xml =
+            '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+            '<sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane ySplit="1" xSplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>' +
+            '<cols><col min="1" max="1" width="15"/></cols>' +
+            "<sheetData>" +
+            '<row r="1" ht="24"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Amount</t></is></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>Widget</t></is></c><c r="B2"><v>15</v></c></row>' +
+            '<row r="3"><c r="A3" t="inlineStr"><is><t>Total</t></is></c><c r="B3"><f>B2*2</f></c></row>' +
+            "</sheetData></worksheet>";
+          const sheet2Xml =
+            '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+            '<row r="1"><c r="A1"><f>Data!B3+10</f></c></row>' +
+            "</sheetData></worksheet>";
+
+          const rawBytes = buildMultiSheetXlsx([
+            { name: "Data", xml: sheet1Xml },
+            { name: "Summary", xml: sheet2Xml },
+          ]);
+          const entries = unzipSync(rawBytes);
+          entries["xl/media/logo.png"] = new Uint8Array([137, 80, 78, 71]);
+          const withMedia = zipSync(entries);
+          yield* fs.writeFile(xlsxPath, withMedia);
+
+          const spreadsheet = yield* makeBotSpreadsheet({
+            resolveAgentWorkspace: () => dir,
+            sharedRoot: () => dir,
+          });
+          const file = { kind: "workspace" as const, agentId: "bot-1", path: "preview.xlsx" };
+
+          // 1. previewOpen
+          const opened = yield* spreadsheet.action({ _tag: "previewOpen", file });
+          expect(opened._tag).toBe("previewSession");
+          if (opened._tag !== "previewSession") return;
+          expect(opened.handleId.length).toBeGreaterThan(0);
+          expect(opened.sheetInfo.sheetNames).toEqual(["Data", "Summary"]);
+          expect(opened.sheetInfo.activeSheet).toBe(0);
+          expect(opened.sheetInfo.frozenRows).toBe(1);
+          expect(opened.sheetInfo.frozenCols).toBe(1);
+          expect(opened.sheetInfo.rowCount).toBe(3);
+          expect(opened.sheetInfo.columnCount).toBe(2);
+
+          // 2. previewRead with viewport + canvas displayList + media lookup
+          const frame = yield* spreadsheet.action({
+            _tag: "previewRead",
+            handleId: opened.handleId,
+            viewport: { x: 0, y: 0, width: 400, height: 200 },
+            assetId: "logo.png",
+          });
+          expect(frame._tag).toBe("previewFrame");
+          if (frame._tag !== "previewFrame") return;
+          expect(frame.rows[2]?.[1]).toBe("30");
+          expect(frame.formulas.B3).toBe("=B2*2");
+          expect(
+            frame.displayList.commands.some((cmd) => cmd.kind === "text" && cmd.text === "30"),
+          ).toBe(true);
+          expect(frame.mediaBase64).toBe(Buffer.from([137, 80, 78, 71]).toString("base64"));
+
+          // Traversal assetId is safely rejected as null
+          const badMedia = yield* spreadsheet.action({
+            _tag: "previewRead",
+            handleId: opened.handleId,
+            assetId: "../workbook.xml",
+          });
+          expect(badMedia._tag).toBe("previewFrame");
+          if (badMedia._tag === "previewFrame") {
+            expect(badMedia.mediaBase64).toBeNull();
+          }
+
+          // 3. previewSelect switches to Summary sheet & inspects cell A1
+          const selected = yield* spreadsheet.action({
+            _tag: "previewSelect",
+            handleId: opened.handleId,
+            sheetIndex: 1,
+            row: 0,
+            column: 0,
+          });
+          expect(selected._tag).toBe("previewSelected");
+          if (selected._tag !== "previewSelected") return;
+          expect(selected.sheet).toBe("Summary");
+          expect(selected.sheetInfo.activeSheet).toBe(1);
+          expect(selected.cell).toEqual({
+            row: 0,
+            column: 0,
+            input: "=Data!B3+10",
+            value: "40",
+            formula: true,
+          });
+
+          // 4. previewFormula evaluates ad-hoc formula and cell formula without mutating disk
+          const adHoc = yield* spreadsheet.action({
+            _tag: "previewFormula",
+            handleId: opened.handleId,
+            sheet: "Data",
+            formula: "=SUM(B2:B3)+Summary!A1",
+          });
+          expect(adHoc._tag).toBe("previewFormula");
+          if (adHoc._tag === "previewFormula") {
+            expect(adHoc.value).toBe("85");
+            expect(adHoc.isFormula).toBe(true);
+            expect(adHoc.error).toBeUndefined();
+          }
+
+          const cellFormula = yield* spreadsheet.action({
+            _tag: "previewFormula",
+            handleId: opened.handleId,
+            sheet: "Data",
+            row: 2,
+            column: 1,
+          });
+          expect(cellFormula._tag).toBe("previewFormula");
+          if (cellFormula._tag === "previewFormula") {
+            expect(cellFormula.formula).toBe("=B2*2");
+            expect(cellFormula.value).toBe("30");
+          }
+
+          // 5. LRU eviction past 4 handles disposes the oldest session cleanly
+          const bytesBase64 = Buffer.from(withMedia).toString("base64");
+          const handles: string[] = [opened.handleId];
+          for (let i = 0; i < 4; i += 1) {
+            const extra = yield* spreadsheet.action({ _tag: "previewOpen", bytesBase64 });
+            if (extra._tag === "previewSession") handles.push(extra.handleId);
+          }
+          const evictedRead = yield* spreadsheet
+            .action({ _tag: "previewRead", handleId: handles[0]! })
+            .pipe(Effect.result);
+          expect(evictedRead._tag).toBe("Failure");
+
+          // 6. previewClose disposes an active session
+          const activeHandle = handles.at(-1)!;
+          const closed = yield* spreadsheet.action({
+            _tag: "previewClose",
+            handleId: activeHandle,
+          });
+          expect(closed).toEqual({ _tag: "previewClosed", handleId: activeHandle, closed: true });
+          const afterClose = yield* spreadsheet
+            .action({ _tag: "previewRead", handleId: activeHandle })
+            .pipe(Effect.result);
+          expect(afterClose._tag).toBe("Failure");
+
+          spreadsheet.closeAllPreviews();
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
 });

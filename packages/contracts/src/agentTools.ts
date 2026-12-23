@@ -83,6 +83,8 @@ export const McpServerOAuth = Schema.Struct({
    * to the issuer's origin or to this exact address.
    */
   tokenEndpoint: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Custom space-separated OAuth scope list requested at sign-in instead of discovered scopes. */
+  scope: Schema.optionalKey(TrimmedNonEmptyString),
   clientSecret: Schema.optionalKey(
     Schema.Struct({
       value: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),

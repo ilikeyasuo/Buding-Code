@@ -253,6 +253,123 @@ const redactUrlCredentials = (rawUrl: string): string => {
   }
 };
 
+const redactMcpArgs = (
+  args: readonly string[],
+): { readonly args: string[]; readonly cleared: boolean } => {
+  let cleared = false;
+  const next = args.map((arg, index) => {
+    const separator = /[=:]/u.exec(arg);
+    if (separator && separator.index > 0 && SENSITIVE_KEY_RE.test(arg.slice(0, separator.index))) {
+      cleared = true;
+      return arg.slice(0, separator.index + 1);
+    }
+    const prev = args[index - 1];
+    if (
+      !arg.startsWith("-") &&
+      prev?.startsWith("-") &&
+      !/[=:]/u.test(prev) &&
+      SENSITIVE_KEY_RE.test(prev)
+    ) {
+      cleared = true;
+      return "";
+    }
+    const eq = arg.indexOf("=");
+    if (eq > 0 && /^https?:\/\//iu.test(arg.slice(eq + 1))) {
+      const redacted = redactUrlCredentials(arg.slice(eq + 1));
+      if (redacted !== arg.slice(eq + 1)) cleared = true;
+      return arg.slice(0, eq + 1) + redacted;
+    }
+    if (/^https?:\/\//iu.test(arg)) {
+      const redacted = redactUrlCredentials(arg);
+      if (redacted !== arg) cleared = true;
+      return redacted;
+    }
+    const redacted = redactSecrets(arg);
+    if (redacted !== arg) cleared = true;
+    return redacted;
+  });
+  return { args: next, cleared };
+};
+
+export interface ValidatedWebhookTrigger {
+  readonly kind: "webhook";
+  readonly url: null;
+  readonly eventType: string | null;
+  readonly filters: Array<{
+    readonly pointer: string;
+    readonly value: string | number | boolean | null;
+  }>;
+}
+
+const MAX_WEBHOOK_EVENT_TYPE_LENGTH = 256;
+const MAX_WEBHOOK_FILTERS = 50;
+const MAX_WEBHOOK_POINTER_LENGTH = 2_048;
+
+const isValidEventFilterPointer = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.length <= MAX_WEBHOOK_POINTER_LENGTH &&
+  (value === "" || (value.startsWith("/") && !/~(?![01])/u.test(value)));
+
+const isValidEventScalar = (value: unknown): value is string | number | boolean | null =>
+  value === null ||
+  typeof value === "string" ||
+  typeof value === "boolean" ||
+  (typeof value === "number" && Number.isFinite(value));
+
+export const validateWebhookRoutineTrigger = (
+  rawTrigger: unknown,
+  rawRoutine?: Record<string, unknown>,
+): ValidatedWebhookTrigger | null => {
+  let candidate: Record<string, unknown> | null = null;
+  if (isRecord(rawTrigger)) {
+    if (rawTrigger.kind !== "webhook") return null;
+    candidate = rawTrigger;
+  } else if (
+    rawTrigger === undefined &&
+    rawRoutine &&
+    ("eventType" in rawRoutine || "filters" in rawRoutine)
+  ) {
+    // Support upstream OpenBot flat webhook routine shape: { eventType, filters }.
+    candidate = rawRoutine;
+  } else {
+    return null;
+  }
+
+  const rawEventType = candidate.eventType;
+  if (rawEventType !== null && typeof rawEventType !== "string") return null;
+  if (
+    typeof rawEventType === "string" &&
+    (rawEventType.length > MAX_WEBHOOK_EVENT_TYPE_LENGTH ||
+      /[\u0000-\u001f\u007f]/u.test(rawEventType))
+  ) {
+    return null;
+  }
+
+  if (!Array.isArray(candidate.filters) || candidate.filters.length > MAX_WEBHOOK_FILTERS) {
+    return null;
+  }
+  const filters: Array<{
+    readonly pointer: string;
+    readonly value: string | number | boolean | null;
+  }> = [];
+  for (const item of candidate.filters) {
+    if (
+      !isRecord(item) ||
+      !isValidEventFilterPointer(item.pointer) ||
+      !isValidEventScalar(item.value)
+    ) {
+      return null;
+    }
+    filters.push({ pointer: item.pointer, value: item.value });
+  }
+  return {
+    kind: "webhook",
+    url: null,
+    eventType: rawEventType,
+    filters,
+  };
+};
+
 const sanitizeImportedMcpServer = (
   raw: Record<string, unknown>,
 ): { readonly name: string; readonly config: McpServerConfig } | null => {
@@ -286,6 +403,31 @@ const sanitizeImportedMcpServer = (
     return out;
   };
 
+  const sanitizeOAuth = (value: unknown) => {
+    if (!isRecord(value) || typeof value.clientId !== "string" || !value.clientId.trim()) {
+      return undefined;
+    }
+    const issuer =
+      typeof value.issuer === "string" && value.issuer.trim().length > 0
+        ? value.issuer.trim()
+        : undefined;
+    const tokenEndpoint =
+      typeof value.tokenEndpoint === "string" && value.tokenEndpoint.trim().length > 0
+        ? value.tokenEndpoint.trim()
+        : undefined;
+    const scope =
+      typeof value.scope === "string" && value.scope.trim().length > 0
+        ? value.scope.trim()
+        : undefined;
+    return {
+      clientId: value.clientId.trim(),
+      ...(issuer !== undefined ? { issuer } : {}),
+      ...(tokenEndpoint !== undefined ? { tokenEndpoint } : {}),
+      ...(scope !== undefined ? { scope } : {}),
+      ...(isRecord(value.clientSecret) ? { clientSecret: { value: "", sensitive: true } } : {}),
+    };
+  };
+
   // Support both T3 nested `{ transport: { type: "stdio"|"http", ... } }` and OpenBot flat `{ transport: "stdio"|"http", command, args, env, url, headers }`.
   let transport: McpServerTransport | null = null;
   if (isRecord(raw.transport)) {
@@ -305,10 +447,12 @@ const sanitizeImportedMcpServer = (
     } else if (t.type === "http" && typeof t.url === "string") {
       const parsed = URL.parse(t.url.trim());
       if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+        const oauth = sanitizeOAuth(t.oauth);
         transport = {
           type: "http",
           url: redactUrlCredentials(parsed.href),
           headers: toVarList(t.headers),
+          ...(oauth !== undefined ? { oauth } : {}),
         };
       }
     }
@@ -319,7 +463,9 @@ const sanitizeImportedMcpServer = (
     const cwd =
       typeof raw.workingDirectory === "string" && raw.workingDirectory.trim().length > 0
         ? raw.workingDirectory.trim()
-        : undefined;
+        : typeof raw.cwd === "string" && raw.cwd.trim().length > 0
+          ? raw.cwd.trim()
+          : undefined;
     transport = {
       type: "stdio",
       command: raw.command.trim(),
@@ -330,10 +476,12 @@ const sanitizeImportedMcpServer = (
   } else if (raw.transport === "http" && typeof raw.url === "string") {
     const parsed = URL.parse(raw.url.trim());
     if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+      const oauth = sanitizeOAuth(raw.oauth);
       transport = {
         type: "http",
         url: redactUrlCredentials(parsed.href),
         headers: toVarList(raw.headers),
+        ...(oauth !== undefined ? { oauth } : {}),
       };
     }
   }
@@ -445,6 +593,8 @@ interface ManifestWebhookRoutine {
   readonly instruction: string;
   readonly active: boolean;
   readonly timezone: string;
+  readonly eventType?: string | null | undefined;
+  readonly filters?: ValidatedWebhookTrigger["filters"] | undefined;
   readonly trigger: unknown;
   readonly limitPolicy?: "wait" | "skip" | undefined;
   readonly missedPolicy?: "run-once" | "skip" | undefined;
@@ -2194,17 +2344,22 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             ...(routineRuns.length > 0 ? { runs: routineRuns } : {}),
           });
         } else {
-          webhookRoutines.push({
-            key: rKey,
-            name: record.name,
-            instruction: record.instruction,
-            active: record.active,
-            timezone: record.timezone,
-            trigger: record.trigger,
-            ...(record.limitPolicy ? { limitPolicy: record.limitPolicy } : {}),
-            ...(record.missedPolicy ? { missedPolicy: record.missedPolicy } : {}),
-            ...(record.runIn ? { runIn: record.runIn } : {}),
-          });
+          const safeTrigger = validateWebhookRoutineTrigger(record.trigger);
+          if (safeTrigger) {
+            webhookRoutines.push({
+              key: rKey,
+              name: record.name,
+              instruction: record.instruction,
+              active: record.active,
+              timezone: record.timezone,
+              eventType: safeTrigger.eventType,
+              filters: safeTrigger.filters,
+              trigger: safeTrigger,
+              ...(record.limitPolicy ? { limitPolicy: record.limitPolicy } : {}),
+              ...(record.missedPolicy ? { missedPolicy: record.missedPolicy } : {}),
+              ...(record.runIn ? { runIn: record.runIn } : {}),
+            });
+          }
         }
       }
 
@@ -2260,12 +2415,42 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         }
       }
 
-      const installedSkills = yield* channels.skills.market.listInstalled(bot.id).pipe(
-        Effect.map((list) =>
-          list.filter((item) => item.origin === "local").map((item) => item.slug || item.skillId),
-        ),
-        Effect.orElseSucceed(() => [] as string[]),
+      const installedSkillItems = yield* channels.skills.market.listInstalled(bot.id).pipe(
+        Effect.map((list) => list.filter((item) => item.origin === "local")),
+        Effect.orElseSucceed(() => []),
       );
+      const installedSkills: string[] = [];
+      for (const item of installedSkillItems) {
+        const slug = item.slug || item.skillId;
+        if (!slug || !isSafeRelPath(slug)) continue;
+        const skillFolder = `agents/${key}/skills/${slug}`;
+        const bundleBytes = yield* channels.skills.library
+          .bundle(item.skillId, item.installedVersion)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (bundleBytes) {
+          const unpacked = yield* Effect.try({
+            try: () =>
+              safeUnzipArchive(bundleBytes, {
+                maxTotalBytes: MAX_SKILL_BUNDLE_DECOMPRESSED_BYTES,
+                maxEntries: MAX_SKILL_BUNDLE_ENTRIES,
+              }),
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (unpacked) {
+            let wroteAny = false;
+            for (const [rel, fileBytes] of Object.entries(unpacked)) {
+              if (!isSafeRelPath(rel)) continue;
+              archiveEntries[`${skillFolder}/${rel}`] = fileBytes;
+              wroteAny = true;
+            }
+            if (wroteAny) {
+              installedSkills.push(skillFolder);
+              continue;
+            }
+          }
+        }
+        installedSkills.push(slug);
+      }
 
       const rawInstanceId = profile?.modelSelection?.instanceId;
       const providerId = rawInstanceId === "claudeAgent" ? "claude" : (rawInstanceId ?? "claude");
@@ -2411,16 +2596,21 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               ...(chRuns.length > 0 ? { runs: chRuns } : {}),
             });
           } else {
-            chWebhookRoutines.push({
-              key: rKey,
-              name: r.name,
-              instruction: r.instruction,
-              active: r.active,
-              timezone: r.timezone,
-              trigger: r.trigger,
-              ...(r.limitPolicy ? { limitPolicy: r.limitPolicy } : {}),
-              ...(r.missedPolicy ? { missedPolicy: r.missedPolicy } : {}),
-            });
+            const safeTrigger = validateWebhookRoutineTrigger(r.trigger);
+            if (safeTrigger) {
+              chWebhookRoutines.push({
+                key: rKey,
+                name: r.name,
+                instruction: r.instruction,
+                active: r.active,
+                timezone: r.timezone,
+                eventType: safeTrigger.eventType,
+                filters: safeTrigger.filters,
+                trigger: safeTrigger,
+                ...(r.limitPolicy ? { limitPolicy: r.limitPolicy } : {}),
+                ...(r.missedPolicy ? { missedPolicy: r.missedPolicy } : {}),
+              });
+            }
           }
         }
 
@@ -2585,6 +2775,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
     }
 
     const exportedMcpServers: Array<Record<string, unknown>> = [];
+    const clearedMcpServerNames = new Set<string>();
     let openbotSkillLearning: ExportedServerPreferences["openbotSkillLearning"];
     let openbotMemoryReviewInterval: ExportedServerPreferences["openbotMemoryReviewInterval"];
     let currentSettingsSnapshot: Effect.Success<
@@ -2607,6 +2798,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
                   const isSensitive = item.sensitive === true || SENSITIVE_KEY_RE.test(item.name);
                   return {
                     ...item,
+                    key: item.name,
                     // Export empty secret placeholders instead of literal "[REDACTED]" strings.
                     value: isSensitive ? "" : redactSecrets(value),
                     ...(isSensitive ? { sensitive: true } : {}),
@@ -2617,6 +2809,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           for (const [serverName, rawServer] of Object.entries(currentSettings.mcpServers ?? {})) {
             if (!isRecord(rawServer)) continue;
             const copy: Record<string, unknown> = {
+              id: "",
               name: serverName,
               ...rawServer,
               enabled: false,
@@ -2624,21 +2817,43 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             if (isRecord(copy.transport)) {
               const transportCopy: Record<string, unknown> = { ...copy.transport };
               if (typeof transportCopy.url === "string") {
-                transportCopy.url = redactUrlCredentials(transportCopy.url);
+                const redactedUrl = redactUrlCredentials(transportCopy.url);
+                if (redactedUrl !== transportCopy.url) clearedMcpServerNames.add(serverName);
+                transportCopy.url = redactedUrl;
+                copy.url = redactedUrl;
+              }
+              if (typeof transportCopy.command === "string") {
+                copy.command = transportCopy.command;
+              }
+              if (typeof transportCopy.cwd === "string") {
+                copy.workingDirectory = transportCopy.cwd;
               }
               if (
                 Array.isArray(transportCopy.args) &&
                 transportCopy.args.every((a) => typeof a === "string")
               ) {
-                transportCopy.args = (transportCopy.args as string[]).map((arg) =>
-                  redactSecrets(arg),
-                );
+                const redactedArgs = redactMcpArgs(transportCopy.args as string[]);
+                if (redactedArgs.cleared) clearedMcpServerNames.add(serverName);
+                transportCopy.args = redactedArgs.args;
+                copy.args = redactedArgs.args;
               }
               if (Array.isArray(transportCopy.env)) {
-                transportCopy.env = redactVariableList(transportCopy.env);
+                const redactedEnv = redactVariableList(transportCopy.env);
+                transportCopy.env = redactedEnv;
+                copy.env = (transportCopy.env as Array<Record<string, unknown>>).map((item) => ({
+                  key: typeof item.name === "string" ? item.name : "",
+                  value: "",
+                }));
               }
               if (Array.isArray(transportCopy.headers)) {
-                transportCopy.headers = redactVariableList(transportCopy.headers);
+                const redactedHeaders = redactVariableList(transportCopy.headers);
+                transportCopy.headers = redactedHeaders;
+                copy.headers = (transportCopy.headers as Array<Record<string, unknown>>).map(
+                  (item) => ({
+                    key: typeof item.name === "string" ? item.name : "",
+                    value: "",
+                  }),
+                );
               }
               if (isRecord(transportCopy.oauth) && isRecord(transportCopy.oauth.clientSecret)) {
                 transportCopy.oauth = {
@@ -2653,10 +2868,14 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               copy.transport = transportCopy;
             }
             if (typeof copy.url === "string") {
-              copy.url = redactUrlCredentials(copy.url);
+              const redactedUrl = redactUrlCredentials(copy.url);
+              if (redactedUrl !== copy.url) clearedMcpServerNames.add(serverName);
+              copy.url = redactedUrl;
             }
             if (Array.isArray(copy.args) && copy.args.every((a) => typeof a === "string")) {
-              copy.args = (copy.args as string[]).map((arg) => redactSecrets(arg));
+              const redactedArgs = redactMcpArgs(copy.args as string[]);
+              if (redactedArgs.cleared) clearedMcpServerNames.add(serverName);
+              copy.args = redactedArgs.args;
             }
             if (isRecord(copy.env)) {
               copy.env = redactRecordValues(
@@ -2698,6 +2917,9 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             sidebarSections: input.includeSettings ? sidebarSections : [],
             sidebarFolders: input.includeSettings ? sidebarSnapshot.sidebarFolders : [],
             routineFlows: input.includeSettings ? routineFlows : [],
+            ...(input.includeSettings && clearedMcpServerNames.size > 0
+              ? { cleared: [...clearedMcpServerNames] }
+              : {}),
             ...(input.includeSettings && routineFlowPositions.length > 0
               ? { routineFlowPositions }
               : {}),
@@ -3004,26 +3226,30 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           ? (raw.modelSelection as unknown as ModelSelection)
           : undefined;
       const webhookRoutines: ManifestWebhookRoutine[] = Array.isArray(raw.webhookRoutines)
-        ? raw.webhookRoutines
-            .filter(
-              (r): r is Record<string, unknown> =>
-                isRecord(r) && typeof r.name === "string" && typeof r.instruction === "string",
-            )
-            .map((r) => ({
-              ...(typeof r.key === "string" ? { key: r.key } : {}),
-              name: String(r.name),
-              instruction: String(r.instruction),
-              active: r.active !== false,
-              timezone: typeof r.timezone === "string" ? r.timezone.trim() : "",
-              trigger: r.trigger,
-              ...(r.limitPolicy === "wait" || r.limitPolicy === "skip"
-                ? { limitPolicy: r.limitPolicy }
-                : {}),
-              ...(normalizeMissedPolicy(r.missedPolicy)
-                ? { missedPolicy: normalizeMissedPolicy(r.missedPolicy) }
-                : {}),
-              ...(r.runIn === "chat" || r.runIn === "thread" ? { runIn: r.runIn } : {}),
-            }))
+        ? raw.webhookRoutines.flatMap((r): ManifestWebhookRoutine[] => {
+            if (!isRecord(r) || typeof r.name !== "string" || typeof r.instruction !== "string") {
+              return [];
+            }
+            const validatedTrigger = validateWebhookRoutineTrigger(r.trigger, r);
+            if (!validatedTrigger) return [];
+            return [
+              {
+                ...(typeof r.key === "string" ? { key: r.key } : {}),
+                name: String(r.name),
+                instruction: String(r.instruction),
+                active: r.active !== false,
+                timezone: typeof r.timezone === "string" ? r.timezone.trim() : "",
+                trigger: validatedTrigger,
+                ...(r.limitPolicy === "wait" || r.limitPolicy === "skip"
+                  ? { limitPolicy: r.limitPolicy }
+                  : {}),
+                ...(normalizeMissedPolicy(r.missedPolicy)
+                  ? { missedPolicy: normalizeMissedPolicy(r.missedPolicy) }
+                  : {}),
+                ...(r.runIn === "chat" || r.runIn === "thread" ? { runIn: r.runIn } : {}),
+              },
+            ];
+          })
         : [];
 
       const normalizedAccess =
@@ -3135,19 +3361,29 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             }))
         : [];
       const webhookRoutines: ManifestWebhookRoutine[] = Array.isArray(raw.webhookRoutines)
-        ? raw.webhookRoutines
-            .filter(
-              (r): r is Record<string, unknown> =>
-                isRecord(r) && typeof r.name === "string" && typeof r.instruction === "string",
-            )
-            .map((r) => ({
-              ...(typeof r.key === "string" ? { key: r.key } : {}),
-              name: String(r.name),
-              instruction: String(r.instruction),
-              active: r.active !== false,
-              timezone: typeof r.timezone === "string" ? r.timezone.trim() : "",
-              trigger: r.trigger,
-            }))
+        ? raw.webhookRoutines.flatMap((r): ManifestWebhookRoutine[] => {
+            if (!isRecord(r) || typeof r.name !== "string" || typeof r.instruction !== "string") {
+              return [];
+            }
+            const validatedTrigger = validateWebhookRoutineTrigger(r.trigger, r);
+            if (!validatedTrigger) return [];
+            return [
+              {
+                ...(typeof r.key === "string" ? { key: r.key } : {}),
+                name: String(r.name),
+                instruction: String(r.instruction),
+                active: r.active !== false,
+                timezone: typeof r.timezone === "string" ? r.timezone.trim() : "",
+                trigger: validatedTrigger,
+                ...(r.limitPolicy === "wait" || r.limitPolicy === "skip"
+                  ? { limitPolicy: r.limitPolicy }
+                  : {}),
+                ...(normalizeMissedPolicy(r.missedPolicy)
+                  ? { missedPolicy: normalizeMissedPolicy(r.missedPolicy) }
+                  : {}),
+              },
+            ];
+          })
         : [];
       const files: ManifestChannelFile[] = Array.isArray(raw.files)
         ? raw.files
@@ -3553,15 +3789,48 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       }
 
       for (const skillRef of agent.skills ?? []) {
-        let resolvedSkill = sharedSkillByRef.get(skillRef);
-        // Also support upstream per-agent archived skill zip paths (`agents/<key>/skills/<slug>.zip`).
-        if (!resolvedSkill && isSafeRelPath(skillRef) && files[skillRef]) {
+        const cleanRef = skillRef.replace(/\/+$/u, "");
+        const slugFallback = cleanRef.includes("/")
+          ? (cleanRef.split("/").at(-1) ?? cleanRef)
+          : cleanRef;
+        let resolvedSkill = sharedSkillByRef.get(cleanRef) ?? sharedSkillByRef.get(slugFallback);
+        // Support upstream OpenBot per-agent archived skill folder (`agents/<key>/skills/<slug>/<files>`).
+        if (!resolvedSkill && isSafeRelPath(cleanRef)) {
+          const folderPrefix = `${cleanRef}/`;
+          const folderEntries: Record<string, Uint8Array> = {};
+          for (const [entryName, entryBytes] of Object.entries(files)) {
+            if (!entryName.startsWith(folderPrefix)) continue;
+            const rel = entryName.slice(folderPrefix.length);
+            if (!isSafeRelPath(rel)) continue;
+            folderEntries[rel] = entryBytes;
+          }
+          if (Object.keys(folderEntries).length > 0 && "SKILL.md" in folderEntries) {
+            const packed = yield* Effect.try({
+              try: () => zipSync(folderEntries, { level: 6 }),
+              catch: () => null,
+            }).pipe(Effect.orElseSucceed(() => null));
+            if (packed) {
+              const createdSkill = yield* channels.skills.library
+                .createFromBundle(packed)
+                .pipe(Effect.orElseSucceed(() => null));
+              if (createdSkill) {
+                resolvedSkill = { id: createdSkill.id, version: createdSkill.version };
+                sharedSkillByRef.set(cleanRef, resolvedSkill);
+                sharedSkillByRef.set(slugFallback, resolvedSkill);
+                sharedSkillByRef.set(createdSkill.id, resolvedSkill);
+                if (createdSkill.slug) sharedSkillByRef.set(createdSkill.slug, resolvedSkill);
+              }
+            }
+          }
+        }
+        // Also support single archived skill zip paths (`agents/<key>/skills/<slug>.zip`).
+        if (!resolvedSkill && isSafeRelPath(cleanRef) && files[cleanRef]) {
           const createdSkill = yield* channels.skills.library
-            .createFromBundle(files[skillRef]!)
+            .createFromBundle(files[cleanRef]!)
             .pipe(Effect.orElseSucceed(() => null));
           if (createdSkill) {
             resolvedSkill = { id: createdSkill.id, version: createdSkill.version };
-            sharedSkillByRef.set(skillRef, resolvedSkill);
+            sharedSkillByRef.set(cleanRef, resolvedSkill);
             sharedSkillByRef.set(createdSkill.id, resolvedSkill);
             if (createdSkill.slug) sharedSkillByRef.set(createdSkill.slug, resolvedSkill);
           }
@@ -3621,24 +3890,35 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       }
 
       for (const whRoutine of agent.webhookRoutines ?? []) {
-        if (!isRecord(whRoutine.trigger)) continue;
-        const routineId = yield* random.uuidV4();
-        const savedWh = yield* Effect.try({
-          try: () =>
-            channels.agentRoutines.saveRecord(bot.id, routineId, {
+        const validatedTrigger = validateWebhookRoutineTrigger(whRoutine.trigger);
+        if (!validatedTrigger) {
+          warnings.push(
+            `Skipped webhook routine "${whRoutine.name}" for "${bot.name}" due to invalid trigger configuration.`,
+          );
+          continue;
+        }
+        const savedWh = yield* channels.webhooks
+          .change({
+            target: { botId: bot.id },
+            change: {
+              _tag: "save",
               name: whRoutine.name,
               instruction: whRoutine.instruction,
               active: whRoutine.active,
               timezone: whRoutine.timezone || input.timezone,
-              trigger: whRoutine.trigger as never,
+              trigger: {
+                kind: "webhook",
+                eventType: validatedTrigger.eventType,
+                filters: validatedTrigger.filters,
+              },
               ...(whRoutine.limitPolicy ? { limitPolicy: whRoutine.limitPolicy } : {}),
               ...(whRoutine.missedPolicy ? { missedPolicy: whRoutine.missedPolicy } : {}),
               ...(whRoutine.runIn ? { runIn: whRoutine.runIn } : {}),
-            }),
-          catch: () => null,
-        }).pipe(Effect.orElseSucceed(() => null));
-        if (savedWh && whRoutine.key) {
-          createdRoutineIdByAgentAndKey.set(`${agent.key}:${whRoutine.key}`, savedWh.id);
+            },
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (savedWh && savedWh._tag === "saved" && whRoutine.key) {
+          createdRoutineIdByAgentAndKey.set(`${agent.key}:${whRoutine.key}`, savedWh.routineId);
         }
       }
     }
@@ -4085,19 +4365,30 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         }
       }
       for (const whRoutine of ch.webhookRoutines ?? []) {
-        if (!isRecord(whRoutine.trigger)) continue;
-        const routineId = yield* random.uuidV4();
-        yield* Effect.try({
-          try: () =>
-            channels.routines.records.saveRecord(newChannel.id, routineId, {
+        const validatedTrigger = validateWebhookRoutineTrigger(whRoutine.trigger);
+        if (!validatedTrigger) {
+          warnings.push(
+            `Skipped webhook routine "${whRoutine.name}" for channel "#${newChannel.name}" due to invalid trigger configuration.`,
+          );
+          continue;
+        }
+        yield* channels.webhooks
+          .change({
+            target: { channelId: newChannel.id },
+            change: {
+              _tag: "save",
               name: whRoutine.name,
               instruction: whRoutine.instruction,
               active: whRoutine.active,
               timezone: whRoutine.timezone || input.timezone,
-              trigger: whRoutine.trigger as never,
-            }),
-          catch: () => null,
-        }).pipe(Effect.ignore);
+              trigger: {
+                kind: "webhook",
+                eventType: validatedTrigger.eventType,
+                filters: validatedTrigger.filters,
+              },
+            },
+          })
+          .pipe(Effect.ignore);
       }
 
       if (input.includeChannelMessages) {
