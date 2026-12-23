@@ -673,9 +673,18 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
     } = {},
   ): Effect.fn.Return<{ readonly replacedStatusMessageId: string | null }> {
     const entry = runsByKey.get(bindingKey);
+    const stored = storedPosts.get(bindingKey);
     const activeMessaging = options.messaging ?? entry?.messaging ?? messaging;
     if (!entry) {
-      deletePersistedStatusPost(bindingKey);
+      deletePersistedStatusPost(bindingKey, stored?.stopToken);
+      if (
+        stored?.messageId &&
+        (options.clearStatusMessage || outcome === "completed" || outcome === "stopped")
+      ) {
+        yield* activeMessaging
+          .deleteStatusMessage(bindingKey, stored.messageId)
+          .pipe(Effect.ignore);
+      }
       if (outcome === "failed") {
         const failurePlan = resolveFailureDelivery(
           bindingKey,
@@ -688,6 +697,24 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
             .deliverWhatsAppFailureNotice(bindingKey, options.reason ?? null)
             .pipe(Effect.ignore);
         }
+        if (stored?.messageId) {
+          if (failurePlan.destination === "self" || failurePlan.destination === "quiet") {
+            yield* activeMessaging
+              .deleteStatusMessage(bindingKey, stored.messageId)
+              .pipe(Effect.ignore);
+          } else {
+            const failureText =
+              options.summaryText ??
+              failurePlan.text ??
+              statusTextFor(bindingKey, "failed", "Run failed.", activeMessaging);
+            yield* activeMessaging
+              .editStatusMessage(bindingKey, stored.messageId, {
+                text: failureText,
+                buttons: [],
+              })
+              .pipe(Effect.ignore);
+          }
+        }
         if (failurePlan.reactFailed) {
           yield* activeMessaging
             .sendStatusUpdate(bindingKey, { type: outcome })
@@ -696,7 +723,7 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
       } else {
         yield* activeMessaging.sendStatusUpdate(bindingKey, { type: outcome }).pipe(Effect.ignore);
       }
-      return { replacedStatusMessageId: null };
+      return { replacedStatusMessageId: stored?.messageId ?? null };
     }
     cleanupRun(entry);
     deletePersistedStatusPost(bindingKey, entry.stopToken);
@@ -771,7 +798,7 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
               buttons: [],
             })
             .pipe(Effect.ignore);
-        } else if (outcome === "stopped") {
+        } else {
           yield* activeMessaging
             .deleteStatusMessage(entry.bindingKey, statusMessageId)
             .pipe(Effect.ignore);
@@ -1336,6 +1363,11 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
   const getQueuedEntry = (entryId: string): ExternalQueueEntry | null =>
     queueEntries.get(entryId) ?? null;
 
+  const getQueuedEntryForDelivery = (deliveryId: string): ExternalQueueEntry | null => {
+    const entryId = queueEntryIdByDeliveryId.get(deliveryId);
+    return entryId ? (queueEntries.get(entryId) ?? null) : null;
+  };
+
   const interceptCancelMessage = Effect.fn("ExternalImBridge.interceptCancelMessage")(
     function* (input: {
       readonly connectionId: string;
@@ -1437,6 +1469,7 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
     markQueuedDeliveryStarted,
     markQueuedDeliveryFinished,
     getQueuedEntry,
+    getQueuedEntryForDelivery,
     interceptCancelMessage,
     recordReceivedReaction,
     clearReceivedReaction,

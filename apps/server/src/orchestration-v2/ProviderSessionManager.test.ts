@@ -69,6 +69,7 @@ import { layerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
+import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -721,6 +722,7 @@ function layerTest(input: {
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
+  readonly openbotLayer?: Layer.Layer<OpenBotChannels>;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -858,6 +860,7 @@ function layerTest(input: {
           ...(input.toolCallSweepGate === undefined
             ? []
             : [layerGatedToolCallSweepProjectionStore(input.toolCallSweepGate)]),
+          ...(input.openbotLayer === undefined ? [] : [input.openbotLayer]),
         ),
       ),
     ),
@@ -3108,5 +3111,134 @@ it.effect(
           [],
         );
       }).pipe(Effect.provide(layerTest({ state })), Effect.scoped);
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 filters MCP servers by OpenBot per-agent RBAC and injects CUA and GitHub MCP servers",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const botProjectId = ProjectId.make("project-openbot-rbac");
+      const mockOpenBotLayer = Layer.succeed(OpenBotChannels, {
+        links: {
+          byT3Thread: () => undefined,
+        },
+        bots: {
+          all: () => [],
+          forProject: (projectId: string) =>
+            projectId === botProjectId ? { id: "bot-restricted", projectId } : undefined,
+        },
+        mcpAccess: {
+          canAgentUseServer: (serverId: string, agentId: string | null) =>
+            agentId === "bot-restricted" ? serverId === "allowed_stdio" : true,
+        },
+        computerUse: {
+          mcpServerForProviders: (agentId?: string) =>
+            agentId === "bot-restricted"
+              ? {
+                  id: "openbot-computer-use",
+                  name: "computer_use",
+                  transport: "stdio",
+                  enabled: true,
+                  command: "/usr/local/bin/cua-driver",
+                  args: ["mcp", "--socket", "/tmp/cua.sock"],
+                  env: [{ key: "CUA_EMBEDDED", value: "1" }],
+                  envPassthrough: [],
+                  workingDirectory: "",
+                  url: "",
+                  headers: [],
+                }
+              : null,
+        },
+        githubMcpProxy: {
+          mcpConfigForAgent: (agentId: string) =>
+            agentId === "bot-restricted"
+              ? {
+                  id: "openbot-github",
+                  name: "github",
+                  transport: "http",
+                  url: "http://127.0.0.1:44123/mcp",
+                  headers: { Authorization: "Bearer gh-secret-token" },
+                }
+              : null,
+        },
+        github: {
+          agentEnvironment: () => ({}),
+        },
+      } as unknown as OpenBotChannels["Service"]);
+
+      const settingsLayer = ServerSettings.layerTest({
+        mcpServers: {
+          allowed_stdio: {
+            enabled: true,
+            transport: { type: "stdio", command: "node", args: ["allowed.js"], env: [] },
+          },
+          blocked_stdio: {
+            enabled: true,
+            transport: { type: "stdio", command: "node", args: ["blocked.js"], env: [] },
+          },
+          blocked_http: {
+            enabled: true,
+            transport: { type: "http", url: "https://blocked.example/mcp", headers: [] },
+          },
+        },
+      } as Partial<ServerSettingsType>);
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-openbot-mcp-rbac");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId,
+              projectId: botProjectId,
+              now,
+            }),
+          ],
+        });
+        yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const configs = yield* Ref.get(mcpConfigs);
+        const servers = configs[0]?.tools?.servers ?? [];
+        assert.deepEqual(
+          servers.map((server) => server.name),
+          ["allowed_stdio", "computer_use", "github"],
+        );
+        const cua = servers.find((server) => server.name === "computer_use");
+        assert.equal(cua?.transport.type, "stdio");
+        const gh = servers.find((server) => server.name === "github");
+        assert.equal(gh?.transport.type, "http");
+        if (gh?.transport.type === "http") {
+          assert.equal(gh.transport.url, "http://127.0.0.1:44123/mcp");
+          assert.deepEqual(gh.transport.headers, [
+            { name: "Authorization", value: "Bearer gh-secret-token", sensitive: true },
+          ]);
+        }
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            mcpConfigs,
+            serverSettingsLayer: settingsLayer,
+            openbotLayer: mockOpenBotLayer,
+          }),
+        ),
+        Effect.scoped,
+      );
     }),
 );

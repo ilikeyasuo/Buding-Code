@@ -3336,4 +3336,179 @@ describe("DeliveryRunner", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "blocks scan/recover/take during Safe Mode, routes self task reports to main DM, reports failed tasks, and clears external IM status posts on empty completion",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-r2-core-runtime-" });
+          const threads = fakeThreads();
+          const startCalls: Array<{
+            readonly thread: string | undefined;
+            readonly threadKey: string;
+            readonly teammateMessage: boolean | undefined;
+            readonly prompt: string;
+          }> = [];
+          const wrappedThreads: typeof threads.service = {
+            ...threads.service,
+            routineChats: () =>
+              Effect.succeed({
+                prefix: "chat-",
+                threadId: "t3-main-dm-chat",
+                available: new Set(["t3-main-dm-chat"]),
+              }),
+            start: (input) => {
+              startCalls.push({
+                thread: input.thread,
+                threadKey: input.threadKey,
+                teammateMessage: input.teammateMessage,
+                prompt: input.prompt,
+              });
+              return threads.service.start(input);
+            },
+          };
+
+          const originalFetch = globalThis.fetch;
+          const deletedMessages: number[] = [];
+          globalThis.fetch = (async (input, init) => {
+            const url = String(input);
+            if (url.includes("/getMe")) {
+              return new Response(JSON.stringify({ ok: true, result: { username: "tg_r2" } }), {
+                status: 200,
+              });
+            }
+            if (url.includes("/sendMessage")) {
+              return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), {
+                status: 200,
+              });
+            }
+            if (url.includes("/deleteMessage")) {
+              const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+              if (typeof body.message_id === "number") deletedMessages.push(body.message_id);
+              return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+            }
+            return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          }) as typeof fetch;
+
+          try {
+            yield* Effect.gen(function* () {
+              const channels = yield* OpenBotChannels;
+              channels.bots.upsert(designBot);
+              let safeMode = true;
+              const runner = yield* makeDeliveryRunner(channels, wrappedThreads, {
+                isSafeMode: () => safeMode,
+              });
+
+              // 1. Safe Mode blocks scan/recover/take while active
+              yield* channels.mailbox.enqueue({
+                sender: { kind: "user" },
+                recipientAgentIds: [designBot.id],
+                text: "Hold while safe mode is active",
+              });
+              yield* runner.recover();
+              yield* runner.scan;
+              yield* TestClock.adjust("50 millis");
+              expect(startCalls).toHaveLength(0);
+
+              safeMode = false;
+              yield* runner.scan;
+              const firstTurn = yield* Queue.take(threads.startedTurns);
+              expect(firstTurn.prompt).toContain("Hold while safe mode is active");
+              threads.finish(firstTurn.turnId, "Released after safe mode");
+              yield* TestClock.adjust("50 millis");
+
+              // 2. Self task report routes into the bot's main DM chat thread (not inbox- / JSON)
+              startCalls.length = 0;
+              yield* channels.mailbox.enqueue({
+                sender: { kind: "agent", agentId: designBot.id },
+                recipientAgentIds: [designBot.id],
+                senderTaskId: "task-self-1",
+                text: 'Task "Audit" completed:\n\nAll green.',
+                expectsReply: false,
+              });
+              channels.service.hooks.schedule(designBot.id);
+              const reportTurn = yield* Queue.take(threads.startedTurns);
+              expect(startCalls[0]?.thread).toBe("t3-main-dm-chat");
+              expect(startCalls[0]?.teammateMessage).toBe(false);
+              expect(startCalls[0]?.prompt).toBe('Task "Audit" completed:\n\nAll green.');
+              threads.finish(reportTurn.turnId, "Acknowledged.");
+              yield* TestClock.adjust("50 millis");
+
+              // 3. Failed agent task reports failure back to main chat via markCompleted({ turnId }) + recordDeliveryAnswer
+              const createdTask = yield* channels.agentTasks.startFromAgentTool({
+                agentId: designBot.id,
+                title: "Failing Background Task",
+                brief: "Trigger failure",
+                inExecutionThread: false,
+              });
+              const taskTurn = yield* Queue.take(threads.startedTurns);
+              threads.lose(taskTurn.turnId, "Provider exploded");
+              yield* TestClock.adjust("50 millis");
+              const failedTask = channels.agentTasks.get(createdTask.id);
+              expect(failedTask?.outcome).toBe("failed");
+              expect(failedTask?.error).toContain("Provider exploded");
+              const failureReportTurn = yield* Queue.take(threads.startedTurns);
+              expect(failureReportTurn.prompt).toContain("Failing Background Task");
+              expect(failureReportTurn.prompt).toContain("Provider exploded");
+              threads.finish(failureReportTurn.turnId, "Reported failure.");
+              yield* TestClock.adjust("50 millis");
+
+              // 4. External IM turn completing with empty text deletes its status message cleanly
+              yield* channels.messaging.action({
+                _tag: "connect",
+                platform: "telegram",
+                name: "R2 Telegram",
+                token: "123:r2test",
+                signingSecret: "r2-secret",
+                botId: designBot.id,
+              });
+              const connId = channels.messaging.snapshot().connections[0]!.id;
+              expect(
+                (yield* channels.messaging.receiveTelegramWebhook(
+                  connId,
+                  new TextEncoder().encode(
+                    JSON.stringify({
+                      message: {
+                        message_id: 501,
+                        chat: { id: 8888 },
+                        from: { id: 99, username: "bob" },
+                        text: "Silent check",
+                      },
+                    }),
+                  ),
+                  "r2-secret",
+                )).status,
+              ).toBe(200);
+              const extTurn = yield* Queue.take(threads.startedTurns);
+              threads.finishWithMessages(extTurn.turnId, [], "completed");
+              yield* TestClock.adjust("50 millis");
+              expect(deletedMessages).toContain(99);
+              expect(channels.externalImBridge.findActiveRun(designBot.id, extTurn.threadId)).toBe(
+                null,
+              );
+            }).pipe(
+              Effect.scoped,
+              Effect.provide(
+                Layer.mergeAll(
+                  channelsAt(baseDir),
+                  ServerSecretStore.layer.pipe(
+                    Layer.provideMerge(
+                      ServerConfig.layerTest(baseDir, baseDir).pipe(
+                        Layer.provideMerge(
+                          Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          } finally {
+            globalThis.fetch = originalFetch;
+          }
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

@@ -6,6 +6,8 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   isOrchestrationV2WorkActive,
+  McpServerName,
+  type McpServerVariable,
   ModelSelection,
   type OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
@@ -19,6 +21,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  type ResolvedMcpServer,
   type RunId,
   type ServerSettings as ServerSettingsValue,
   ThreadId,
@@ -100,6 +103,7 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+const decodeMcpServerNameOption = Schema.decodeOption(McpServerName);
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
 const NO_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
@@ -605,15 +609,137 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.agentFeedback.mode),
             Effect.orElseSucceed(() => "off" as const),
           );
+      const resolveOpenBotAgentId = (threadId: ThreadId, projectId: string): string | null => {
+        if (Option.isNone(openbot)) return null;
+        const channels = openbot.value;
+        return (
+          channels.links?.byT3Thread(threadId)?.agentId ??
+          channels.bots?.forProject(projectId)?.id ??
+          "code"
+        );
+      };
+      const filterUserMcpServersForBot = (
+        tools: McpProviderSessionTools,
+        botId: string | null,
+      ): McpProviderSessionTools => {
+        if (Option.isNone(openbot) || botId === null) return tools;
+        const canAgentUseServer = openbot.value.mcpAccess?.canAgentUseServer;
+        if (!canAgentUseServer) return tools;
+        const allowed = tools.servers.filter((server) => canAgentUseServer(server.name, botId));
+        if (allowed.length === tools.servers.length) return tools;
+        return agentTools(allowed, tools.disabledSkills, tools.disabledAgentMcpServers);
+      };
+      const injectOpenBotMcpServers = (
+        tools: McpProviderSessionTools,
+        botId: string | null,
+      ): McpProviderSessionTools => {
+        if (Option.isNone(openbot) || botId === null) return tools;
+        const channels = openbot.value;
+        const injected: ResolvedMcpServer[] = [];
+        const cuaConfig = channels.computerUse?.mcpServerForProviders?.(botId) ?? null;
+        if (cuaConfig !== null && cuaConfig.enabled !== false) {
+          const cuaName = decodeMcpServerNameOption(cuaConfig.name);
+          if (Option.isSome(cuaName)) {
+            if (cuaConfig.transport === "stdio" && cuaConfig.command.trim().length > 0) {
+              const env: McpServerVariable[] = (cuaConfig.env ?? [])
+                .filter((entry) => entry.key.trim().length > 0)
+                .map((entry) => ({
+                  name: entry.key.trim(),
+                  value: entry.value,
+                  sensitive: false,
+                }));
+              const cwd = cuaConfig.workingDirectory?.trim();
+              injected.push({
+                name: cuaName.value,
+                transport: {
+                  type: "stdio",
+                  command: cuaConfig.command.trim(),
+                  ...(cwd ? { cwd } : {}),
+                  args: [...(cuaConfig.args ?? [])],
+                  env,
+                },
+              });
+            } else if (cuaConfig.transport === "http" && cuaConfig.url.trim().length > 0) {
+              const headers: McpServerVariable[] = (cuaConfig.headers ?? [])
+                .filter((entry) => entry.key.trim().length > 0)
+                .map((entry) => ({
+                  name: entry.key.trim(),
+                  value: entry.value,
+                  sensitive: true,
+                }));
+              injected.push({
+                name: cuaName.value,
+                transport: {
+                  type: "http",
+                  url: cuaConfig.url.trim(),
+                  headers,
+                },
+              });
+            }
+          }
+        }
+        const githubConfig = channels.githubMcpProxy?.mcpConfigForAgent?.(botId) ?? null;
+        if (githubConfig !== null && githubConfig.url.trim().length > 0) {
+          const githubName = decodeMcpServerNameOption(githubConfig.name);
+          if (Option.isSome(githubName)) {
+            const headers: McpServerVariable[] = Object.entries(githubConfig.headers)
+              .filter(([key]) => key.trim().length > 0)
+              .map(([key, value]) => ({
+                name: key.trim(),
+                value,
+                sensitive: true,
+              }));
+            injected.push({
+              name: githubName.value,
+              transport: {
+                type: "http",
+                url: githubConfig.url.trim(),
+                headers,
+              },
+            });
+          }
+        }
+        if (injected.length === 0) return tools;
+        const byName = new Map<string, ResolvedMcpServer>(
+          tools.servers.map((server) => [server.name, server]),
+        );
+        for (const server of injected) {
+          byName.set(server.name, server);
+        }
+        const merged = [...byName.values()].toSorted((left, right) =>
+          left.name.localeCompare(right.name),
+        );
+        return agentTools(merged, tools.disabledSkills, tools.disabledAgentMcpServers);
+      };
+      const resolveSessionToolsForThread = Effect.fn(
+        "ProviderSessionManagerV2.resolveSessionToolsForThread",
+      )(function* (threadId: ThreadId, projectId: string, resolved: McpProviderSessionTools) {
+        const botId = resolveOpenBotAgentId(threadId, projectId);
+        const filtered = filterUserMcpServersForBot(resolved, botId);
+        const expanded = yield* withEnvironmentReferences(threadId, filtered);
+        return injectOpenBotMcpServers(expanded, botId);
+      });
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {
-          if (Option.isNone(serverSettings))
+          if (Option.isNone(serverSettings)) {
+            const tools = Option.isSome(openbot)
+              ? yield* projectionStore.getThread(threadId).pipe(
+                  Effect.map((thread) =>
+                    injectOpenBotMcpServers(
+                      EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+                      resolveOpenBotAgentId(threadId, thread.projectId),
+                    ),
+                  ),
+                  Effect.orElseSucceed(() => EMPTY_MCP_PROVIDER_SESSION_TOOLS),
+                )
+              : EMPTY_MCP_PROVIDER_SESSION_TOOLS;
             return {
               mcpProject: undefined,
               browser: true,
               device: false,
-              tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+              tools,
             };
+          }
           let settingsRead: ServerSettingsValue | undefined;
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
@@ -647,8 +773,9 @@ export const layerWithOptions = (
                     !deviceOverridden &&
                     settings.enableAgentDeviceAccess,
                   // Project tool settings are keyed by id, so they apply without the project.
-                  tools: yield* withEnvironmentReferences(
+                  tools: yield* resolveSessionToolsForThread(
                     threadId,
+                    thread.projectId,
                     resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
                   ),
                 };
@@ -658,8 +785,9 @@ export const layerWithOptions = (
               mcpProject,
               browser: effective.enableAgentBrowserAccess,
               device: settings.enableDeviceSupport && effective.enableAgentDeviceAccess,
-              tools: yield* withEnvironmentReferences(
+              tools: yield* resolveSessionToolsForThread(
                 threadId,
+                thread.projectId,
                 resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
               ),
             };
