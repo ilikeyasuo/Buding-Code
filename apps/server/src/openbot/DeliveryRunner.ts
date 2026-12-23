@@ -11,6 +11,7 @@ import {
 import { makeBotMemoryReviews } from "./BotMemoryReviews.ts";
 import type { BotProfile } from "./BotRegistry.ts";
 import {
+  classifyProviderFailureClass,
   isEarlyTransientProviderError,
   isUsageLimitError,
   parseUsageLimitResetAt,
@@ -22,6 +23,7 @@ import {
   type T3Threads,
   channelFailure,
   isTeammateRequest,
+  redactSecrets,
 } from "@t3tools/openbot-vendor";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -478,8 +480,70 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             }
           } else if (item.status === "pending") {
             channels.agentRoutines.markNeedsAttention(turnId);
+            const activeRun = channels.externalImBridge.findActiveRun(agentId, item.threadId);
+            if (activeRun) {
+              const kindLabel =
+                item.requestKind === "command"
+                  ? "Run command"
+                  : item.requestKind === "file-change"
+                    ? "Change files"
+                    : item.requestKind === "file-read"
+                      ? "Read files"
+                      : "Permissions";
+              const teammate = activeRun.agentId !== agentId ? bots.get(agentId)?.name : undefined;
+              const title = teammate
+                ? `${teammate} needs approval (${kindLabel})`
+                : `Approval needed (${kindLabel})`;
+              const detailText = redactSecrets(
+                [item.title, item.prompt, item.reason].filter(Boolean).join("\n"),
+              ).trim();
+              const message =
+                detailText.length > 0
+                  ? `\`\`\`\n${detailText.slice(0, 1_200)}\n\`\`\``
+                  : `Allow ${kindLabel.toLowerCase()}?`;
+              const bot = bots.get(agentId);
+              yield* channels.externalImBridge
+                .surfaceApproval({
+                  kind: "tool",
+                  requestId: item.requestId,
+                  agentId,
+                  threadId: item.threadId,
+                  title,
+                  message,
+                  approveLabel: "Approve",
+                  declineLabel: "Deny",
+                  danger: true,
+                  resolve: Effect.fn("DeliveryRunner.resolveExternalApproval")(
+                    function* (decision) {
+                      if (!bot) return;
+                      const attention = yield* threads
+                        .localAttention(bot.projectId, [])
+                        .pipe(Effect.orElseSucceed(() => []));
+                      const matching = attention.find(
+                        (entry) =>
+                          entry.kind === "approval" &&
+                          entry.id === item.requestId &&
+                          entry.threadId === item.threadId,
+                      );
+                      if (matching && matching.kind === "approval") {
+                        yield* matching.respond(decision).pipe(Effect.ignore);
+                      }
+                    },
+                  ),
+                })
+                .pipe(Effect.asVoid, Effect.ignore);
+            }
           } else {
             channels.agentRoutines.markRunningForTurn(turnId);
+            const resolvedLabel =
+              item.status === "completed"
+                ? "✅ Answered in app"
+                : item.status === "cancelled"
+                  ? "❌ Cancelled in app"
+                  : "❌ Resolved in app";
+            yield* channels.externalImBridge
+              .markApprovalResolvedExternally("tool", item.requestId, resolvedLabel)
+              .pipe(Effect.ignore);
           }
         } else if (item.type === "user_input_request") {
           if (item.status === "pending") {
@@ -762,6 +826,20 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         answer: reason,
       });
     }
+    if (detail?.modelSelection) {
+      const failureClass = classifyProviderFailureClass(reason);
+      if (failureClass !== null) {
+        const parsedReset = parseUsageLimitResetAt(reason);
+        const nowMs = clock.currentTimeMillisUnsafe();
+        const resetMs = parsedReset ? Date.parse(parsedReset) : Number.NaN;
+        const resetDelayMs = Number.isFinite(resetMs) && resetMs > nowMs ? resetMs - nowMs : null;
+        limits.recordFailure(detail.modelSelection, {
+          failureClass,
+          resetDelayMs,
+          reason,
+        });
+      }
+    }
     channels.recordDeliveryAnswer({
       agentId: context.delivery.recipientAgentId,
       deliveryId: context.delivery.id,
@@ -845,6 +923,12 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       context.delivery.sender.kind == "routine";
     tried.add(selectionKeyOf(failedSelection));
     const until = limits.recordUsageLimit(failedSelection, resetAt);
+    const nowMs = clock.currentTimeMillisUnsafe();
+    limits.recordFailure(failedSelection, {
+      failureClass: "usage_limit",
+      resetDelayMs: Math.max(1, until - nowMs),
+      reason: reason ?? "Usage limit reached.",
+    });
     const autoNext = bot ? limits.failoverForLimit(bot, failedSelection, { resetAt, tried }) : null;
     const manualNext =
       autoNext === null && bot
@@ -910,6 +994,10 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     ): Effect.fn.Return<ModelSelection | null> {
       const agentId = context.delivery.recipientAgentId;
       const bot = bots.profile(agentId);
+      limits.recordFailure(failedSelection, {
+        failureClass: classifyProviderFailureClass(reason) ?? "transient",
+        reason,
+      });
       if (!bot?.backupModels?.automatic) return null;
       tried.add(selectionKeyOf(failedSelection));
       const next = limits.chooseBackup(bot, tried);
@@ -1692,6 +1780,12 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           tried.add(selectionKeyOf(failedSelection));
           const resetAt = parseUsageLimitResetAt(error.reason);
           const until = limits.recordUsageLimit(failedSelection, resetAt);
+          const nowMs = clock.currentTimeMillisUnsafe();
+          limits.recordFailure(failedSelection, {
+            failureClass: "usage_limit",
+            resetDelayMs: Math.max(1, until - nowMs),
+            reason: error.reason,
+          });
           yield* wakeAt(until);
           const autoNext =
             attempt + 1 < maxAttempts
@@ -1736,6 +1830,11 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             selection = next;
             attempt += 1;
             continue;
+          }
+        } else {
+          const failureClass = classifyProviderFailureClass(error.reason);
+          if (failureClass !== null) {
+            limits.recordFailure(failedSelection, { failureClass, reason: error.reason });
           }
         }
         return yield* error;
@@ -1831,6 +1930,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       threadKey: packet.threadId,
       agentId,
       inChannel: true,
+      messageText: delta?.text ?? packet.text,
     });
     const essentialMemories = channels.isOpenBotMemoryActive(agentId)
       ? channels.botMemories.essentialBlock(agentId)
@@ -1982,6 +2082,12 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         tried.add(selectionKeyOf(selection));
         const resetAt = parseUsageLimitResetAt(error.reason);
         const until = limits.recordUsageLimit(selection, resetAt);
+        const nowMs = clock.currentTimeMillisUnsafe();
+        limits.recordFailure(selection, {
+          failureClass: "usage_limit",
+          resetDelayMs: Math.max(1, until - nowMs),
+          reason: error.reason,
+        });
         yield* wakeAt(until);
         const autoNext =
           attempt + 1 < maxAttempts
@@ -2025,6 +2131,11 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           selection = next;
           attempt += 1;
           continue;
+        }
+      } else {
+        const failureClass = classifyProviderFailureClass(error.reason);
+        if (failureClass !== null) {
+          limits.recordFailure(selection, { failureClass, reason: error.reason });
         }
       }
       return yield* error;
@@ -2145,6 +2256,10 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
                   if (openbotThreadId !== null) progress.delete(openbotThreadId);
                   turns.finish(turn.turnId, "interrupted");
                   if (context.channelId !== undefined) {
+                    channels.settleGeminiLiveChannelOps(context.channelId, {
+                      status: "interrupted",
+                      turnId: turn.turnId,
+                    });
                     yield* PubSub.publish(channels.events, {
                       type: "turnActivity",
                       channelId: context.channelId,
@@ -2427,6 +2542,97 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       },
     ),
   });
+
+  channels.bindWorkflowBuilderRunner(
+    Effect.fn("DeliveryRunner.workflowBuilderTurn")(function* (input) {
+      const bot = bots.profile(input.botId);
+      if (!bot) {
+        return yield* new OpenBotChannelError({
+          reason: "not-found",
+          message: `Workflow builder bot "${input.botId}" is not available.`,
+        });
+      }
+      if (input.resetThread) {
+        const previous = links.get(input.threadId);
+        if (previous) {
+          links.retire(input.threadId);
+        }
+      }
+      const existingT3ThreadId = input.resetThread
+        ? undefined
+        : links.get(input.threadId)?.t3ThreadId;
+      const turnPrompt =
+        existingT3ThreadId !== undefined
+          ? [`<workflow id="${input.workflowId}" />`, `User request: ${input.prompt}`].join("\n\n")
+          : input.fullPrompt;
+      const keySuffix = yield* Clock.currentTimeMillis;
+      const started = yield* threads
+        .start({
+          key: `openbot-workflow-builder:${input.workflowId}:${input.messages.length}:${keySuffix}`,
+          thread: existingT3ThreadId,
+          threadKey: input.threadId,
+          bot,
+          modelSelection: input.modelSelection,
+          title: `Workflow builder · ${input.workflowId}`,
+          prompt: turnPrompt,
+          attachments: input.attachments.map(toChatAttachment),
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new OpenBotChannelError({
+                reason: "failed",
+                message: error.reason || "Workflow AI Builder could not start a turn.",
+              }),
+          ),
+        );
+      links.put({
+        openbotThreadId: input.threadId,
+        t3ThreadId: started.threadId,
+        agentId: bot.id,
+      });
+      const onAbort = () => {
+        runFork(threads.interrupt(started).pipe(Effect.ignore));
+      };
+      if (input.signal?.aborted) {
+        yield* threads.interrupt(started).pipe(Effect.ignore);
+        return yield* Effect.interrupt;
+      }
+      input.signal?.addEventListener("abort", onAbort, { once: true });
+      const waited = yield* threads.wait(started).pipe(
+        Effect.onInterrupt(() => threads.interrupt(started).pipe(Effect.ignore)),
+        Effect.ensuring(
+          Effect.sync(() => {
+            input.signal?.removeEventListener("abort", onAbort);
+          }),
+        ),
+        Effect.mapError(
+          (error) =>
+            new OpenBotChannelError({
+              reason: "failed",
+              message: error.reason || "Workflow AI Builder turn failed.",
+            }),
+        ),
+      );
+      if (waited.status === "failed") {
+        return yield* new OpenBotChannelError({
+          reason: "failed",
+          message: "Workflow AI Builder turn failed.",
+        });
+      }
+      if (waited.status === "interrupted") {
+        return yield* Effect.interrupt;
+      }
+      const answer = waited.messages.findLast(
+        (message) =>
+          !message.streaming &&
+          message.phase !== "commentary" &&
+          message.phase !== "partial_answer" &&
+          message.text.trim().length > 0,
+      );
+      return { text: answer?.text ?? "" };
+    }),
+  );
 
   if (threads.startCodeScreenAsk) {
     const dispatchCodeScreenAsk = threads.startCodeScreenAsk;

@@ -12,6 +12,21 @@ import {
 
 export const BOT_ESSENTIAL_MEMORY_BUDGET_BYTES = OPENBOT_BOT_ESSENTIAL_MEMORY_BUDGET_BYTES;
 
+const URL_IN_TEXT_PATTERN = /https?:\/\/[^\s<>"'`)\]}]+/giu;
+const DEFAULT_SITE_MEMORIES_PROMPT_LIMIT = 12;
+
+export function extractHostnamesFromText(text: string): string[] {
+  if (!text) return [];
+  const hosts = new Set<string>();
+  for (const match of text.matchAll(URL_IN_TEXT_PATTERN)) {
+    const raw = match[0].replace(/[.,;:!?]+$/u, "");
+    const parsed = URL.parse(raw);
+    const host = parsed?.hostname?.trim().toLowerCase();
+    if (host) hosts.add(host);
+  }
+  return [...hosts];
+}
+
 /** T3 prepares context on every turn. OpenBot's selection, conflict and commit rules still apply. */
 export class BotMemoryStore extends AgentMemoryStore {
   readonly actions: AgentMemories;
@@ -95,6 +110,36 @@ export class BotMemoryStore extends AgentMemoryStore {
     return this.forHost(botId, hostname, limit).flatMap(({ id, site, text }) =>
       site ? [{ id, site, text: redactSecrets(text) }] : [],
     );
+  }
+
+  siteMemoriesBlock(
+    botId: string,
+    hostnames: ReadonlyArray<string>,
+    limit = DEFAULT_SITE_MEMORIES_PROMPT_LIMIT,
+  ): string | null {
+    if (!this.#browsingMemoryEnabled() || hostnames.length === 0) return null;
+    const seenHosts = new Set<string>();
+    const seenIds = new Set<string>();
+    const entries: Array<{ readonly site: string; readonly text: string }> = [];
+    for (const rawHost of hostnames) {
+      const host = rawHost.trim().toLowerCase();
+      if (!host || seenHosts.has(host)) continue;
+      seenHosts.add(host);
+      for (const item of this.siteMemoriesForHost(botId, host, limit)) {
+        if (seenIds.has(item.id)) continue;
+        seenIds.add(item.id);
+        entries.push({ site: item.site, text: item.text });
+        if (entries.length >= limit) break;
+      }
+      if (entries.length >= limit) break;
+    }
+    if (entries.length === 0) return null;
+    return [
+      "<openbot_site_memories>",
+      "Site-specific memories matching active URLs or browser tabs:",
+      ...entries.map((entry) => `- [${entry.site}] ${entry.text}`),
+      "</openbot_site_memories>",
+    ].join("\n");
   }
 
   createWithInclusion(botId: string, text: string, inclusion?: "essential" | "searchable") {

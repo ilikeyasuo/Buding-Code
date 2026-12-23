@@ -36,6 +36,14 @@ const USAGE_LIMIT_ERROR_PATTERN =
   /(?:\b429\b|\busage[_ ]?limit|\brate[_ ]?limit|\btoo many requests\b|\bquota\b|\binsufficient[_ ]?quota\b|\bresource[_ ]?exhausted\b)/i;
 const EARLY_TRANSIENT_PROVIDER_ERROR_PATTERN =
   /(?:\b502\b|\b503\b|\b504\b|\b529\b|\boverloaded\b|\brate[_ ]?limit|\bservice unavailable\b|\btemporarily unavailable\b|\bbad gateway\b|\bgateway timeout\b)/i;
+const REFUSED_CREDENTIAL_ERROR_PATTERN =
+  /(?:\b401\b|\b403\b|\binvalid[_ ]?api[_ ]?key\b|\bunauthorized\b|\bauthentication[_ ]?(?:failed|error|required)\b|\bpermission[_ ]?denied\b|\bforbidden\b|\bexpired[_ ]?token\b|\binvalid[_ ]?credentials?\b)/i;
+const NOT_OFFERED_MODEL_ERROR_PATTERN =
+  /(?:\bmodel[_ ]?not[_ ]?found\b|\bmodel\b[^\n]{0,40}\b(?:does not exist|not supported|not offered|unavailable|deprecated)\b|\bunknown model\b|\bnot[_ ]?offered\b)/i;
+const UNLICENSED_PROVIDER_ERROR_PATTERN =
+  /(?:\bunlicensed\b|\bsubscription required\b|\bplan required\b|\bupgrade required\b|\bno active subscription\b)/i;
+const SPENT_PROVIDER_ERROR_PATTERN =
+  /(?:\b402\b|\bpayment required\b|\binsufficient[_ ]?(?:balance|credits|funds)\b|\bspend[_ ]?(?:cap|limit)\b|\bcredit[_ ]?balance\b|\bbilling[_ ]?(?:limit|hard limit|required)\b)/i;
 const ISO_TIMESTAMP_PATTERN =
   /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\b/;
 const RELATIVE_DURATION_CONTEXT_PATTERN =
@@ -61,6 +69,33 @@ export function isEarlyTransientProviderError(message: string | null | undefined
     message.length > 0 &&
     EARLY_TRANSIENT_PROVIDER_ERROR_PATTERN.test(message)
   );
+}
+
+export function classifyProviderFailureClass(
+  message: string | null | undefined,
+  errorClass?: string | null,
+): UsageLimitFailureClass | null {
+  if (errorClass === "usage_limit" || isUsageLimitError(message)) return "usage_limit";
+  if (
+    errorClass === "auth" ||
+    errorClass === "unauthorized" ||
+    (typeof message === "string" && REFUSED_CREDENTIAL_ERROR_PATTERN.test(message))
+  ) {
+    return "refused";
+  }
+  if (typeof message === "string" && SPENT_PROVIDER_ERROR_PATTERN.test(message)) {
+    return "spent";
+  }
+  if (typeof message === "string" && UNLICENSED_PROVIDER_ERROR_PATTERN.test(message)) {
+    return "unlicensed";
+  }
+  if (typeof message === "string" && NOT_OFFERED_MODEL_ERROR_PATTERN.test(message)) {
+    return "not_offered";
+  }
+  if (isEarlyTransientProviderError(message)) {
+    return "transient";
+  }
+  return null;
 }
 
 export function parseUsageLimitResetAt(
@@ -309,7 +344,15 @@ export class BotUsageLimits {
         PROVIDER_FAILURE_HOLD_MS * 2 ** (holds - 1),
       );
     }
-    const effectiveHold = Math.max(holdMs, (options?.resetDelayMs ?? 0) + RESET_GRACE_MS);
+    const effectiveHold =
+      failureClass === "usage_limit"
+        ? options?.resetDelayMs !== undefined &&
+          options.resetDelayMs !== null &&
+          Number.isFinite(options.resetDelayMs) &&
+          options.resetDelayMs > 0
+          ? options.resetDelayMs
+          : DEFAULT_USAGE_LIMIT_COOLDOWN_MS
+        : Math.max(holdMs, (options?.resetDelayMs ?? 0) + RESET_GRACE_MS);
     const endsAt =
       failureClass === "unlicensed"
         ? Number.POSITIVE_INFINITY
