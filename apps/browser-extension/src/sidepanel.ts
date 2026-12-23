@@ -3,6 +3,21 @@ import {
   X_PAGE_RULES_DEFAULT,
   decodeXPageRules,
 } from "../../../packages/contracts/src/openbotBrowserExtensionX.ts";
+import {
+  type ChatAttachmentPayload,
+  type ComposerAttachment,
+  discardPendingAttachment,
+  extractClipboardFiles,
+  formatAttachmentSize,
+  toChatAttachmentPayload,
+  uploadComposerAttachment,
+  validateComposerAttachment,
+} from "./attachments.ts";
+import {
+  PENDING_SIGN_IN_KEY,
+  type PendingExternalSignIn,
+  readPendingExternalSignIn,
+} from "./external-auth.ts";
 import { type AskChoice, type BrowserAsk, isDynamicRecord, isString } from "./protocol.ts";
 import {
   OpenBotRpcClient,
@@ -21,12 +36,22 @@ import {
   decodeSidebarPins,
 } from "./rpc-client.ts";
 import {
+  type BotAccessMode,
+  type BotBusyMessageMode,
+  type BotRuntimeMode,
+  type BotTaskLimit,
+  OPENBOT_AVATAR_HUES,
+  type OpenBotAvatarHue,
   type SidePanelRoute,
   activeChannelWorkerNames,
+  buildCreateBotPayload,
+  buildCreateChannelPayload,
+  buildUpdateBotPayload,
   filterBotsForQuery,
   filterChannelsForQuery,
   formatOutboxAge,
   formatOutboxCountdown,
+  isOpenBotAvatarHue,
   openTasksForBot,
   parseHomeQuery,
   resolvePinnedItems,
@@ -65,6 +90,14 @@ const titleEl = document.getElementById("sp-title") as HTMLHeadingElement;
 const subtitleEl = document.getElementById("sp-subtitle") as HTMLParagraphElement;
 const statusPill = document.getElementById("sp-status-pill") as HTMLSpanElement;
 const settingsBtn = document.getElementById("sp-settings-btn") as HTMLButtonElement;
+const pendingSignInSection = document.getElementById("sp-pending-signin") as HTMLElement;
+const pendingSignInDetail = document.getElementById("sp-pending-signin-detail") as HTMLSpanElement;
+const pendingSignInDismissBtn = document.getElementById(
+  "sp-pending-signin-dismiss",
+) as HTMLButtonElement;
+const pendingSignInApproveBtn = document.getElementById(
+  "sp-pending-signin-approve",
+) as HTMLButtonElement;
 const asksSection = document.getElementById("sp-asks") as HTMLElement;
 const asksList = document.getElementById("sp-asks-list") as HTMLDivElement;
 const bannerSection = document.getElementById("sp-banner") as HTMLElement;
@@ -74,6 +107,9 @@ const bannerSettingsBtn = document.getElementById("sp-banner-settings") as HTMLB
 const viewHome = document.getElementById("view-home") as HTMLElement;
 const viewChannel = document.getElementById("view-channel") as HTMLElement;
 const viewBot = document.getElementById("view-bot") as HTMLElement;
+const viewNewBot = document.getElementById("view-new-bot") as HTMLElement;
+const viewNewChannel = document.getElementById("view-new-channel") as HTMLElement;
+const viewBotSettings = document.getElementById("view-bot-settings") as HTMLElement;
 const viewSettings = document.getElementById("view-settings") as HTMLElement;
 
 const outboxSection = document.getElementById("sp-outbox") as HTMLElement;
@@ -87,7 +123,9 @@ const outboxSendBtn = document.getElementById("sp-outbox-send") as HTMLButtonEle
 
 const homePinsSection = document.getElementById("home-pins-section") as HTMLDivElement;
 const homePins = document.getElementById("home-pins") as HTMLDivElement;
+const homeNewChannelBtn = document.getElementById("home-new-channel") as HTMLButtonElement;
 const homeChannels = document.getElementById("home-channels") as HTMLUListElement;
+const homeNewBotBtn = document.getElementById("home-new-bot") as HTMLButtonElement;
 const homeBots = document.getElementById("home-bots") as HTMLUListElement;
 const homeSearchForm = document.getElementById("home-search-form") as HTMLFormElement;
 const homeSearchInput = document.getElementById("home-search-input") as HTMLInputElement;
@@ -96,20 +134,77 @@ const channelRecipient = document.getElementById("channel-recipient") as HTMLSel
 const channelWorkers = document.getElementById("channel-workers") as HTMLSpanElement;
 const channelMessages = document.getElementById("channel-messages") as HTMLDivElement;
 const channelError = document.getElementById("channel-error") as HTMLDivElement;
+const channelAttachmentsEl = document.getElementById("channel-attachments") as HTMLDivElement;
+const channelFileInput = document.getElementById("channel-file-input") as HTMLInputElement;
+const channelAttachBtn = document.getElementById("channel-attach-btn") as HTMLButtonElement;
 const channelForm = document.getElementById("channel-form") as HTMLFormElement;
 const channelInput = document.getElementById("channel-input") as HTMLTextAreaElement;
 const channelSendBtn = document.getElementById("channel-send") as HTMLButtonElement;
 
 const botThreadSelect = document.getElementById("bot-thread-select") as HTMLSelectElement;
 const botNewThreadBtn = document.getElementById("bot-new-thread") as HTMLButtonElement;
+const botSettingsBtn = document.getElementById("bot-settings-btn") as HTMLButtonElement;
 const botStopTaskBtn = document.getElementById("bot-stop-task") as HTMLButtonElement;
 const botProgress = document.getElementById("bot-progress") as HTMLDivElement;
 const botMessages = document.getElementById("bot-messages") as HTMLDivElement;
 const botError = document.getElementById("bot-error") as HTMLDivElement;
+const botAttachmentsEl = document.getElementById("bot-attachments") as HTMLDivElement;
+const botFileInput = document.getElementById("bot-file-input") as HTMLInputElement;
+const botAttachBtn = document.getElementById("bot-attach-btn") as HTMLButtonElement;
 const botForm = document.getElementById("bot-form") as HTMLFormElement;
 const botInput = document.getElementById("bot-input") as HTMLTextAreaElement;
 const botSendBtn = document.getElementById("bot-send") as HTMLButtonElement;
 
+const newBotForm = document.getElementById("new-bot-form") as HTMLFormElement;
+const newBotError = document.getElementById("new-bot-error") as HTMLDivElement;
+const newBotName = document.getElementById("new-bot-name") as HTMLInputElement;
+const newBotTitle = document.getElementById("new-bot-title") as HTMLInputElement;
+const newBotDuties = document.getElementById("new-bot-duties") as HTMLTextAreaElement;
+const newBotHuesEl = document.getElementById("new-bot-hues") as HTMLDivElement;
+const newBotRuntimeMode = document.getElementById("new-bot-runtime-mode") as HTMLSelectElement;
+const newBotCancelBtn = document.getElementById("new-bot-cancel") as HTMLButtonElement;
+const newBotSubmitBtn = document.getElementById("new-bot-submit") as HTMLButtonElement;
+
+const newChannelForm = document.getElementById("new-channel-form") as HTMLFormElement;
+const newChannelError = document.getElementById("new-channel-error") as HTMLDivElement;
+const newChannelName = document.getElementById("new-channel-name") as HTMLInputElement;
+const newChannelTitle = document.getElementById("new-channel-title") as HTMLInputElement;
+const newChannelInstructions = document.getElementById(
+  "new-channel-instructions",
+) as HTMLTextAreaElement;
+const newChannelMemberSearch = document.getElementById(
+  "new-channel-member-search",
+) as HTMLInputElement;
+const newChannelMembersEl = document.getElementById("new-channel-members") as HTMLDivElement;
+const newChannelLead = document.getElementById("new-channel-lead") as HTMLSelectElement;
+const newChannelCancelBtn = document.getElementById("new-channel-cancel") as HTMLButtonElement;
+const newChannelSubmitBtn = document.getElementById("new-channel-submit") as HTMLButtonElement;
+
+const botSettingsForm = document.getElementById("bot-settings-form") as HTMLFormElement;
+const botSettingsError = document.getElementById("bot-settings-error") as HTMLDivElement;
+const botSettingsName = document.getElementById("bot-settings-name") as HTMLInputElement;
+const botSettingsTitle = document.getElementById("bot-settings-title") as HTMLInputElement;
+const botSettingsHuesEl = document.getElementById("bot-settings-hues") as HTMLDivElement;
+const botSettingsRuntimeMode = document.getElementById(
+  "bot-settings-runtime-mode",
+) as HTMLSelectElement;
+const botSettingsAccess = document.getElementById("bot-settings-access") as HTMLSelectElement;
+const botSettingsBusyMode = document.getElementById("bot-settings-busy-mode") as HTMLSelectElement;
+const botSettingsTaskLimit = document.getElementById(
+  "bot-settings-task-limit",
+) as HTMLSelectElement;
+const botSettingsFastMode = document.getElementById("bot-settings-fast-mode") as HTMLInputElement;
+const botSettingsInstructionsMeta = document.getElementById(
+  "bot-settings-instructions-meta",
+) as HTMLParagraphElement;
+const botSettingsInstructions = document.getElementById(
+  "bot-settings-instructions",
+) as HTMLTextAreaElement;
+const botSettingsCancelBtn = document.getElementById("bot-settings-cancel") as HTMLButtonElement;
+const botSettingsSubmitBtn = document.getElementById("bot-settings-submit") as HTMLButtonElement;
+
+const settingsExtId = document.getElementById("settings-ext-id") as HTMLParagraphElement;
+const settingsCopyExtIdBtn = document.getElementById("settings-copy-ext-id") as HTMLButtonElement;
 const settingsConfigForm = document.getElementById("settings-config-form") as HTMLFormElement;
 const settingsServerUrl = document.getElementById("settings-server-url") as HTMLInputElement;
 const settingsAuthToken = document.getElementById("settings-auth-token") as HTMLInputElement;
@@ -147,6 +242,7 @@ let bridgeStatus: ExtensionStatus = {
   tabs: [],
 };
 let rpcStatus: RpcConnectionStatus = { phase: "disconnected", error: "" };
+let pendingSignIn: PendingExternalSignIn | null = null;
 let asks: BrowserAsk[] = [];
 let allowedSites: string[] = [];
 let outboxPosts: QueuedPost[] = [];
@@ -169,9 +265,41 @@ let settingsHydrated = false;
 let lastConnectedCredentials = "";
 let disconnectedCredentials: string | null = null;
 
+// Composer attachment state for channel and bot chat screens.
+let channelAttachments: ComposerAttachment[] = [];
+let botAttachments: ComposerAttachment[] = [];
+
+// Form states for Create Bot, Create Channel, and Bot Settings screens.
+let newBotHue: OpenBotAvatarHue | null = 215;
+let newBotBusy = false;
+
+let newChannelSelectedMemberIds = new Set<string>();
+let newChannelBusy = false;
+
+let botSettingsHue: OpenBotAvatarHue | null = null;
+let botSettingsExpectedInstructions = "";
+let botSettingsInstructionsLoaded = false;
+let botSettingsInstructionsFor: string | null = null;
+let botSettingsBusy = false;
+
+function clearAttachments(
+  list: ComposerAttachment[],
+  discardRemote: boolean,
+): ComposerAttachment[] {
+  for (const item of list) {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    if (discardRemote && item.id) {
+      discardPendingAttachment(item.id, (tag, payload) => rpc.call(tag, payload));
+    }
+  }
+  return [];
+}
+
 function clearWorkspaceData(): void {
   unsubscribeChannel?.();
   unsubscribeChannel = null;
+  channelAttachments = clearAttachments(channelAttachments, false);
+  botAttachments = clearAttachments(botAttachments, false);
   bots = [];
   channels = [];
   pins = [];
@@ -196,17 +324,217 @@ function avatarBg(hue: number | null | undefined, customColor?: string | null): 
   return `hsl(${resolved} 68% 48%)`;
 }
 
+function showInlineError(el: HTMLDivElement, message: string): void {
+  el.textContent = message;
+  el.classList.toggle("hidden", !message);
+}
+
+function renderHueSwatches(
+  container: HTMLDivElement,
+  selected: OpenBotAvatarHue | null,
+  onSelect: (hue: OpenBotAvatarHue) => void,
+): void {
+  container.replaceChildren();
+  for (const hue of OPENBOT_AVATAR_HUES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sp-hue-swatch";
+    btn.style.background = avatarBg(hue);
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-label", `Color ${hue}`);
+    btn.setAttribute("aria-checked", selected === hue ? "true" : "false");
+    btn.addEventListener("click", () => onSelect(hue));
+    container.append(btn);
+  }
+}
+
+function renderAttachmentStrip(
+  container: HTMLDivElement,
+  items: readonly ComposerAttachment[],
+  onRemove: (localId: string) => void,
+): void {
+  container.replaceChildren();
+  if (items.length === 0) {
+    container.classList.add("hidden");
+    return;
+  }
+  container.classList.remove("hidden");
+  for (const item of items) {
+    const chip = document.createElement("div");
+    chip.className = item.status === "error" ? "sp-att-chip sp-att-chip-error" : "sp-att-chip";
+
+    if (item.type === "image" && item.previewUrl) {
+      const img = document.createElement("img");
+      img.className = "sp-att-thumb";
+      img.src = item.previewUrl;
+      img.alt = item.name;
+      chip.append(img);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "sp-att-meta";
+
+    const name = document.createElement("span");
+    name.className = "sp-att-name";
+    name.textContent = item.name;
+
+    const sub = document.createElement("span");
+    sub.className = "sp-att-sub";
+    sub.textContent =
+      item.status === "uploading"
+        ? "Uploading…"
+        : item.status === "error"
+          ? (item.error ?? "Failed")
+          : formatAttachmentSize(item.sizeBytes);
+
+    meta.append(name, sub);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "sp-att-remove";
+    removeBtn.setAttribute("aria-label", `Remove ${item.name}`);
+    removeBtn.textContent = "×";
+    removeBtn.addEventListener("click", () => onRemove(item.localId));
+
+    chip.append(meta, removeBtn);
+    container.append(chip);
+  }
+}
+
+function addComposerFiles(target: "channel" | "bot", files: readonly File[]): void {
+  if (files.length === 0) return;
+  const errorEl = target === "channel" ? channelError : botError;
+  if (rpcStatus.phase !== "connected" || !config.serverUrl) {
+    showInlineError(errorEl, "Connect to Buding-Code before attaching files.");
+    return;
+  }
+  showInlineError(errorEl, "");
+
+  for (const file of files) {
+    const currentList = target === "channel" ? channelAttachments : botAttachments;
+    const validated = validateComposerAttachment(file, currentList.length);
+    if (!validated.ok) {
+      showInlineError(errorEl, validated.error);
+      continue;
+    }
+
+    const localId = crypto.randomUUID();
+    const previewUrl = validated.type === "image" ? URL.createObjectURL(file) : null;
+    const entry: ComposerAttachment = {
+      localId,
+      id: null,
+      type: validated.type,
+      name: validated.name,
+      mimeType: validated.mimeType,
+      sizeBytes: validated.sizeBytes,
+      previewUrl,
+      status: "uploading",
+      error: null,
+    };
+
+    if (target === "channel") {
+      channelAttachments = [...channelAttachments, entry];
+      renderChannelView();
+    } else {
+      botAttachments = [...botAttachments, entry];
+      renderBotView();
+    }
+
+    void uploadComposerAttachment({
+      file,
+      validated,
+      serverUrl: config.serverUrl,
+      rpcCall: (tag, payload) => rpc.call(tag, payload),
+    }).then(
+      (uploaded) => {
+        const list = target === "channel" ? channelAttachments : botAttachments;
+        const stillPresent = list.some((item) => item.localId === localId);
+        if (!stillPresent) {
+          discardPendingAttachment(uploaded.id, (tag, payload) => rpc.call(tag, payload));
+          return;
+        }
+        const nextList = list.map((item) =>
+          item.localId === localId
+            ? { ...item, id: uploaded.id, status: "ready" as const, error: null }
+            : item,
+        );
+        if (target === "channel") {
+          channelAttachments = nextList;
+          renderChannelView();
+        } else {
+          botAttachments = nextList;
+          renderBotView();
+        }
+      },
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        const list = target === "channel" ? channelAttachments : botAttachments;
+        const nextList = list.map((item) =>
+          item.localId === localId ? { ...item, status: "error" as const, error: message } : item,
+        );
+        if (target === "channel") {
+          channelAttachments = nextList;
+          showInlineError(channelError, message);
+          renderChannelView();
+        } else {
+          botAttachments = nextList;
+          showInlineError(botError, message);
+          renderBotView();
+        }
+      },
+    );
+  }
+}
+
+function removeComposerAttachment(target: "channel" | "bot", localId: string): void {
+  const list = target === "channel" ? channelAttachments : botAttachments;
+  const found = list.find((item) => item.localId === localId);
+  if (found) {
+    if (found.previewUrl) URL.revokeObjectURL(found.previewUrl);
+    if (found.id) {
+      discardPendingAttachment(found.id, (tag, payload) => rpc.call(tag, payload));
+    }
+  }
+  const next = list.filter((item) => item.localId !== localId);
+  if (target === "channel") {
+    channelAttachments = next;
+    renderChannelView();
+  } else {
+    botAttachments = next;
+    renderBotView();
+  }
+}
+
+function takeReadyAttachments(target: "channel" | "bot"): ChatAttachmentPayload[] {
+  const list = target === "channel" ? channelAttachments : botAttachments;
+  const ready = list
+    .filter((item) => item.status === "ready")
+    .map((item) => toChatAttachmentPayload(item))
+    .filter((item): item is ChatAttachmentPayload => item !== null);
+  for (const item of list) {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  }
+  if (target === "channel") {
+    channelAttachments = [];
+  } else {
+    botAttachments = [];
+  }
+  return ready;
+}
+
 function setRoute(next: SidePanelRoute): void {
   const prevChannelId = route.kind === "channel" ? route.channelId : null;
   const nextChannelId = next.kind === "channel" ? next.channelId : null;
+  const prevBotId = route.kind === "bot" ? route.agentId : null;
+  const nextBotId = next.kind === "bot" ? next.agentId : null;
   route = next;
 
   if (prevChannelId !== nextChannelId) {
+    channelAttachments = clearAttachments(channelAttachments, true);
     unsubscribeChannel?.();
     unsubscribeChannel = null;
     activeChannelPage = null;
-    channelError.textContent = "";
-    channelError.classList.add("hidden");
+    showInlineError(channelError, "");
     if (nextChannelId) {
       unsubscribeChannel = rpc.subscribe(
         "openbot.channel.subscribe",
@@ -218,16 +546,18 @@ function setRoute(next: SidePanelRoute): void {
           renderChannelView();
         },
         (error) => {
-          channelError.textContent = error.message;
-          channelError.classList.remove("hidden");
+          showInlineError(channelError, error.message);
         },
       );
     }
   }
 
+  if (prevBotId !== nextBotId) {
+    botAttachments = clearAttachments(botAttachments, true);
+  }
+
   if (next.kind === "bot") {
-    botError.textContent = "";
-    botError.classList.add("hidden");
+    showInlineError(botError, "");
     const tasks = openTasksForBot(agentTasks, next.agentId);
     const chosenTaskId = next.draftThread ? null : (next.taskId ?? tasks[0]?.id ?? null);
     route = { ...next, taskId: chosenTaskId };
@@ -236,9 +566,75 @@ function setRoute(next: SidePanelRoute): void {
     } else {
       activeBotMessages = [];
     }
+  } else if (next.kind === "new-bot") {
+    newBotName.value = "";
+    newBotTitle.value = "";
+    newBotDuties.value = "";
+    newBotHue = 215;
+    newBotRuntimeMode.value = "full-access";
+    newBotBusy = false;
+    showInlineError(newBotError, "");
+  } else if (next.kind === "new-channel") {
+    newChannelName.value = "";
+    newChannelTitle.value = "";
+    newChannelInstructions.value = "";
+    newChannelMemberSearch.value = "";
+    newChannelSelectedMemberIds = new Set<string>();
+    newChannelBusy = false;
+    showInlineError(newChannelError, "");
+  } else if (next.kind === "bot-settings") {
+    hydrateBotSettingsForm(next.agentId);
   }
 
   render();
+}
+
+function hydrateBotSettingsForm(agentId: string): void {
+  const bot = bots.find((entry) => entry.id === agentId);
+  showInlineError(botSettingsError, "");
+  botSettingsBusy = false;
+  botSettingsName.value = bot?.name ?? "";
+  botSettingsTitle.value = bot?.title ?? "";
+  botSettingsHue =
+    bot?.avatarHue !== null && bot?.avatarHue !== undefined && isOpenBotAvatarHue(bot.avatarHue)
+      ? bot.avatarHue
+      : null;
+  botSettingsRuntimeMode.value = bot?.runtimeMode ?? "full-access";
+  botSettingsAccess.value = bot?.access ?? "full";
+  botSettingsBusyMode.value = bot?.busyMessageMode ?? "";
+  botSettingsTaskLimit.value = bot?.taskLimit ? String(bot.taskLimit) : "";
+  botSettingsFastMode.checked = bot?.fastMode === true;
+
+  botSettingsExpectedInstructions = "";
+  botSettingsInstructionsLoaded = false;
+  botSettingsInstructionsFor = agentId;
+  botSettingsInstructions.value = "";
+  botSettingsInstructionsMeta.textContent = "Loading standing instructions…";
+
+  if (rpcStatus.phase === "connected") {
+    void rpc.call("openbot.bots.readInstructions", { botId: agentId }).then(
+      (res) => {
+        if (botSettingsInstructionsFor !== agentId) return;
+        if (isDynamicRecord(res) && isString(res.text)) {
+          botSettingsExpectedInstructions = res.text;
+          botSettingsInstructions.value = res.text;
+          botSettingsInstructionsLoaded = true;
+          const fileName = isString(res.fileName) ? res.fileName : "AGENTS.md";
+          botSettingsInstructionsMeta.textContent =
+            res.exists === true ? `Loaded from ${fileName}` : `${fileName} will be created on save`;
+        } else {
+          botSettingsInstructionsMeta.textContent = "No instructions file found.";
+        }
+      },
+      (error: unknown) => {
+        if (botSettingsInstructionsFor !== agentId) return;
+        botSettingsInstructionsMeta.textContent =
+          error instanceof Error ? error.message : "Could not load instructions.";
+      },
+    );
+  } else {
+    botSettingsInstructionsMeta.textContent = "Connect to load instructions.";
+  }
 }
 
 async function loadBotTaskMessages(agentId: string, taskId: string): Promise<void> {
@@ -256,8 +652,7 @@ async function loadBotTaskMessages(agentId: string, taskId: string): Promise<voi
     renderBotView();
   } catch (error) {
     if (loadingBotMessagesFor !== key) return;
-    botError.textContent = error instanceof Error ? error.message : String(error);
-    botError.classList.remove("hidden");
+    showInlineError(botError, error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -293,6 +688,16 @@ function renderTopbar(): void {
   } else if (current.kind === "settings") {
     titleEl.textContent = "Settings";
     subtitleEl.textContent = config.serverUrl || "Extension & X Integration";
+  } else if (current.kind === "new-bot") {
+    titleEl.textContent = "Create Agent";
+    subtitleEl.textContent = "New OpenBot agent";
+  } else if (current.kind === "new-channel") {
+    titleEl.textContent = "Create Channel";
+    subtitleEl.textContent = "Multi-agent channel";
+  } else if (current.kind === "bot-settings") {
+    const bot = bots.find((entry) => entry.id === current.agentId);
+    titleEl.textContent = bot ? `${bot.name} Settings` : "Agent Settings";
+    subtitleEl.textContent = bot?.title || "Profile & permissions";
   } else if (current.kind === "channel") {
     const ch = channels.find((entry) => entry.id === current.channelId);
     titleEl.textContent = ch ? `# ${ch.name}` : "Channel";
@@ -307,6 +712,15 @@ function renderTopbar(): void {
       ? "New thread"
       : (task?.title ?? (bot?.title || "Direct chat"));
   }
+}
+
+function renderPendingSignIn(): void {
+  if (!pendingSignIn) {
+    pendingSignInSection.classList.add("hidden");
+    return;
+  }
+  pendingSignInDetail.textContent = `${pendingSignIn.senderOrigin} wants to connect this extension to ${pendingSignIn.serverUrl}.`;
+  pendingSignInSection.classList.remove("hidden");
 }
 
 function renderBanner(): void {
@@ -427,6 +841,10 @@ function renderOutbox(): void {
 
 function renderHomeView(): void {
   renderOutbox();
+  const connected = rpcStatus.phase === "connected";
+  homeNewChannelBtn.disabled = !connected;
+  homeNewBotBtn.disabled = !connected;
+
   const query = homeSearchInput.value;
   const pinned = query.trim() ? [] : resolvePinnedItems(pins, bots, channels);
 
@@ -459,8 +877,7 @@ function renderHomeView(): void {
   if (filteredChannels.length === 0) {
     const li = document.createElement("li");
     li.className = "sp-muted-note";
-    li.textContent =
-      rpcStatus.phase === "connected" ? "No channels match." : "Connect to load channels.";
+    li.textContent = connected ? "No channels match." : "Connect to load channels.";
     homeChannels.append(li);
   } else {
     for (const ch of filteredChannels) {
@@ -513,8 +930,7 @@ function renderHomeView(): void {
   if (filteredBots.length === 0) {
     const li = document.createElement("li");
     li.className = "sp-muted-note";
-    li.textContent =
-      rpcStatus.phase === "connected" ? "No agents found." : "Connect to load agents.";
+    li.textContent = connected ? "No agents found." : "Connect to load agents.";
     homeBots.append(li);
   } else {
     for (const bot of filteredBots) {
@@ -640,7 +1056,12 @@ function renderChannelView(): void {
     }
   }
 
-  channelSendBtn.disabled = channelSending || rpcStatus.phase !== "connected";
+  renderAttachmentStrip(channelAttachmentsEl, channelAttachments, (localId) =>
+    removeComposerAttachment("channel", localId),
+  );
+  const uploading = channelAttachments.some((item) => item.status === "uploading");
+  channelAttachBtn.disabled = rpcStatus.phase !== "connected";
+  channelSendBtn.disabled = channelSending || uploading || rpcStatus.phase !== "connected";
 }
 
 function renderBotView(): void {
@@ -667,6 +1088,7 @@ function renderBotView(): void {
 
   const isRunning = currentTask?.state === "running" || currentTask?.state === "queued";
   botStopTaskBtn.classList.toggle("hidden", !isRunning);
+  botSettingsBtn.disabled = rpcStatus.phase !== "connected";
 
   if (currentTask && (isRunning || currentTask.error)) {
     botProgress.textContent = currentTask.error
@@ -705,10 +1127,110 @@ function renderBotView(): void {
     botMessages.scrollTop = botMessages.scrollHeight;
   }
 
-  botSendBtn.disabled = botSending || rpcStatus.phase !== "connected";
+  renderAttachmentStrip(botAttachmentsEl, botAttachments, (localId) =>
+    removeComposerAttachment("bot", localId),
+  );
+  const uploading = botAttachments.some((item) => item.status === "uploading");
+  botAttachBtn.disabled = rpcStatus.phase !== "connected";
+  botSendBtn.disabled = botSending || uploading || rpcStatus.phase !== "connected";
+}
+
+function renderNewBotView(): void {
+  renderHueSwatches(newBotHuesEl, newBotHue, (hue) => {
+    newBotHue = hue;
+    renderNewBotView();
+  });
+  newBotSubmitBtn.disabled =
+    newBotBusy || rpcStatus.phase !== "connected" || newBotName.value.trim().length === 0;
+}
+
+function renderNewChannelView(): void {
+  const key = newChannelMemberSearch.value.trim().toLowerCase();
+  const visibleBots = bots.filter(
+    (bot) =>
+      !bot.hiddenAt &&
+      (!key || bot.name.toLowerCase().includes(key) || bot.title.toLowerCase().includes(key)),
+  );
+
+  newChannelMembersEl.replaceChildren();
+  if (visibleBots.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "sp-muted-note";
+    empty.textContent = bots.length === 0 ? "Create an agent first." : "No matching agents.";
+    newChannelMembersEl.append(empty);
+  } else {
+    for (const bot of visibleBots) {
+      const label = document.createElement("label");
+      label.className = "sp-member-item";
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = newChannelSelectedMemberIds.has(bot.id);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) newChannelSelectedMemberIds.add(bot.id);
+        else newChannelSelectedMemberIds.delete(bot.id);
+        renderNewChannelView();
+      });
+
+      const avatar = document.createElement("span");
+      avatar.className = "sp-avatar";
+      avatar.style.background = avatarBg(bot.avatarHue, bot.avatarColor);
+      avatar.textContent = (bot.name.trim()[0] ?? "A").toUpperCase();
+
+      const main = document.createElement("span");
+      main.className = "sp-row-main";
+
+      const name = document.createElement("span");
+      name.className = "sp-row-name";
+      name.textContent = bot.name;
+
+      const sub = document.createElement("span");
+      sub.className = "sp-row-sub";
+      sub.textContent = bot.title || "OpenBot agent";
+
+      main.append(name, sub);
+      label.append(checkbox, avatar, main);
+      newChannelMembersEl.append(label);
+    }
+  }
+
+  const prevLead = newChannelLead.value;
+  const selectedIds = [...newChannelSelectedMemberIds];
+  newChannelLead.replaceChildren();
+  if (selectedIds.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "Select members first";
+    newChannelLead.append(opt);
+  } else {
+    for (const id of selectedIds) {
+      const bot = bots.find((entry) => entry.id === id);
+      const opt = document.createElement("option");
+      opt.value = id;
+      opt.textContent = bot?.name ?? id;
+      newChannelLead.append(opt);
+    }
+    newChannelLead.value = selectedIds.includes(prevLead) ? prevLead : (selectedIds[0] ?? "");
+  }
+
+  newChannelSubmitBtn.disabled =
+    newChannelBusy ||
+    rpcStatus.phase !== "connected" ||
+    newChannelName.value.trim().length === 0 ||
+    selectedIds.length === 0;
+}
+
+function renderBotSettingsView(): void {
+  renderHueSwatches(botSettingsHuesEl, botSettingsHue, (hue) => {
+    botSettingsHue = hue;
+    renderBotSettingsView();
+  });
+  botSettingsSubmitBtn.disabled =
+    botSettingsBusy || rpcStatus.phase !== "connected" || botSettingsName.value.trim().length === 0;
 }
 
 function renderSettingsView(): void {
+  settingsExtId.textContent = `Extension ID: ${chrome.runtime.id}`;
   if (!settingsHydrated) {
     settingsServerUrl.value = config.serverUrl;
     settingsAuthToken.value = config.authToken;
@@ -764,17 +1286,24 @@ function renderSettingsView(): void {
 
 function render(): void {
   renderTopbar();
+  renderPendingSignIn();
   renderBanner();
   renderAsks();
 
   viewHome.classList.toggle("hidden", route.kind !== "home");
   viewChannel.classList.toggle("hidden", route.kind !== "channel");
   viewBot.classList.toggle("hidden", route.kind !== "bot");
+  viewNewBot.classList.toggle("hidden", route.kind !== "new-bot");
+  viewNewChannel.classList.toggle("hidden", route.kind !== "new-channel");
+  viewBotSettings.classList.toggle("hidden", route.kind !== "bot-settings");
   viewSettings.classList.toggle("hidden", route.kind !== "settings");
 
   if (route.kind === "home") renderHomeView();
   else if (route.kind === "channel") renderChannelView();
   else if (route.kind === "bot") renderBotView();
+  else if (route.kind === "new-bot") renderNewBotView();
+  else if (route.kind === "new-channel") renderNewChannelView();
+  else if (route.kind === "bot-settings") renderBotSettingsView();
   else renderSettingsView();
 }
 
@@ -790,19 +1319,22 @@ async function openPendingXChat(): Promise<void> {
 }
 
 async function hydrateStorage(): Promise<void> {
-  const [nextConfig, nextStatus, nextAsks, nextSites, nextOutbox, rulesEntry] = await Promise.all([
-    readConfig(),
-    readStatus(),
-    readAsks(),
-    readAllowedSites(),
-    readOutbox(),
-    chrome.storage.local.get(X_RULES_KEY),
-  ]);
+  const [nextConfig, nextStatus, nextAsks, nextSites, nextOutbox, nextPendingSignIn, rulesEntry] =
+    await Promise.all([
+      readConfig(),
+      readStatus(),
+      readAsks(),
+      readAllowedSites(),
+      readOutbox(),
+      readPendingExternalSignIn(),
+      chrome.storage.local.get(X_RULES_KEY),
+    ]);
   config = nextConfig;
   bridgeStatus = nextStatus;
   asks = nextAsks;
   allowedSites = nextSites;
   outboxPosts = nextOutbox;
+  pendingSignIn = nextPendingSignIn;
 
   const storedRules = rulesEntry[X_RULES_KEY];
   if (isDynamicRecord(storedRules)) {
@@ -825,6 +1357,7 @@ async function hydrateStorage(): Promise<void> {
   if (credKey !== lastConnectedCredentials) {
     lastConnectedCredentials = credKey;
     if (config.serverUrl && config.authToken) {
+      settingsHydrated = false;
       void rpc.connect(config.serverUrl, config.authToken);
     } else {
       clearWorkspaceData();
@@ -869,11 +1402,35 @@ rpc.onStatus((next) => {
 });
 
 // UI event handlers.
-backBtn.addEventListener("click", () => setRoute({ kind: "home" }));
+backBtn.addEventListener("click", () => {
+  if (route.kind === "bot-settings") {
+    setRoute({ kind: "bot", agentId: route.agentId, taskId: null, draftThread: false });
+  } else {
+    setRoute({ kind: "home" });
+  }
+});
 settingsBtn.addEventListener("click", () =>
   setRoute(route.kind === "settings" ? { kind: "home" } : { kind: "settings" }),
 );
 bannerSettingsBtn.addEventListener("click", () => setRoute({ kind: "settings" }));
+
+pendingSignInApproveBtn.addEventListener("click", () => {
+  disconnectedCredentials = null;
+  lastConnectedCredentials = "";
+  void chrome.runtime.sendMessage({ type: "approvePendingSignIn" }).then(() => {
+    settingsHydrated = false;
+    void hydrateStorage();
+  });
+});
+
+pendingSignInDismissBtn.addEventListener("click", () => {
+  void chrome.runtime.sendMessage({ type: "dismissPendingSignIn" }).then(() => {
+    void hydrateStorage();
+  });
+});
+
+homeNewBotBtn.addEventListener("click", () => setRoute({ kind: "new-bot" }));
+homeNewChannelBtn.addEventListener("click", () => setRoute({ kind: "new-channel" }));
 
 outboxHead.addEventListener("click", () => {
   outboxExpanded = !outboxExpanded;
@@ -925,6 +1482,19 @@ homeSearchForm.addEventListener("submit", (event) => {
   }
 });
 
+// Channel composer & attachments.
+channelAttachBtn.addEventListener("click", () => channelFileInput.click());
+channelFileInput.addEventListener("change", () => {
+  const files = channelFileInput.files ? Array.from(channelFileInput.files) : [];
+  channelFileInput.value = "";
+  addComposerFiles("channel", files);
+});
+channelInput.addEventListener("paste", (event) => {
+  const files = extractClipboardFiles(event.clipboardData);
+  if (files.length === 0) return;
+  event.preventDefault();
+  addComposerFiles("channel", files);
+});
 channelInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
@@ -935,29 +1505,30 @@ channelInput.addEventListener("keydown", (event) => {
 channelForm.addEventListener("submit", (event) => {
   event.preventDefault();
   if (route.kind !== "channel" || channelSending) return;
+  if (channelAttachments.some((item) => item.status === "uploading")) return;
   const text = channelInput.value.trim();
-  if (!text) return;
+  const hasReadyAttachments = channelAttachments.some((item) => item.status === "ready");
+  if (!text && !hasReadyAttachments) return;
   channelSending = true;
-  channelError.textContent = "";
-  channelError.classList.add("hidden");
+  showInlineError(channelError, "");
   renderChannelView();
   const channelId = route.channelId;
   const recipientAgentId = channelRecipient.value || null;
+  const attachments = takeReadyAttachments("channel");
   void rpc
     .call("openbot.channel.send", {
       channelId,
       text,
       recipientAgentId,
       replyToMessageId: null,
-      attachments: [],
+      attachments,
     })
     .then(
       () => {
         channelInput.value = "";
       },
       (error: unknown) => {
-        channelError.textContent = error instanceof Error ? error.message : String(error);
-        channelError.classList.remove("hidden");
+        showInlineError(channelError, error instanceof Error ? error.message : String(error));
       },
     )
     .finally(() => {
@@ -966,6 +1537,7 @@ channelForm.addEventListener("submit", (event) => {
     });
 });
 
+// Bot composer & attachments.
 botThreadSelect.addEventListener("change", () => {
   if (route.kind !== "bot") return;
   const selected = botThreadSelect.value;
@@ -983,6 +1555,11 @@ botNewThreadBtn.addEventListener("click", () => {
   botInput.focus();
 });
 
+botSettingsBtn.addEventListener("click", () => {
+  if (route.kind !== "bot") return;
+  setRoute({ kind: "bot-settings", agentId: route.agentId });
+});
+
 botStopTaskBtn.addEventListener("click", () => {
   if (route.kind !== "bot" || !route.taskId) return;
   void rpc
@@ -992,11 +1569,22 @@ botStopTaskBtn.addEventListener("click", () => {
       taskId: route.taskId,
     })
     .catch((error: unknown) => {
-      botError.textContent = error instanceof Error ? error.message : String(error);
-      botError.classList.remove("hidden");
+      showInlineError(botError, error instanceof Error ? error.message : String(error));
     });
 });
 
+botAttachBtn.addEventListener("click", () => botFileInput.click());
+botFileInput.addEventListener("change", () => {
+  const files = botFileInput.files ? Array.from(botFileInput.files) : [];
+  botFileInput.value = "";
+  addComposerFiles("bot", files);
+});
+botInput.addEventListener("paste", (event) => {
+  const files = extractClipboardFiles(event.clipboardData);
+  if (files.length === 0) return;
+  event.preventDefault();
+  addComposerFiles("bot", files);
+});
 botInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
@@ -1007,31 +1595,37 @@ botInput.addEventListener("keydown", (event) => {
 botForm.addEventListener("submit", (event) => {
   event.preventDefault();
   if (route.kind !== "bot" || botSending) return;
+  if (botAttachments.some((item) => item.status === "uploading")) return;
   const text = botInput.value.trim();
-  if (!text) return;
+  const hasReadyAttachments = botAttachments.some((item) => item.status === "ready");
+  if (!text && !hasReadyAttachments) return;
   botSending = true;
-  botError.textContent = "";
-  botError.classList.add("hidden");
+  showInlineError(botError, "");
   renderBotView();
 
   const agentId = route.agentId;
   const existingTaskId = route.draftThread ? null : route.taskId;
   const clientMessageId = crypto.randomUUID();
+  const attachments = takeReadyAttachments("bot");
+  const effectiveText =
+    text || `Attached: ${attachments.map((item) => item.name).join(", ") || "file"}`;
 
   const action = existingTaskId
     ? {
         _tag: "message",
         agentId,
         taskId: existingTaskId,
-        text,
+        text: effectiveText,
+        ...(attachments.length > 0 ? { attachments } : {}),
         clientMessageId,
         idempotencyKey: clientMessageId,
       }
     : {
         _tag: "start",
         agentId,
-        brief: text,
+        brief: effectiveText,
         origin: "user",
+        ...(attachments.length > 0 ? { attachments } : {}),
         clientMessageId,
         idempotencyKey: clientMessageId,
       };
@@ -1050,14 +1644,179 @@ botForm.addEventListener("submit", (event) => {
         }
       },
       (error: unknown) => {
-        botError.textContent = error instanceof Error ? error.message : String(error);
-        botError.classList.remove("hidden");
+        showInlineError(botError, error instanceof Error ? error.message : String(error));
       },
     )
     .finally(() => {
       botSending = false;
       renderBotView();
     });
+});
+
+// New Bot view handlers.
+newBotName.addEventListener("input", () => renderNewBotView());
+newBotCancelBtn.addEventListener("click", () => setRoute({ kind: "home" }));
+newBotForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (newBotBusy) return;
+  const built = buildCreateBotPayload({
+    name: newBotName.value,
+    title: newBotTitle.value,
+    duties: newBotDuties.value,
+    avatarHue: newBotHue,
+    runtimeMode: newBotRuntimeMode.value as BotRuntimeMode,
+  });
+  if (!built.ok) {
+    showInlineError(newBotError, built.error);
+    return;
+  }
+  newBotBusy = true;
+  showInlineError(newBotError, "");
+  renderNewBotView();
+  void rpc
+    .call("openbot.bots.create", built.payload)
+    .then(
+      (created) => {
+        const createdId = isDynamicRecord(created) && isString(created.id) ? created.id : "";
+        if (createdId) {
+          setRoute({ kind: "bot", agentId: createdId, taskId: null, draftThread: true });
+        } else {
+          setRoute({ kind: "home" });
+        }
+      },
+      (error: unknown) => {
+        showInlineError(newBotError, error instanceof Error ? error.message : String(error));
+      },
+    )
+    .finally(() => {
+      newBotBusy = false;
+      renderNewBotView();
+    });
+});
+
+// New Channel view handlers.
+newChannelName.addEventListener("input", () => renderNewChannelView());
+newChannelMemberSearch.addEventListener("input", () => renderNewChannelView());
+newChannelCancelBtn.addEventListener("click", () => setRoute({ kind: "home" }));
+newChannelForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (newChannelBusy) return;
+  const built = buildCreateChannelPayload({
+    name: newChannelName.value,
+    title: newChannelTitle.value,
+    instructions: newChannelInstructions.value,
+    memberIds: [...newChannelSelectedMemberIds],
+    leadAgentId: newChannelLead.value || null,
+  });
+  if (!built.ok) {
+    showInlineError(newChannelError, built.error);
+    return;
+  }
+  newChannelBusy = true;
+  showInlineError(newChannelError, "");
+  renderNewChannelView();
+  void rpc
+    .call("openbot.channel.save", built.payload)
+    .then(
+      (created) => {
+        const channelId = isDynamicRecord(created) && isString(created.id) ? created.id : "";
+        if (channelId) {
+          setRoute({ kind: "channel", channelId });
+        } else {
+          setRoute({ kind: "home" });
+        }
+      },
+      (error: unknown) => {
+        showInlineError(newChannelError, error instanceof Error ? error.message : String(error));
+      },
+    )
+    .finally(() => {
+      newChannelBusy = false;
+      renderNewChannelView();
+    });
+});
+
+// Bot Settings view handlers.
+botSettingsName.addEventListener("input", () => renderBotSettingsView());
+botSettingsCancelBtn.addEventListener("click", () => {
+  if (route.kind === "bot-settings") {
+    setRoute({ kind: "bot", agentId: route.agentId, taskId: null, draftThread: false });
+  } else {
+    setRoute({ kind: "home" });
+  }
+});
+botSettingsForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (route.kind !== "bot-settings" || botSettingsBusy) return;
+  const agentId = route.agentId;
+  const parsedTaskLimit = Number(botSettingsTaskLimit.value);
+  const taskLimit: BotTaskLimit | null =
+    parsedTaskLimit === 1 || parsedTaskLimit === 2 || parsedTaskLimit === 3 || parsedTaskLimit === 4
+      ? parsedTaskLimit
+      : null;
+  const busyMessageMode: BotBusyMessageMode | null =
+    botSettingsBusyMode.value === "queue" || botSettingsBusyMode.value === "steer"
+      ? botSettingsBusyMode.value
+      : null;
+
+  const built = buildUpdateBotPayload({
+    botId: agentId,
+    name: botSettingsName.value,
+    title: botSettingsTitle.value,
+    avatarHue: botSettingsHue,
+    runtimeMode: botSettingsRuntimeMode.value as BotRuntimeMode,
+    access: botSettingsAccess.value as BotAccessMode,
+    busyMessageMode,
+    taskLimit,
+    fastMode: botSettingsFastMode.checked,
+  });
+  if (!built.ok) {
+    showInlineError(botSettingsError, built.error);
+    return;
+  }
+
+  botSettingsBusy = true;
+  showInlineError(botSettingsError, "");
+  renderBotSettingsView();
+
+  const instructionsChanged =
+    botSettingsInstructionsLoaded &&
+    botSettingsInstructions.value !== botSettingsExpectedInstructions;
+
+  void (async () => {
+    await rpc.call("openbot.bots.update", built.payload);
+    if (instructionsChanged) {
+      const saved = await rpc.call("openbot.bots.saveInstructions", {
+        botId: agentId,
+        text: botSettingsInstructions.value,
+        expected: botSettingsExpectedInstructions,
+      });
+      if (isDynamicRecord(saved) && isString(saved.text)) {
+        botSettingsExpectedInstructions = saved.text;
+      }
+    }
+    setRoute({ kind: "bot", agentId, taskId: null, draftThread: false });
+  })()
+    .catch((error: unknown) => {
+      showInlineError(botSettingsError, error instanceof Error ? error.message : String(error));
+    })
+    .finally(() => {
+      botSettingsBusy = false;
+      renderBotSettingsView();
+    });
+});
+
+// Settings view handlers.
+settingsCopyExtIdBtn.addEventListener("click", () => {
+  void navigator.clipboard
+    .writeText(chrome.runtime.id)
+    .then(() => {
+      settingsCopyExtIdBtn.textContent = "Copied";
+      window.setTimeout(() => {
+        settingsCopyExtIdBtn.textContent = "Copy ID";
+      }, 1_500);
+    })
+    .catch(() => undefined);
 });
 
 settingsToggleToken.addEventListener("click", () => {
@@ -1183,7 +1942,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
     ASKS_KEY in changes ||
     SITES_KEY in changes ||
     OUTBOX_KEY in changes ||
-    X_RULES_KEY in changes
+    X_RULES_KEY in changes ||
+    PENDING_SIGN_IN_KEY in changes
   ) {
     void hydrateStorage();
   }
@@ -1198,6 +1958,8 @@ window.setInterval(() => {
 
 window.addEventListener("pagehide", () => {
   closed = true;
+  channelAttachments = clearAttachments(channelAttachments, true);
+  botAttachments = clearAttachments(botAttachments, true);
   unsubscribeChannel?.();
   rpc.dispose();
 });

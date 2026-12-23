@@ -83,6 +83,10 @@ declare namespace chrome {
       addListener(listener: MessageListener): void;
       removeListener(listener: MessageListener): void;
     };
+    const onMessageExternal: {
+      addListener(listener: MessageListener): void;
+      removeListener(listener: MessageListener): void;
+    };
     const onStartup: { addListener(listener: () => void): void };
     const onInstalled: {
       addListener(listener: (details: { reason: string; previousVersion?: string }) => void): void;

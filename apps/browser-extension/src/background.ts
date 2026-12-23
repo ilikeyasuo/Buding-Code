@@ -8,6 +8,14 @@ import {
   xPageRulesHash,
 } from "../../../packages/contracts/src/openbotBrowserExtensionX.ts";
 import { ClientBrowserBridge } from "./bridge.ts";
+import {
+  EXTERNAL_PING_TYPE,
+  clearPendingExternalSignIn,
+  decodeExternalExtensionRequest,
+  isAllowedExternalSignInOrigin,
+  readPendingExternalSignIn,
+  writePendingExternalSignIn,
+} from "./external-auth.ts";
 import { ASK_CHOICES, type AskChoice, isBoolean, isDynamicRecord, isString } from "./protocol.ts";
 import {
   X_LABELS_KEY,
@@ -493,7 +501,104 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       );
       return true;
     }
+    case "approvePendingSignIn": {
+      void (async () => {
+        const pending = await readPendingExternalSignIn();
+        if (!pending) {
+          sendResponse({ ok: false, error: "No pending sign-in request." });
+          return;
+        }
+        await clearPendingExternalSignIn();
+        await bridge.connect({
+          serverUrl: pending.serverUrl,
+          authToken: pending.authToken,
+          sharingEnabled: pending.sharingEnabled,
+        });
+        void remoteRules(true).catch(() => undefined);
+        sendResponse({ ok: true });
+      })().catch((error: unknown) =>
+        sendResponse({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return true;
+    }
+    case "dismissPendingSignIn": {
+      void clearPendingExternalSignIn().then(
+        () => sendResponse({ ok: true }),
+        (error: unknown) =>
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      );
+      return true;
+    }
     default:
       return undefined;
   }
+});
+
+chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
+  const decoded = decodeExternalExtensionRequest(message, sender);
+  if (!decoded.ok) {
+    sendResponse({ ok: false, error: decoded.error });
+    return undefined;
+  }
+
+  const request = decoded.request;
+  if (request.type === EXTERNAL_PING_TYPE) {
+    void readConfig().then(
+      (config) => {
+        const connected = Boolean(config.serverUrl && config.authToken);
+        const revealServerUrl =
+          connected && isAllowedExternalSignInOrigin(request.senderOrigin, config.serverUrl);
+        sendResponse({
+          ok: true,
+          extensionId: chrome.runtime.id,
+          version: chrome.runtime.getManifest().version,
+          connected,
+          ...(revealServerUrl ? { serverUrl: config.serverUrl } : {}),
+        });
+      },
+      () => sendResponse({ ok: false, error: "Failed to read extension status." }),
+    );
+    return true;
+  }
+
+  void (async () => {
+    const existing = await readConfig();
+    const sharingEnabled = request.sharingEnabled ?? existing.sharingEnabled;
+    const switchingServer =
+      Boolean(existing.serverUrl && existing.authToken) && existing.serverUrl !== request.serverUrl;
+
+    if (switchingServer) {
+      await writePendingExternalSignIn({
+        senderOrigin: request.senderOrigin,
+        serverUrl: request.serverUrl,
+        authToken: request.authToken,
+        sharingEnabled,
+        receivedAt: Date.now(),
+      });
+      await openSidePanel(sender.tab?.windowId);
+      sendResponse({ ok: true, status: "pending-approval" });
+      return;
+    }
+
+    await clearPendingExternalSignIn();
+    await bridge.connect({
+      serverUrl: request.serverUrl,
+      authToken: request.authToken,
+      sharingEnabled,
+    });
+    void remoteRules(true).catch(() => undefined);
+    sendResponse({ ok: true, status: "connected" });
+  })().catch((error: unknown) =>
+    sendResponse({
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    }),
+  );
+  return true;
 });

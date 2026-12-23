@@ -11,6 +11,11 @@ export interface RpcBotSummary {
   readonly avatarHue: number | null;
   readonly avatarColor?: string | null;
   readonly chatColor?: string | null;
+  readonly runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+  readonly access?: "full" | "workspace";
+  readonly taskLimit?: 1 | 2 | 3 | 4 | null;
+  readonly busyMessageMode?: "queue" | "steer" | null;
+  readonly fastMode?: boolean;
   readonly hiddenAt?: string | null;
   readonly marketplaceSource?: { readonly listingId?: string } | null;
 }
@@ -156,6 +161,29 @@ export function decodeBotList(value: unknown): RpcBotSummary[] {
   return value.bots.flatMap((entry): RpcBotSummary[] => {
     if (!isDynamicRecord(entry) || !isString(entry.id) || !isString(entry.name)) return [];
     const ms = isDynamicRecord(entry.marketplaceSource) ? entry.marketplaceSource : null;
+    const runtimeMode =
+      entry.runtimeMode === "approval-required" ||
+      entry.runtimeMode === "auto-accept-edits" ||
+      entry.runtimeMode === "auto" ||
+      entry.runtimeMode === "full-access"
+        ? entry.runtimeMode
+        : undefined;
+    const access =
+      entry.access === "full" || entry.access === "workspace" ? entry.access : undefined;
+    const taskLimit =
+      entry.taskLimit === 1 ||
+      entry.taskLimit === 2 ||
+      entry.taskLimit === 3 ||
+      entry.taskLimit === 4 ||
+      entry.taskLimit === null
+        ? entry.taskLimit
+        : undefined;
+    const busyMessageMode =
+      entry.busyMessageMode === "queue" ||
+      entry.busyMessageMode === "steer" ||
+      entry.busyMessageMode === null
+        ? entry.busyMessageMode
+        : undefined;
     return [
       {
         id: entry.id,
@@ -165,6 +193,11 @@ export function decodeBotList(value: unknown): RpcBotSummary[] {
         avatarHue: isNumber(entry.avatarHue) ? entry.avatarHue : null,
         ...(isString(entry.avatarColor) ? { avatarColor: entry.avatarColor } : {}),
         ...(isString(entry.chatColor) ? { chatColor: entry.chatColor } : {}),
+        ...(runtimeMode !== undefined ? { runtimeMode } : {}),
+        ...(access !== undefined ? { access } : {}),
+        ...(taskLimit !== undefined ? { taskLimit } : {}),
+        ...(busyMessageMode !== undefined ? { busyMessageMode } : {}),
+        ...(isBoolean(entry.fastMode) ? { fastMode: entry.fastMode } : {}),
         ...(isString(entry.hiddenAt) ? { hiddenAt: entry.hiddenAt } : {}),
         ...(ms && isString(ms.listingId) ? { marketplaceSource: { listingId: ms.listingId } } : {}),
       },

@@ -22,6 +22,34 @@
         </button>
       </header>
 
+      <section
+        id="sp-pending-signin"
+        class="sp-pending-signin hidden"
+        role="alert"
+        aria-label="Pending web sign-in request"
+      >
+        <div class="sp-pending-signin-text">
+          <strong id="sp-pending-signin-title">One-click sign-in request</strong>
+          <span id="sp-pending-signin-detail" class="sp-muted-note"></span>
+        </div>
+        <div class="sp-row">
+          <button
+            id="sp-pending-signin-dismiss"
+            type="button"
+            class="sp-btn sp-btn-secondary sp-btn-sm"
+          >
+            Dismiss
+          </button>
+          <button
+            id="sp-pending-signin-approve"
+            type="button"
+            class="sp-btn sp-btn-primary sp-btn-sm"
+          >
+            Approve &amp; Connect
+          </button>
+        </div>
+      </section>
+
       <section id="sp-asks" class="sp-asks hidden" aria-label="Pending browser approvals">
         <div class="sp-asks-title">Pending Chrome Approvals</div>
         <div id="sp-asks-list" class="sp-stack"></div>
@@ -58,12 +86,32 @@
           </div>
 
           <div id="home-channels-section" class="sp-section">
-            <h2 class="sp-section-title">Channels</h2>
+            <div class="sp-section-head">
+              <h2 class="sp-section-title">Channels</h2>
+              <button
+                id="home-new-channel"
+                type="button"
+                class="sp-btn sp-btn-ghost sp-btn-sm"
+                title="Create channel"
+              >
+                + New
+              </button>
+            </div>
             <ul id="home-channels" class="sp-list"></ul>
           </div>
 
           <div id="home-bots-section" class="sp-section">
-            <h2 class="sp-section-title">Agents</h2>
+            <div class="sp-section-head">
+              <h2 class="sp-section-title">Agents</h2>
+              <button
+                id="home-new-bot"
+                type="button"
+                class="sp-btn sp-btn-ghost sp-btn-sm"
+                title="Create agent"
+              >
+                + New
+              </button>
+            </div>
             <ul id="home-bots" class="sp-list"></ul>
           </div>
         </div>
@@ -91,12 +139,27 @@
         </div>
         <div id="channel-messages" class="sp-messages" aria-live="polite"></div>
         <div id="channel-error" class="sp-inline-error hidden" role="alert"></div>
+        <div
+          id="channel-attachments"
+          class="sp-attachments hidden"
+          aria-label="Attached files"
+        ></div>
         <form id="channel-form" class="sp-composer">
+          <input id="channel-file-input" type="file" multiple class="hidden" />
+          <button
+            id="channel-attach-btn"
+            type="button"
+            class="sp-icon-btn"
+            aria-label="Attach files or images"
+            title="Attach files or images (or paste)"
+          >
+            +
+          </button>
           <textarea
             id="channel-input"
             class="sp-textarea"
             rows="1"
-            placeholder="Message channel…"
+            placeholder="Message channel… (paste or attach files)"
           ></textarea>
           <button id="channel-send" type="submit" class="sp-btn sp-btn-primary">Send</button>
         </form>
@@ -113,6 +176,15 @@
           <button id="bot-new-thread" type="button" class="sp-btn sp-btn-secondary sp-btn-sm">
             + New
           </button>
+          <button
+            id="bot-settings-btn"
+            type="button"
+            class="sp-icon-btn"
+            aria-label="Agent settings"
+            title="Agent settings"
+          >
+            &#9881;
+          </button>
           <button id="bot-stop-task" type="button" class="sp-btn sp-btn-danger sp-btn-sm hidden">
             Stop
           </button>
@@ -120,20 +192,279 @@
         <div id="bot-progress" class="sp-progress hidden"></div>
         <div id="bot-messages" class="sp-messages" aria-live="polite"></div>
         <div id="bot-error" class="sp-inline-error hidden" role="alert"></div>
+        <div id="bot-attachments" class="sp-attachments hidden" aria-label="Attached files"></div>
         <form id="bot-form" class="sp-composer">
+          <input id="bot-file-input" type="file" multiple class="hidden" />
+          <button
+            id="bot-attach-btn"
+            type="button"
+            class="sp-icon-btn"
+            aria-label="Attach files or images"
+            title="Attach files or images (or paste)"
+          >
+            +
+          </button>
           <textarea
             id="bot-input"
             class="sp-textarea"
             rows="1"
-            placeholder="Message agent…"
+            placeholder="Message agent… (paste or attach files)"
           ></textarea>
           <button id="bot-send" type="submit" class="sp-btn sp-btn-primary">Send</button>
+        </form>
+      </section>
+
+      <!-- New Bot View -->
+      <section id="view-new-bot" class="sp-view hidden">
+        <form id="new-bot-form" class="sp-form-view">
+          <div class="sp-scroll">
+            <div id="new-bot-error" class="sp-inline-error hidden" role="alert"></div>
+            <div class="sp-card">
+              <h2 class="sp-section-title">New Agent</h2>
+              <label class="sp-field">
+                <span>Name</span>
+                <input
+                  id="new-bot-name"
+                  class="sp-input"
+                  type="text"
+                  maxlength="80"
+                  placeholder="e.g. Atlas"
+                  required
+                />
+              </label>
+              <label class="sp-field">
+                <span>Role / Title</span>
+                <input
+                  id="new-bot-title"
+                  class="sp-input"
+                  type="text"
+                  maxlength="120"
+                  placeholder="e.g. Research analyst"
+                />
+              </label>
+              <label class="sp-field">
+                <span>Duties &amp; Instructions</span>
+                <textarea
+                  id="new-bot-duties"
+                  class="sp-textarea sp-textarea-tall"
+                  rows="4"
+                  placeholder="Describe what this agent should help with…"
+                ></textarea>
+              </label>
+              <div class="sp-field">
+                <span>Avatar Color</span>
+                <div
+                  id="new-bot-hues"
+                  class="sp-hue-grid"
+                  role="radiogroup"
+                  aria-label="Avatar color"
+                ></div>
+              </div>
+              <label class="sp-field">
+                <span>Runtime Permissions</span>
+                <select id="new-bot-runtime-mode" class="sp-select">
+                  <option value="full-access">Full access</option>
+                  <option value="auto">Auto</option>
+                  <option value="auto-accept-edits">Auto-accept edits</option>
+                  <option value="approval-required">Approval required</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="sp-form-footer">
+            <button id="new-bot-cancel" type="button" class="sp-btn sp-btn-secondary">
+              Cancel
+            </button>
+            <button id="new-bot-submit" type="submit" class="sp-btn sp-btn-primary sp-grow">
+              Create Agent
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <!-- New Channel View -->
+      <section id="view-new-channel" class="sp-view hidden">
+        <form id="new-channel-form" class="sp-form-view">
+          <div class="sp-scroll">
+            <div id="new-channel-error" class="sp-inline-error hidden" role="alert"></div>
+            <div class="sp-card">
+              <h2 class="sp-section-title">New Channel</h2>
+              <label class="sp-field">
+                <span>Channel Name</span>
+                <input
+                  id="new-channel-name"
+                  class="sp-input"
+                  type="text"
+                  maxlength="80"
+                  placeholder="e.g. product-ops"
+                  required
+                />
+              </label>
+              <label class="sp-field">
+                <span>Topic / Title</span>
+                <input
+                  id="new-channel-title"
+                  class="sp-input"
+                  type="text"
+                  maxlength="120"
+                  placeholder="Optional channel summary"
+                />
+              </label>
+              <label class="sp-field">
+                <span>Channel Instructions</span>
+                <textarea
+                  id="new-channel-instructions"
+                  class="sp-textarea sp-textarea-tall"
+                  rows="3"
+                  placeholder="Optional shared context for agents in this channel…"
+                ></textarea>
+              </label>
+            </div>
+
+            <div class="sp-card">
+              <h2 class="sp-section-title">Members</h2>
+              <input
+                id="new-channel-member-search"
+                class="sp-input"
+                type="search"
+                placeholder="Filter agents…"
+                autocomplete="off"
+              />
+              <div id="new-channel-members" class="sp-member-list"></div>
+              <label class="sp-field">
+                <span>Lead Agent</span>
+                <select id="new-channel-lead" class="sp-select"></select>
+              </label>
+            </div>
+          </div>
+          <div class="sp-form-footer">
+            <button id="new-channel-cancel" type="button" class="sp-btn sp-btn-secondary">
+              Cancel
+            </button>
+            <button id="new-channel-submit" type="submit" class="sp-btn sp-btn-primary sp-grow">
+              Create Channel
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Bot Settings View -->
+      <section id="view-bot-settings" class="sp-view hidden">
+        <form id="bot-settings-form" class="sp-form-view">
+          <div class="sp-scroll">
+            <div id="bot-settings-error" class="sp-inline-error hidden" role="alert"></div>
+            <div class="sp-card">
+              <h2 class="sp-section-title">Profile</h2>
+              <label class="sp-field">
+                <span>Name</span>
+                <input
+                  id="bot-settings-name"
+                  class="sp-input"
+                  type="text"
+                  maxlength="80"
+                  required
+                />
+              </label>
+              <label class="sp-field">
+                <span>Role / Title</span>
+                <input id="bot-settings-title" class="sp-input" type="text" maxlength="120" />
+              </label>
+              <div class="sp-field">
+                <span>Avatar Color</span>
+                <div
+                  id="bot-settings-hues"
+                  class="sp-hue-grid"
+                  role="radiogroup"
+                  aria-label="Avatar color"
+                ></div>
+              </div>
+            </div>
+
+            <div class="sp-card">
+              <h2 class="sp-section-title">Behavior &amp; Permissions</h2>
+              <label class="sp-field">
+                <span>Runtime Mode</span>
+                <select id="bot-settings-runtime-mode" class="sp-select">
+                  <option value="full-access">Full access</option>
+                  <option value="auto">Auto</option>
+                  <option value="auto-accept-edits">Auto-accept edits</option>
+                  <option value="approval-required">Approval required</option>
+                </select>
+              </label>
+              <label class="sp-field">
+                <span>File Access</span>
+                <select id="bot-settings-access" class="sp-select">
+                  <option value="full">Full access</option>
+                  <option value="workspace">Workspace only</option>
+                </select>
+              </label>
+              <label class="sp-field">
+                <span>While Busy</span>
+                <select id="bot-settings-busy-mode" class="sp-select">
+                  <option value="">Host default</option>
+                  <option value="queue">Queue follow-ups</option>
+                  <option value="steer">Steer active turn</option>
+                </select>
+              </label>
+              <label class="sp-field">
+                <span>Concurrent Tasks</span>
+                <select id="bot-settings-task-limit" class="sp-select">
+                  <option value="">Host default</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                </select>
+              </label>
+              <label class="sp-checkbox-row">
+                <input id="bot-settings-fast-mode" type="checkbox" />
+                <span>Fast mode</span>
+              </label>
+            </div>
+
+            <div class="sp-card">
+              <h2 class="sp-section-title">Standing Instructions</h2>
+              <p id="bot-settings-instructions-meta" class="sp-muted-note">Loading…</p>
+              <textarea
+                id="bot-settings-instructions"
+                class="sp-textarea sp-textarea-tall"
+                rows="6"
+                placeholder="Agent instructions…"
+              ></textarea>
+            </div>
+          </div>
+          <div class="sp-form-footer">
+            <button id="bot-settings-cancel" type="button" class="sp-btn sp-btn-secondary">
+              Back
+            </button>
+            <button id="bot-settings-submit" type="submit" class="sp-btn sp-btn-primary sp-grow">
+              Save Changes
+            </button>
+          </div>
         </form>
       </section>
 
       <!-- Settings View -->
       <section id="view-settings" class="sp-view hidden">
         <div class="sp-scroll sp-settings-body">
+          <div class="sp-card">
+            <div class="sp-row sp-between">
+              <h2 class="sp-section-title">One-Click Web Sign-In</h2>
+              <button
+                id="settings-copy-ext-id"
+                type="button"
+                class="sp-btn sp-btn-secondary sp-btn-sm"
+              >
+                Copy ID
+              </button>
+            </div>
+            <p class="sp-muted-note">
+              Open Bud Code in Chrome (<code>app.t3.codes</code> or <code>localhost</code>) to pair
+              this extension in one click via <code>externally_connectable</code>.
+            </p>
+            <p id="settings-ext-id" class="sp-muted-note sp-mono"></p>
+          </div>
+
           <div class="sp-card">
             <h2 class="sp-section-title">Buding-Code Server</h2>
             <form id="settings-config-form" class="sp-stack">

@@ -1,5 +1,28 @@
 import { describe, expect, it } from "vite-plus/test";
 import { X_AGENT_LISTING_ID } from "../../../packages/contracts/src/openbotBrowserExtensionX.ts";
+import {
+  MAX_COMPOSER_ATTACHMENTS,
+  MAX_FILE_ATTACHMENT_BYTES,
+  MAX_IMAGE_ATTACHMENT_BYTES,
+  decodeAttachmentUploadUrlResponse,
+  formatAttachmentSize,
+  normalizeAttachmentFileName,
+  toChatAttachmentPayload,
+  uploadComposerAttachment,
+  validateComposerAttachment,
+} from "./attachments.ts";
+import {
+  EXTERNAL_PING_TYPE,
+  EXTERNAL_SIGN_IN_TYPE,
+  clearPendingExternalSignIn,
+  decodeExternalExtensionRequest,
+  extractSenderOrigin,
+  isAllowedExternalSignInOrigin,
+  isLoopbackOrigin,
+  isTrustedWebOrigin,
+  readPendingExternalSignIn,
+  writePendingExternalSignIn,
+} from "./external-auth.ts";
 import { decodeCommand, decodePendingCommand } from "./protocol.ts";
 import { readAsks, writeAsks } from "./storage.ts";
 import {
@@ -16,6 +39,9 @@ import {
 } from "./rpc-client.ts";
 import {
   activeChannelWorkerNames,
+  buildCreateBotPayload,
+  buildCreateChannelPayload,
+  buildUpdateBotPayload,
   filterBotsForQuery,
   filterChannelsForQuery,
   formatOutboxAge,
@@ -650,5 +676,403 @@ describe("browser-extension sidepanel state helpers", () => {
     ).toBe("Next retry in 1:15");
     expect(formatOutboxAge(SAMPLE_TIME - 5 * 60_000, SAMPLE_TIME)).toBe("5m");
     expect(formatOutboxAge(SAMPLE_TIME - 3 * 60 * 60_000, SAMPLE_TIME)).toBe("3h");
+  });
+});
+
+describe("browser-extension attachments", () => {
+  it("validates image and file attachment limits, normalizes names, and formats sizes", () => {
+    expect(normalizeAttachmentFileName("", "image/png")).toBe("image.png");
+    expect(normalizeAttachmentFileName("", "application/pdf")).toBe("attachment.bin");
+    expect(formatAttachmentSize(512)).toBe("512 B");
+    expect(formatAttachmentSize(2048)).toBe("2.0 KB");
+    expect(formatAttachmentSize(3 * 1024 * 1024)).toBe("3.0 MB");
+
+    expect(
+      validateComposerAttachment({ name: "shot.png", type: "image/png", size: 4096 }, 0),
+    ).toEqual({
+      ok: true,
+      type: "image",
+      name: "shot.png",
+      mimeType: "image/png",
+      sizeBytes: 4096,
+    });
+
+    expect(
+      validateComposerAttachment({ name: "report.pdf", type: "application/pdf", size: 1200 }, 2),
+    ).toEqual({
+      ok: true,
+      type: "file",
+      name: "report.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 1200,
+    });
+
+    expect(
+      validateComposerAttachment(
+        { name: "huge.png", type: "image/png", size: MAX_IMAGE_ATTACHMENT_BYTES + 1 },
+        0,
+      ),
+    ).toMatchObject({ ok: false });
+
+    expect(
+      validateComposerAttachment(
+        { name: "huge.zip", type: "application/zip", size: MAX_FILE_ATTACHMENT_BYTES + 1 },
+        0,
+      ),
+    ).toMatchObject({ ok: false });
+
+    expect(
+      validateComposerAttachment({ name: "empty.txt", type: "text/plain", size: 0 }, 0),
+    ).toMatchObject({ ok: false });
+
+    expect(
+      validateComposerAttachment(
+        { name: "extra.png", type: "image/png", size: 100 },
+        MAX_COMPOSER_ATTACHMENTS,
+      ),
+    ).toMatchObject({ ok: false });
+
+    expect(
+      toChatAttachmentPayload({
+        id: "att-1",
+        type: "image",
+        name: "shot.png",
+        mimeType: "image/png",
+        sizeBytes: 4096,
+      }),
+    ).toEqual({
+      id: "att-1",
+      type: "image",
+      name: "shot.png",
+      mimeType: "image/png",
+      sizeBytes: 4096,
+    });
+    expect(
+      toChatAttachmentPayload({
+        id: null,
+        type: "file",
+        name: "pending.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 10,
+      }),
+    ).toBeNull();
+  });
+
+  it("uploads composer attachments via attachments.createUploadUrl and POSTs bytes", async () => {
+    expect(
+      decodeAttachmentUploadUrlResponse({
+        attachmentId: "pending-1",
+        relativeUrl: "/api/attachments/upload/abc.sig",
+        expiresAt: SAMPLE_TIME + 60_000,
+      }),
+    ).toMatchObject({ attachmentId: "pending-1" });
+    expect(
+      decodeAttachmentUploadUrlResponse({
+        attachmentId: "pending-1",
+        relativeUrl: "https://evil.example/upload",
+        expiresAt: SAMPLE_TIME + 60_000,
+      }),
+    ).toBeNull();
+
+    const rpcCalls: Array<{ tag: string; payload: unknown }> = [];
+    const fetchCalls: Array<{ url: string; method: string; contentType: string | null }> = [];
+    const blob = new Blob(["hello"], { type: "text/plain" });
+    const file = Object.assign(blob, { name: "notes.txt" });
+    const validated = validateComposerAttachment(
+      { name: "notes.txt", type: "text/plain", size: 5 },
+      0,
+    );
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    const uploaded = await uploadComposerAttachment({
+      file,
+      validated,
+      serverUrl: "http://localhost:3773/",
+      rpcCall: async (tag, payload) => {
+        rpcCalls.push({ tag, payload });
+        return {
+          attachmentId: "pending-notes-1",
+          relativeUrl: "/api/attachments/upload/tok.sig",
+          expiresAt: SAMPLE_TIME + 60_000,
+        };
+      },
+      fetchImpl: (async (url, init) => {
+        fetchCalls.push({
+          url: String(url),
+          method: init?.method ?? "GET",
+          contentType: new Headers(init?.headers).get("content-type"),
+        });
+        return new Response(null, { status: 204 });
+      }) as typeof fetch,
+    });
+
+    expect(rpcCalls).toEqual([
+      {
+        tag: "attachments.createUploadUrl",
+        payload: {
+          type: "file",
+          name: "notes.txt",
+          mimeType: "text/plain",
+          sizeBytes: 5,
+        },
+      },
+    ]);
+    expect(fetchCalls).toEqual([
+      {
+        url: "http://localhost:3773/api/attachments/upload/tok.sig",
+        method: "POST",
+        contentType: "text/plain",
+      },
+    ]);
+    expect(uploaded).toEqual({
+      type: "file",
+      id: "pending-notes-1",
+      name: "notes.txt",
+      mimeType: "text/plain",
+      sizeBytes: 5,
+    });
+  });
+});
+
+describe("browser-extension create & settings RPC payloads", () => {
+  it("builds and validates create-bot, update-bot, and create-channel payloads", () => {
+    expect(
+      buildCreateBotPayload({
+        name: "  Atlas  ",
+        title: "  Researcher ",
+        duties: "Summarize papers",
+        avatarHue: 215,
+        runtimeMode: "full-access",
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        name: "Atlas",
+        title: "Researcher",
+        duties: "Summarize papers",
+        avatarHue: 215,
+        runtimeMode: "full-access",
+      },
+    });
+    expect(
+      buildCreateBotPayload({
+        name: "   ",
+        title: "",
+        duties: "",
+        avatarHue: null,
+        runtimeMode: "auto",
+      }),
+    ).toMatchObject({ ok: false });
+
+    expect(
+      buildUpdateBotPayload({
+        botId: "bot-1",
+        name: "Atlas v2",
+        title: "Senior Researcher",
+        avatarHue: 280,
+        runtimeMode: "auto-accept-edits",
+        access: "workspace",
+        busyMessageMode: "steer",
+        taskLimit: 2,
+        fastMode: true,
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        botId: "bot-1",
+        name: "Atlas v2",
+        title: "Senior Researcher",
+        avatarHue: 280,
+        runtimeMode: "auto-accept-edits",
+        access: "workspace",
+        busyMessageMode: "steer",
+        taskLimit: 2,
+        fastMode: true,
+      },
+    });
+
+    expect(
+      buildCreateChannelPayload({
+        name: "  ops-room ",
+        title: "Operations",
+        instructions: "Coordinate alerts",
+        memberIds: ["bot-1", "bot-2", "bot-1"],
+        leadAgentId: "bot-99",
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        draft: {
+          name: "ops-room",
+          title: "Operations",
+          instructions: "Coordinate alerts",
+          members: [{ agentId: "bot-1" }, { agentId: "bot-2" }],
+          leadAgentId: "bot-1",
+        },
+      },
+    });
+    expect(
+      buildCreateChannelPayload({
+        name: "empty",
+        title: "",
+        instructions: "",
+        memberIds: [],
+        leadAgentId: null,
+      }),
+    ).toMatchObject({ ok: false });
+
+    const decoded = decodeBotList({
+      bots: [
+        {
+          id: "bot-1",
+          name: "Atlas",
+          title: "Researcher",
+          avatarUrl: null,
+          avatarHue: 215,
+          runtimeMode: "auto",
+          access: "workspace",
+          taskLimit: 3,
+          busyMessageMode: "queue",
+          fastMode: true,
+        },
+      ],
+    });
+    expect(decoded[0]).toMatchObject({
+      runtimeMode: "auto",
+      access: "workspace",
+      taskLimit: 3,
+      busyMessageMode: "queue",
+      fastMode: true,
+    });
+  });
+});
+
+describe("browser-extension external sign-in validation", () => {
+  it("validates externally_connectable origins, ping, and signIn payloads", () => {
+    expect(extractSenderOrigin({ url: "https://app.t3.codes/settings" })).toBe(
+      "https://app.t3.codes",
+    );
+    expect(extractSenderOrigin({ url: "chrome-extension://abcdef/popup.html" })).toBe("");
+    expect(isTrustedWebOrigin("https://app.t3.codes")).toBe(true);
+    expect(isTrustedWebOrigin("https://staging.t3.codes")).toBe(true);
+    expect(isTrustedWebOrigin("http://app.t3.codes")).toBe(false);
+    expect(isLoopbackOrigin("http://localhost:5173")).toBe(true);
+    expect(isLoopbackOrigin("http://127.0.0.1:3773")).toBe(true);
+
+    // Trusted web origin can pair with any valid Bud Code server URL.
+    expect(isAllowedExternalSignInOrigin("https://app.t3.codes", "https://my-box.ts.net")).toBe(
+      true,
+    );
+    // Loopback web dev server can pair with loopback API server on a different port.
+    expect(isAllowedExternalSignInOrigin("http://localhost:5173", "http://127.0.0.1:3773")).toBe(
+      true,
+    );
+    // Loopback page cannot pair a remote server.
+    expect(
+      isAllowedExternalSignInOrigin("http://localhost:5173", "https://remote.example.com"),
+    ).toBe(false);
+    // Unrelated third-party origin cannot pair another host.
+    expect(isAllowedExternalSignInOrigin("https://evil.example", "http://localhost:3773")).toBe(
+      false,
+    );
+
+    expect(
+      decodeExternalExtensionRequest(
+        { type: EXTERNAL_PING_TYPE },
+        { origin: "https://app.t3.codes" },
+      ),
+    ).toEqual({
+      ok: true,
+      request: { type: EXTERNAL_PING_TYPE, senderOrigin: "https://app.t3.codes" },
+    });
+
+    expect(
+      decodeExternalExtensionRequest(
+        {
+          type: EXTERNAL_SIGN_IN_TYPE,
+          serverUrl: "http://127.0.0.1:3773/",
+          authToken: "t3_session_abc123",
+          sharingEnabled: true,
+        },
+        { origin: "http://localhost:5173" },
+      ),
+    ).toEqual({
+      ok: true,
+      request: {
+        type: EXTERNAL_SIGN_IN_TYPE,
+        senderOrigin: "http://localhost:5173",
+        serverUrl: "http://127.0.0.1:3773",
+        authToken: "t3_session_abc123",
+        sharingEnabled: true,
+      },
+    });
+
+    // Rejects whitespace in token, untrusted sender, and unknown message types.
+    expect(
+      decodeExternalExtensionRequest(
+        {
+          type: EXTERNAL_SIGN_IN_TYPE,
+          serverUrl: "http://127.0.0.1:3773",
+          authToken: "bad token with spaces",
+        },
+        { origin: "http://localhost:5173" },
+      ),
+    ).toMatchObject({ ok: false });
+
+    expect(
+      decodeExternalExtensionRequest(
+        {
+          type: EXTERNAL_SIGN_IN_TYPE,
+          serverUrl: "https://my-host.ts.net",
+          authToken: "t3_token",
+        },
+        { origin: "https://evil.example" },
+      ),
+    ).toMatchObject({ ok: false });
+
+    expect(
+      decodeExternalExtensionRequest({ type: "unknown.type" }, { origin: "https://app.t3.codes" }),
+    ).toMatchObject({ ok: false });
+  });
+
+  it("persists and expires pending external sign-in approvals in storage", async () => {
+    const store: Record<string, unknown> = {};
+    const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      storage: {
+        local: {
+          get: async (key: string) => ({ [key]: store[key] }),
+          set: async (entries: Record<string, unknown>) => {
+            Object.assign(store, entries);
+          },
+          remove: async (key: string) => {
+            delete store[key];
+          },
+        },
+      },
+    };
+    try {
+      const pending = {
+        senderOrigin: "https://app.t3.codes",
+        serverUrl: "https://my-host.ts.net",
+        authToken: "t3_tok_1",
+        sharingEnabled: true,
+        receivedAt: SAMPLE_TIME,
+      };
+      await writePendingExternalSignIn(pending);
+      await expect(readPendingExternalSignIn(SAMPLE_TIME + 60_000)).resolves.toEqual(pending);
+      // Expires after 10 minutes.
+      await expect(readPendingExternalSignIn(SAMPLE_TIME + 11 * 60_000)).resolves.toBeNull();
+      await writePendingExternalSignIn(pending);
+      await clearPendingExternalSignIn();
+      await expect(readPendingExternalSignIn(SAMPLE_TIME)).resolves.toBeNull();
+    } finally {
+      if (originalChrome === undefined) {
+        delete (globalThis as { chrome?: unknown }).chrome;
+      } else {
+        (globalThis as { chrome?: unknown }).chrome = originalChrome;
+      }
+    }
   });
 });

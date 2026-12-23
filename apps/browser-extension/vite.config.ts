@@ -3,6 +3,13 @@ import extPackage from "./package.json" with { type: "json" };
 
 const X_CONTENT_SCRIPT = "x-content.js";
 const X_PAGES = ["https://x.com/*", "https://twitter.com/*"];
+const EXTERNALLY_CONNECTABLE_MATCHES = [
+  "https://app.t3.codes/*",
+  "https://*.t3.codes/*",
+  "http://localhost/*",
+  "http://127.0.0.1/*",
+  "http://[::1]/*",
+];
 
 function budingCodeExtensionManifest(development: boolean): Plugin {
   return {
@@ -53,6 +60,9 @@ function budingCodeExtensionManifest(development: boolean): Plugin {
           "http://*/*",
           ...X_PAGES,
         ],
+        externally_connectable: {
+          matches: EXTERNALLY_CONNECTABLE_MATCHES,
+        },
         content_scripts: [
           {
             matches: [...X_PAGES, ...(development ? ["http://127.0.0.1/x-fixture/*"] : [])],
@@ -102,6 +112,7 @@ export default defineConfig(({ mode }) => {
   return {
     base: "./",
     publicDir: "public",
+    define: { __OPENBOT_X_NOTES__: JSON.stringify(development) },
     build: {
       outDir: "dist",
       emptyOutDir: true,
@@ -112,10 +123,15 @@ export default defineConfig(({ mode }) => {
           popup: "popup.html",
           sidepanel: "sidepanel.html",
           background: "src/background.ts",
+          "x-content": "src/x-content.ts",
         },
         output: {
           entryFileNames: (chunk) =>
-            chunk.name === "background" ? "background.js" : "assets/[name]-[hash].js",
+            chunk.name === "background"
+              ? "background.js"
+              : chunk.name === "x-content"
+                ? X_CONTENT_SCRIPT
+                : "assets/[name]-[hash].js",
         },
       },
     },
