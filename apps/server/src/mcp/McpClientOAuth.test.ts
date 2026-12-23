@@ -528,3 +528,52 @@ it.effect("authenticates a confidential client with Basic when the server lists 
     ]);
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
+
+it.effect(
+  "honors custom oauth.scope, invalidates grant when scope changes, and exposes mcpSignInApp",
+  () =>
+    Effect.gen(function* () {
+      const mock = yield* oauthServer();
+      const oauth = yield* McpClientOAuth.McpClientOAuth;
+      const serverWithScope = (scope: string): ResolvedMcpServer => ({
+        name: "scoped-app",
+        transport: {
+          type: "http",
+          url: mock.url,
+          headers: [],
+          oauth: {
+            clientId: "custom-client",
+            scope,
+            clientSecret: { value: "top-secret", sensitive: true },
+          },
+        },
+      });
+
+      const firstServer = serverWithScope("calendar.read mail.send");
+      const appSummary = McpClientOAuth.mcpSignInApp(firstServer);
+      assert.deepStrictEqual(appSummary, {
+        clientId: "custom-client",
+        secretSaved: true,
+        scope: "calendar.read mail.send",
+      });
+      assert.deepStrictEqual(yield* oauth.signInApp!(firstServer), appSummary);
+      assert.isNull(
+        McpClientOAuth.mcpSignInApp({
+          transport: { type: "http", url: mock.url, headers: [] },
+        }),
+      );
+
+      const { authorizationUrl } = yield* oauth.start(firstServer);
+      const parsed = new URL(authorizationUrl);
+      assert.strictEqual(parsed.searchParams.get("scope"), "calendar.read mail.send");
+
+      const redirect = new URL(parsed.searchParams.get("redirect_uri")!);
+      redirect.searchParams.set("code", "auth-code");
+      redirect.searchParams.set("state", parsed.searchParams.get("state")!);
+      yield* oauth.complete(firstServer, redirect.toString());
+
+      assert.isTrue(yield* oauth.holdsToken(firstServer));
+      // Changing configured scope retires the previous grant until re-authorized.
+      assert.isFalse(yield* oauth.holdsToken(serverWithScope("calendar.read")));
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+);

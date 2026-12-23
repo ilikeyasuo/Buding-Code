@@ -1,22 +1,35 @@
 import {
   OpenBotChannelError,
+  SPREADSHEET_PREVIEW_LIMITS,
   type OpenBotSpreadsheetAction,
+  type OpenBotSpreadsheetDisplayCommand,
+  type OpenBotSpreadsheetDisplayList,
   type OpenBotSpreadsheetFile,
   type OpenBotSpreadsheetResult,
+  type OpenBotSpreadsheetSheetInfo,
+  type OpenBotSpreadsheetViewport,
 } from "@t3tools/contracts";
 import { unzipSync, zipSync } from "@t3tools/openbot-vendor";
+import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Base64 from "effect/encoding/Base64";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
-const MAX_WORKBOOK_BYTES = 50 * 1024 * 1024;
+const MAX_WORKBOOK_BYTES = SPREADSHEET_PREVIEW_LIMITS.bytes;
 const MAX_DECOMPRESSED_BYTES = 150 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 2_000;
 const DEFAULT_MAX_ROWS = 500;
 const DEFAULT_MAX_COLUMNS = 50;
 const MAX_RANGE_CELLS = 100_000;
+const MAX_PREVIEW_HANDLES = 4;
+const PREVIEW_IDLE_MS = 300_000;
+const DEFAULT_PREVIEW_COL_WIDTH = 100;
+const DEFAULT_PREVIEW_ROW_HEIGHT = 24;
+const DEFAULT_VIEWPORT_WIDTH = 960;
+const DEFAULT_VIEWPORT_HEIGHT = 540;
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 const notFound = (message: string) => new OpenBotChannelError({ reason: "not-found", message });
@@ -2235,6 +2248,347 @@ const replaceSheetData = (sheetXml: string, rows: SheetGrid, rowAttrs: RowAttrsM
   return withDim.replace(/<\/worksheet>/u, () => `${rendered}</worksheet>`);
 };
 
+const formatFormulaDisplay = (
+  val: FormulaValue,
+): { readonly value: string; readonly error?: string } => {
+  switch (val.kind) {
+    case "number": {
+      const formatted = formatNumberResult(val.value);
+      return formatted === "#NUM!" ? { value: "#NUM!", error: "#NUM!" } : { value: formatted };
+    }
+    case "string":
+      return { value: val.value };
+    case "boolean":
+      return { value: val.value ? "TRUE" : "FALSE" };
+    case "empty":
+      return { value: "" };
+    case "error":
+      return { value: val.value, error: val.value };
+    case "unsupported":
+      return { value: "", error: "Unsupported formula expression." };
+  }
+};
+
+interface SheetLayoutMetrics {
+  readonly rowCount: number;
+  readonly columnCount: number;
+  readonly frozenRows: number;
+  readonly frozenCols: number;
+  readonly colWidths: ReadonlyMap<number, number>;
+  readonly rowHeights: ReadonlyMap<number, number>;
+  readonly contentWidth: number;
+  readonly contentHeight: number;
+}
+
+const parseSheetLayoutMetrics = (
+  sheetXml: string,
+  bounds: { readonly rowCount: number; readonly columnCount: number },
+): SheetLayoutMetrics => {
+  let frozenRows = 0;
+  let frozenCols = 0;
+  const paneMatch = /<pane\b([^>]*)\/?>/u.exec(sheetXml);
+  if (paneMatch) {
+    const attrs = paneMatch[1] ?? "";
+    const ySplit = Number.parseInt(readXmlAttr(attrs, "ySplit") ?? "0", 10);
+    const xSplit = Number.parseInt(readXmlAttr(attrs, "xSplit") ?? "0", 10);
+    if (Number.isInteger(ySplit) && ySplit > 0) frozenRows = ySplit;
+    if (Number.isInteger(xSplit) && xSplit > 0) frozenCols = xSplit;
+  }
+
+  const colWidths = new Map<number, number>();
+  const colRegex = /<col\b([^>]*)\/?>/gu;
+  let colMatch: RegExpExecArray | null;
+  while ((colMatch = colRegex.exec(sheetXml)) !== null) {
+    const attrs = colMatch[1] ?? "";
+    const min = Number.parseInt(readXmlAttr(attrs, "min") ?? "", 10);
+    const max = Number.parseInt(readXmlAttr(attrs, "max") ?? "", 10);
+    const width = Number.parseFloat(readXmlAttr(attrs, "width") ?? "");
+    if (!Number.isInteger(min) || !Number.isInteger(max) || !Number.isFinite(width) || min < 1) {
+      continue;
+    }
+    const px = Math.max(24, Math.min(600, Math.round(width * 7 + 5)));
+    const clampedMax = Math.min(max, Math.max(bounds.columnCount, min + 200));
+    for (let c = min - 1; c < clampedMax; c += 1) {
+      colWidths.set(c, px);
+    }
+  }
+
+  const rowHeights = new Map<number, number>();
+  const rowRegex = /<row\b([^>]*)(?:\/>|>)/gu;
+  let rowMatch: RegExpExecArray | null;
+  while ((rowMatch = rowRegex.exec(sheetXml)) !== null) {
+    const attrs = rowMatch[1] ?? "";
+    const r = Number.parseInt(readXmlAttr(attrs, "r") ?? "", 10);
+    const ht = Number.parseFloat(readXmlAttr(attrs, "ht") ?? "");
+    if (!Number.isInteger(r) || r < 1 || !Number.isFinite(ht)) continue;
+    rowHeights.set(r - 1, Math.max(16, Math.min(400, Math.round(ht * 1.333))));
+  }
+
+  const effectiveCols = Math.max(1, bounds.columnCount);
+  const effectiveRows = Math.max(1, bounds.rowCount);
+  let contentWidth = 0;
+  for (let c = 0; c < effectiveCols; c += 1) {
+    contentWidth += colWidths.get(c) ?? DEFAULT_PREVIEW_COL_WIDTH;
+  }
+  let contentHeight = 0;
+  for (let r = 0; r < effectiveRows; r += 1) {
+    contentHeight += rowHeights.get(r) ?? DEFAULT_PREVIEW_ROW_HEIGHT;
+  }
+  return {
+    rowCount: bounds.rowCount,
+    columnCount: bounds.columnCount,
+    frozenRows,
+    frozenCols,
+    colWidths,
+    rowHeights,
+    contentWidth,
+    contentHeight,
+  };
+};
+
+interface CachedPreviewSession {
+  readonly handleId: string;
+  readonly entries: Record<string, Uint8Array>;
+  readonly sheets: readonly SheetRef[];
+  readonly sheetXmlByName: ReadonlyMap<string, string>;
+  readonly sheetGrids: ReadonlyMap<string, SheetGrid>;
+  readonly sharedMastersBySheet: ReadonlyMap<
+    string,
+    ReadonlyMap<string, { readonly row: number; readonly col: number; readonly formula: string }>
+  >;
+  readonly metricsBySheet: ReadonlyMap<string, SheetLayoutMetrics>;
+  readonly evaluator: WorkbookEvaluator;
+  activeSheetIndex: number;
+  lastUsedAt: number;
+}
+
+const buildPreviewSheetInfo = (
+  session: CachedPreviewSession,
+  sheetIndex: number,
+): OpenBotSpreadsheetSheetInfo => {
+  const ref = session.sheets[sheetIndex] ?? session.sheets[0]!;
+  const metrics = session.metricsBySheet.get(ref.name);
+  return {
+    sheetIds: session.sheets.map((s, idx) => s.sheetId ?? String(idx + 1)),
+    sheetNames: session.sheets.map((s) => s.name),
+    activeSheet: sheetIndex,
+    contentWidth: metrics?.contentWidth ?? DEFAULT_PREVIEW_COL_WIDTH,
+    contentHeight: metrics?.contentHeight ?? DEFAULT_PREVIEW_ROW_HEIGHT,
+    frozenRows: metrics?.frozenRows ?? 0,
+    frozenCols: metrics?.frozenCols ?? 0,
+    initialScrollX: 0,
+    initialScrollY: 0,
+    rowCount: metrics?.rowCount ?? 0,
+    columnCount: metrics?.columnCount ?? 0,
+  };
+};
+
+const evaluatePreviewCell = (
+  session: CachedPreviewSession,
+  sheetName: string,
+  row: number,
+  col: number,
+): { readonly input: string; readonly value: string; readonly formula: boolean } => {
+  const grid = session.sheetGrids.get(sheetName);
+  const cell = grid?.get(row)?.get(col);
+  if (!grid || !cell) {
+    return { input: "", value: "", formula: false };
+  }
+  const masters = session.sharedMastersBySheet.get(sheetName);
+  const resolvedFormula = resolveCellFormulaText(grid, row, col, cell, masters);
+  if (resolvedFormula !== null && resolvedFormula.length > 0) {
+    const evaluated = session.evaluator.evaluateCell(sheetName, row, col);
+    const display =
+      evaluated.kind === "unsupported" ? cell.value : formatFormulaDisplay(evaluated).value;
+    return { input: `=${resolvedFormula}`, value: display, formula: true };
+  }
+  return { input: cell.value, value: cell.value, formula: false };
+};
+
+const buildPreviewFrame = (
+  session: CachedPreviewSession,
+  sheetIndex: number,
+  options: {
+    readonly viewport?: OpenBotSpreadsheetViewport | undefined;
+    readonly startRow?: number | undefined;
+    readonly startCol?: number | undefined;
+    readonly maxRows?: number | undefined;
+    readonly maxColumns?: number | undefined;
+  },
+): {
+  readonly sheetInfo: OpenBotSpreadsheetSheetInfo;
+  readonly sheet: string;
+  readonly rowCount: number;
+  readonly columnCount: number;
+  readonly startRow: number;
+  readonly startCol: number;
+  readonly rows: string[][];
+  readonly formulas: Record<string, string>;
+  readonly displayList: OpenBotSpreadsheetDisplayList;
+} => {
+  const ref = session.sheets[sheetIndex]!;
+  const sheetInfo = buildPreviewSheetInfo(session, sheetIndex);
+  const grid = session.sheetGrids.get(ref.name) ?? new Map();
+  const metrics = session.metricsBySheet.get(ref.name);
+  const rowCount = metrics?.rowCount ?? 0;
+  const columnCount = metrics?.columnCount ?? 0;
+  const maxRows = options.maxRows ?? DEFAULT_MAX_ROWS;
+  const maxCols = options.maxColumns ?? DEFAULT_MAX_COLUMNS;
+
+  const colWidthAt = (c: number) => metrics?.colWidths.get(c) ?? DEFAULT_PREVIEW_COL_WIDTH;
+  const rowHeightAt = (r: number) => metrics?.rowHeights.get(r) ?? DEFAULT_PREVIEW_ROW_HEIGHT;
+
+  let startRow = options.startRow ?? 0;
+  let startCol = options.startCol ?? 0;
+  let endRow = Math.min(rowCount, startRow + maxRows);
+  let endCol = Math.min(columnCount, startCol + maxCols);
+  let viewportWidth = DEFAULT_VIEWPORT_WIDTH;
+  let viewportHeight = DEFAULT_VIEWPORT_HEIGHT;
+  let scrollX = 0;
+  let scrollY = 0;
+
+  if (options.viewport) {
+    viewportWidth = options.viewport.width;
+    viewportHeight = options.viewport.height;
+    scrollX = options.viewport.x;
+    scrollY = options.viewport.y;
+
+    let accY = 0;
+    startRow = 0;
+    while (startRow < rowCount && accY + rowHeightAt(startRow) <= scrollY) {
+      accY += rowHeightAt(startRow);
+      startRow += 1;
+    }
+    let yCursor = accY;
+    endRow = startRow;
+    while (endRow < rowCount && yCursor < scrollY + viewportHeight && endRow - startRow < maxRows) {
+      yCursor += rowHeightAt(endRow);
+      endRow += 1;
+    }
+
+    let accX = 0;
+    startCol = 0;
+    while (startCol < columnCount && accX + colWidthAt(startCol) <= scrollX) {
+      accX += colWidthAt(startCol);
+      startCol += 1;
+    }
+    let xCursor = accX;
+    endCol = startCol;
+    while (
+      endCol < columnCount &&
+      xCursor < scrollX + viewportWidth &&
+      endCol - startCol < maxCols
+    ) {
+      xCursor += colWidthAt(endCol);
+      endCol += 1;
+    }
+  } else {
+    for (let r = 0; r < startRow; r += 1) scrollY += rowHeightAt(r);
+    for (let c = 0; c < startCol; c += 1) scrollX += colWidthAt(c);
+  }
+
+  const rowOffsets: number[] = [];
+  let rowOriginY = 0;
+  for (let r = 0; r < startRow; r += 1) rowOriginY += rowHeightAt(r);
+  let y = rowOriginY - scrollY;
+  rowOffsets.push(y);
+  for (let r = startRow; r < endRow; r += 1) {
+    y += rowHeightAt(r);
+    rowOffsets.push(y);
+  }
+
+  const colOffsets: number[] = [];
+  let colOriginX = 0;
+  for (let c = 0; c < startCol; c += 1) colOriginX += colWidthAt(c);
+  let x = colOriginX - scrollX;
+  colOffsets.push(x);
+  for (let c = startCol; c < endCol; c += 1) {
+    x += colWidthAt(c);
+    colOffsets.push(x);
+  }
+
+  const rows: string[][] = [];
+  const formulas: Record<string, string> = {};
+  const commands: OpenBotSpreadsheetDisplayCommand[] = [];
+
+  for (let r = startRow; r < endRow; r += 1) {
+    const line: string[] = [];
+    const cellY = rowOffsets[r - startRow] ?? 0;
+    const cellH = rowHeightAt(r);
+    for (let c = startCol; c < endCol; c += 1) {
+      const evaluated = evaluatePreviewCell(session, ref.name, r, c);
+      const cell = grid.get(r)?.get(c);
+      if (evaluated.formula) {
+        formulas[`${columnIndexToLetters(c)}${r + 1}`] = evaluated.input;
+      }
+      line.push(evaluated.value);
+      const cellX = colOffsets[c - startCol] ?? 0;
+      const cellW = colWidthAt(c);
+      if (evaluated.value !== "") {
+        commands.push({
+          kind: "rect",
+          x: cellX,
+          y: cellY,
+          width: cellW,
+          height: cellH,
+          stroke: "#e2e8f0",
+        });
+        commands.push({
+          kind: "text",
+          x: cellX + 4,
+          y: cellY + 2,
+          width: Math.max(0, cellW - 8),
+          height: Math.max(0, cellH - 4),
+          text: evaluated.value,
+          row: r,
+          column: c,
+          align: cell?.type === "n" ? "right" : "left",
+        });
+      }
+    }
+    rows.push(line);
+  }
+
+  const displayList: OpenBotSpreadsheetDisplayList = {
+    width: options.viewport
+      ? viewportWidth
+      : Math.max(1, (colOffsets.at(-1) ?? 0) - (colOffsets[0] ?? 0)),
+    height: options.viewport
+      ? viewportHeight
+      : Math.max(1, (rowOffsets.at(-1) ?? 0) - (rowOffsets[0] ?? 0)),
+    grid: {
+      startRow,
+      startCol,
+      rowOffsets,
+      colOffsets,
+    },
+    commands,
+  };
+
+  return {
+    sheetInfo,
+    sheet: ref.name,
+    rowCount,
+    columnCount,
+    startRow,
+    startCol,
+    rows,
+    formulas,
+    displayList,
+  };
+};
+
+const readPreviewMediaBase64 = (
+  entries: Record<string, Uint8Array>,
+  assetId: string,
+): string | null => {
+  const normalized = assetId.replace(/^\/+/u, "");
+  if (!normalized || normalized.includes("..") || normalized.includes("\\")) return null;
+  const candidate = normalized.startsWith("xl/media/") ? normalized : `xl/media/${normalized}`;
+  const bytes = entries[candidate];
+  return bytes ? Base64.encode(bytes) : null;
+};
+
 export interface BotSpreadsheetHooks {
   readonly resolveAgentWorkspace: (agentId: string) => string | null;
   readonly sharedRoot: () => string;
@@ -2364,11 +2718,10 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     return { filePath: realCandidate, mode: stat.mode };
   });
 
-  const loadWorkbook = Effect.fn("OpenBot.spreadsheetLoadWorkbook")(function* (filePath: string) {
-    const bytes = yield* fs
-      .readFile(filePath)
-      .pipe(Effect.mapError(() => failed("Could not read spreadsheet file.")));
-    if (bytes.byteLength > MAX_WORKBOOK_BYTES) {
+  const loadWorkbookFromBytes = Effect.fn("OpenBot.spreadsheetLoadWorkbookFromBytes")(function* (
+    bytes: Uint8Array,
+  ) {
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_WORKBOOK_BYTES) {
       return yield* refused("Spreadsheet exceeds the 50 MB editing limit.");
     }
     const entries = yield* Effect.try({
@@ -2420,6 +2773,61 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     }
     return { entries, sheets, sharedStrings, sheetXmlByName, sheetGrids, sheetRowAttrs };
   });
+
+  const loadWorkbook = Effect.fn("OpenBot.spreadsheetLoadWorkbook")(function* (filePath: string) {
+    const bytes = yield* fs
+      .readFile(filePath)
+      .pipe(Effect.mapError(() => failed("Could not read spreadsheet file.")));
+    return yield* loadWorkbookFromBytes(bytes);
+  });
+
+  const previewSessions = new Map<string, CachedPreviewSession>();
+
+  const evictExpiredPreviews = (nowMs: number) => {
+    for (const [id, session] of previewSessions) {
+      if (nowMs - session.lastUsedAt > PREVIEW_IDLE_MS) {
+        previewSessions.delete(id);
+      }
+    }
+  };
+
+  const touchPreviewSession = Effect.fn("OpenBot.spreadsheetTouchPreview")(function* (
+    handleId: string,
+  ): Effect.fn.Return<CachedPreviewSession, OpenBotChannelError> {
+    const nowMs = yield* Clock.currentTimeMillis;
+    evictExpiredPreviews(nowMs);
+    const session = previewSessions.get(handleId);
+    if (!session) {
+      return yield* notFound("Spreadsheet preview closed.");
+    }
+    session.lastUsedAt = nowMs;
+    previewSessions.delete(handleId);
+    previewSessions.set(handleId, session);
+    return session;
+  });
+
+  const resolvePreviewSheetIndex = Effect.fn("OpenBot.spreadsheetResolvePreviewSheet")(function* (
+    session: CachedPreviewSession,
+    sheetIndex?: number,
+    sheetName?: string,
+  ): Effect.fn.Return<number, OpenBotChannelError> {
+    if (sheetName !== undefined) {
+      const idx = session.sheets.findIndex((s) => s.name === sheetName);
+      if (idx < 0) return yield* notFound(`Sheet "${sheetName}" not found in workbook.`);
+      return idx;
+    }
+    if (sheetIndex !== undefined) {
+      if (sheetIndex < 0 || sheetIndex >= session.sheets.length) {
+        return yield* notFound(`Sheet index ${sheetIndex} out of bounds.`);
+      }
+      return sheetIndex;
+    }
+    return session.activeSheetIndex;
+  });
+
+  const closeAllPreviews = () => {
+    previewSessions.clear();
+  };
 
   const saveWorkbookAtomically = Effect.fn("OpenBot.spreadsheetSaveWorkbook")(function* (
     filePath: string,
@@ -2630,6 +3038,153 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     }
     if (input._tag === "deleteColumn") {
       return yield* deleteColumn(input);
+    }
+    if (input._tag === "previewOpen") {
+      let workbook: Effect.Success<ReturnType<typeof loadWorkbookFromBytes>>;
+      if (input.file !== undefined) {
+        const { filePath } = yield* resolveConfinedPath(input.file);
+        workbook = yield* withFileLock(filePath, loadWorkbook(filePath));
+      } else if (input.bytesBase64 !== undefined) {
+        const decoded = Base64.decode(input.bytesBase64);
+        if (decoded._tag === "Failure") {
+          return yield* refused("Invalid base64 workbook bytes.");
+        }
+        workbook = yield* loadWorkbookFromBytes(decoded.success);
+      } else {
+        return yield* refused("previewOpen requires either file or bytesBase64.");
+      }
+      const initialIndex = input.sheet
+        ? workbook.sheets.findIndex((s) => s.name === input.sheet)
+        : 0;
+      if (initialIndex < 0) {
+        return yield* notFound(`Sheet "${input.sheet ?? ""}" not found in workbook.`);
+      }
+      const nowMs = yield* Clock.currentTimeMillis;
+      evictExpiredPreviews(nowMs);
+      while (previewSessions.size >= MAX_PREVIEW_HANDLES) {
+        const oldest = previewSessions.keys().next().value;
+        if (!oldest) break;
+        previewSessions.delete(oldest);
+      }
+      const handleId = yield* random.uuidV4();
+      const sharedMastersBySheet = new Map<
+        string,
+        ReadonlyMap<
+          string,
+          { readonly row: number; readonly col: number; readonly formula: string }
+        >
+      >();
+      const metricsBySheet = new Map<string, SheetLayoutMetrics>();
+      for (const ref of workbook.sheets) {
+        const grid = workbook.sheetGrids.get(ref.name) ?? new Map();
+        const xml = workbook.sheetXmlByName.get(ref.name) ?? "";
+        sharedMastersBySheet.set(ref.name, findSharedFormulaMasters(grid));
+        metricsBySheet.set(ref.name, parseSheetLayoutMetrics(xml, computeBounds(grid)));
+      }
+      const session: CachedPreviewSession = {
+        handleId,
+        entries: workbook.entries,
+        sheets: workbook.sheets,
+        sheetXmlByName: workbook.sheetXmlByName,
+        sheetGrids: workbook.sheetGrids,
+        sharedMastersBySheet,
+        metricsBySheet,
+        evaluator: new WorkbookEvaluator(workbook.sheetGrids),
+        activeSheetIndex: initialIndex,
+        lastUsedAt: nowMs,
+      };
+      previewSessions.set(handleId, session);
+      return {
+        _tag: "previewSession" as const,
+        handleId,
+        sheetInfo: buildPreviewSheetInfo(session, initialIndex),
+      };
+    }
+    if (input._tag === "previewRead") {
+      const session = yield* touchPreviewSession(input.handleId);
+      const sheetIndex = yield* resolvePreviewSheetIndex(session, input.sheetIndex, input.sheet);
+      session.activeSheetIndex = sheetIndex;
+      const frame = buildPreviewFrame(session, sheetIndex, {
+        viewport: input.viewport,
+        startRow: input.startRow,
+        startCol: input.startCol,
+        maxRows: input.maxRows,
+        maxColumns: input.maxColumns,
+      });
+      const mediaBase64 =
+        input.assetId !== undefined
+          ? readPreviewMediaBase64(session.entries, input.assetId)
+          : undefined;
+      return {
+        _tag: "previewFrame" as const,
+        handleId: session.handleId,
+        ...frame,
+        ...(mediaBase64 !== undefined ? { mediaBase64 } : {}),
+      };
+    }
+    if (input._tag === "previewSelect") {
+      const session = yield* touchPreviewSession(input.handleId);
+      const sheetIndex = yield* resolvePreviewSheetIndex(session, input.sheetIndex, input.sheet);
+      session.activeSheetIndex = sheetIndex;
+      const ref = session.sheets[sheetIndex]!;
+      const cell =
+        input.row !== undefined && input.column !== undefined
+          ? {
+              row: input.row,
+              column: input.column,
+              ...evaluatePreviewCell(session, ref.name, input.row, input.column),
+            }
+          : undefined;
+      return {
+        _tag: "previewSelected" as const,
+        handleId: session.handleId,
+        sheetInfo: buildPreviewSheetInfo(session, sheetIndex),
+        sheet: ref.name,
+        ...(cell !== undefined ? { cell } : {}),
+      };
+    }
+    if (input._tag === "previewFormula") {
+      const session = yield* touchPreviewSession(input.handleId);
+      const sheetIndex = yield* resolvePreviewSheetIndex(session, input.sheetIndex, input.sheet);
+      const ref = session.sheets[sheetIndex]!;
+      if (input.formula !== undefined) {
+        const trimmed = input.formula.trim();
+        const isFormula = trimmed.startsWith("=");
+        const expr = isFormula ? trimmed.slice(1) : trimmed;
+        const evaluated = session.evaluator.evaluateFormula(ref.name, expr);
+        const formatted = formatFormulaDisplay(evaluated);
+        return {
+          _tag: "previewFormula" as const,
+          handleId: session.handleId,
+          sheet: ref.name,
+          formula: isFormula ? trimmed : `=${expr}`,
+          value: formatted.value,
+          isFormula: true,
+          ...(formatted.error !== undefined ? { error: formatted.error } : {}),
+        };
+      }
+      if (input.row === undefined || input.column === undefined) {
+        return yield* refused("previewFormula requires either formula or row and column.");
+      }
+      const cell = evaluatePreviewCell(session, ref.name, input.row, input.column);
+      const error = EXCEL_ERRORS.has(cell.value) ? cell.value : undefined;
+      return {
+        _tag: "previewFormula" as const,
+        handleId: session.handleId,
+        sheet: ref.name,
+        formula: cell.formula ? cell.input : "",
+        value: cell.value,
+        isFormula: cell.formula,
+        ...(error !== undefined ? { error } : {}),
+      };
+    }
+    if (input._tag === "previewClose") {
+      const closed = previewSessions.delete(input.handleId);
+      return {
+        _tag: "previewClosed" as const,
+        handleId: input.handleId,
+        closed,
+      };
     }
     const { filePath, mode } = yield* resolveConfinedPath(input.file);
     return yield* withFileLock(
@@ -2887,7 +3442,7 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     );
   });
 
-  return { action, addColumn, deleteColumn };
+  return { action, addColumn, deleteColumn, closeAllPreviews };
 });
 
 export type BotSpreadsheet = Effect.Success<ReturnType<typeof makeBotSpreadsheet>>;

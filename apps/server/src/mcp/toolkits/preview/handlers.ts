@@ -1,4 +1,6 @@
+import * as NodeVM from "node:vm";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -44,8 +46,10 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
+import * as ServerBrowser from "../../../preview/ServerBrowser.ts";
 import {
   PREVIEW_FILL_FIELDS_MAX_TEXT_BYTES,
+  PREVIEW_RUN_SCRIPT_MAX_TIMEOUT_MS,
   PreviewSnapshotToolkit,
   PreviewStandardToolkit,
   PreviewToolkit,
@@ -370,6 +374,456 @@ const recordOpenBotBrowsingStep = Effect.fn("PreviewHandlers.recordOpenBotBrowsi
     });
   },
 );
+
+const BROWSER_SCRIPT_DEFAULT_TIMEOUT_MS = 60_000;
+const BROWSER_SCRIPT_MAX_STEPS = 200;
+const BROWSER_SCRIPT_MAX_SLEEP_MS = 10_000;
+const BROWSER_SCRIPT_RESULT_LIMIT_CHARS = 64_000;
+const BROWSER_SCRIPT_ERROR_LIMIT_CHARS = 2_000;
+const BROWSER_SCRIPT_LOG_LIMIT_ENTRIES = 100;
+const BROWSER_SCRIPT_LOG_LIMIT_CHARS = 8_000;
+
+export interface SandboxedBrowserScriptStep {
+  readonly action: string;
+  readonly [key: string]: unknown;
+}
+
+export interface SandboxedBrowserScriptResult {
+  readonly ok: boolean;
+  readonly status: "completed" | "failed" | "timeout" | "step_limit";
+  readonly completedSteps: number;
+  readonly value?: unknown;
+  readonly error?: string;
+  readonly log?: ReadonlyArray<string>;
+}
+
+const SANDBOX_PRELUDE = `
+(() => {
+  const dispatch = globalThis.__dispatch;
+  const emitLog = globalThis.__log;
+  const finish = globalThis.__finish;
+  delete globalThis.__dispatch;
+  delete globalThis.__log;
+  delete globalThis.__finish;
+
+  const __with = (base, options) => {
+    const { timeout, ...rest } =
+      typeof options === "number"
+        ? { timeoutMs: options }
+        : options !== null && typeof options === "object"
+          ? options
+          : {};
+    return {
+      ...base,
+      ...(timeout === undefined || rest.timeoutMs !== undefined ? {} : { timeoutMs: timeout }),
+      ...rest,
+    };
+  };
+
+  const __target = (target) => {
+    if (target.nth !== undefined) return target;
+    Object.defineProperty(target, "nth", {
+      value: (index) => ({ ...target, nth: index }),
+      configurable: true,
+    });
+    Object.defineProperty(target, "first", {
+      value: () => ({ ...target, nth: 0 }),
+      configurable: true,
+    });
+    return target;
+  };
+
+  globalThis.css = (selector, options) =>
+    __target({
+      kind: "css",
+      selector,
+      ...(typeof options === "number"
+        ? { nth: options }
+        : options && typeof options === "object" && options.nth !== undefined
+          ? { nth: options.nth }
+          : {}),
+    });
+
+  globalThis.role = (roleName, name, exact) => {
+    let resolvedName = name;
+    let resolvedExact = exact;
+    let nth;
+    if (name !== null && typeof name === "object") {
+      resolvedExact = name.exact ?? exact;
+      nth = name.nth;
+      resolvedName = name.name;
+    }
+    if (exact !== null && typeof exact === "object") {
+      nth = exact.nth ?? nth;
+      resolvedExact = exact.exact;
+    }
+    return __target({
+      kind: "role",
+      role: roleName,
+      ...(resolvedName === undefined ? {} : { name: resolvedName }),
+      ...(resolvedExact === undefined ? {} : { exact: resolvedExact }),
+      ...(nth === undefined ? {} : { nth }),
+    });
+  };
+
+  globalThis.text = (value, exact) => {
+    let resolvedExact = exact;
+    let nth;
+    if (exact !== null && typeof exact === "object") {
+      nth = exact.nth;
+      resolvedExact = exact.exact;
+    }
+    return __target({
+      kind: "text",
+      text: value,
+      ...(resolvedExact === undefined ? {} : { exact: resolvedExact }),
+      ...(nth === undefined ? {} : { nth }),
+    });
+  };
+
+  globalThis.step = (payload) =>
+    new Promise((resolve, reject) => {
+      dispatch(
+        JSON.stringify(payload),
+        (raw) => {
+          if (raw === "") resolve(undefined);
+          else {
+            try {
+              resolve(JSON.parse(raw));
+            } catch {
+              resolve(raw);
+            }
+          }
+        },
+        (msg) => reject(new Error(msg)),
+      );
+    });
+
+  globalThis.navigate = (url, options) =>
+    step(__with(typeof url === "string" ? { action: "navigate", url } : { action: "navigate", ...url }, options));
+  globalThis.click = (target, options) => step(__with({ action: "click", target }, options));
+  globalThis.type = (target, textValue, options) =>
+    step(__with({ action: "type", ...(target == null ? {} : { target }), text: textValue }, options));
+  globalThis.press = (key, target, options) =>
+    step(__with({ action: "press", key, ...(target == null ? {} : { target }) }, options));
+  globalThis.hover = (target, options) => step(__with({ action: "hover", target }, options));
+  globalThis.scroll = (deltaY, target, options) =>
+    step(__with({ action: "scroll", deltaY, ...(target == null ? {} : { target }) }, options));
+  globalThis.selectOption = (target, values, options) =>
+    step(__with({ action: "select_option", target, values: [].concat(values) }, options));
+  globalThis.setChecked = (target, checked = true, options) =>
+    step(__with({ action: "set_checked", target, checked }, options));
+  globalThis.sleep = (ms) =>
+    step({ action: "sleep", ms: Math.max(0, Math.min(Math.round(Number(ms) || 0), ${BROWSER_SCRIPT_MAX_SLEEP_MS})) });
+  globalThis.waitFor = (condition, options) => {
+    if (typeof condition === "number") return sleep(condition);
+    if (typeof condition === "string") return step(__with({ action: "wait_for", text: condition }, options));
+    if (condition && typeof condition === "object") return step(__with({ action: "wait_for", ...condition }, options));
+    throw new TypeError("waitFor expects a string, milliseconds, or condition object.");
+  };
+  globalThis.evaluate = (expression, options) =>
+    step(
+      __with(
+        {
+          action: "evaluate",
+          expression: typeof expression === "function" ? "(" + String(expression) + ")()" : String(expression),
+        },
+        options,
+      ),
+    );
+  globalThis.snapshot = () => step({ action: "snapshot" });
+  globalThis.log = (...values) =>
+    emitLog(
+      values
+        .map((v) => {
+          if (typeof v === "string") return v;
+          try {
+            return JSON.stringify(v);
+          } catch {
+            return String(v);
+          }
+        })
+        .join(" "),
+    );
+  globalThis.console = { log: globalThis.log, info: globalThis.log, warn: globalThis.log, error: globalThis.log };
+  globalThis.__runUserScript = (fn) => {
+    let promise;
+    try {
+      promise = Promise.resolve(fn());
+    } catch (error) {
+      const text =
+        error && typeof error === "object" && typeof error.message === "string"
+          ? error.message
+          : String(error);
+      finish(false, text);
+      return;
+    }
+    promise.then(
+      (value) => {
+        let serialized = "";
+        if (value !== undefined) {
+          try {
+            serialized = JSON.stringify(value) ?? "";
+          } catch {
+            finish(false, "Script return value must be JSON-serializable.");
+            return;
+          }
+        }
+        finish(true, serialized);
+      },
+      (error) => {
+        const text =
+          error && typeof error === "object" && typeof error.message === "string"
+            ? error.message
+            : String(error);
+        finish(false, text);
+      },
+    );
+  };
+})();
+`;
+
+const normalizeScriptTarget = (
+  target: unknown,
+): { readonly locator?: string; readonly selector?: string } => {
+  if (typeof target === "string") {
+    const trimmed = target.trim();
+    if (/^\s*aria-ref\s*=/u.test(trimmed)) return { locator: trimmed };
+    return { selector: trimmed };
+  }
+  if (target && typeof target === "object" && !Array.isArray(target)) {
+    const obj = target as Record<string, unknown>;
+    if (typeof obj.locator === "string" && obj.locator.trim()) {
+      return { locator: obj.locator.trim() };
+    }
+    if (typeof obj.selector === "string" && obj.selector.trim()) {
+      return { selector: obj.selector.trim() };
+    }
+    if (obj.kind === "css" && typeof obj.selector === "string" && obj.selector.trim()) {
+      return { selector: obj.selector.trim() };
+    }
+    if (obj.kind === "text" && typeof obj.text === "string" && obj.text.trim()) {
+      return { locator: `text=${obj.text}` };
+    }
+    if (obj.kind === "role" && typeof obj.role === "string" && obj.role.trim()) {
+      const namePart = typeof obj.name === "string" ? `[name=${JSON.stringify(obj.name)}]` : "";
+      return { locator: `role=${obj.role}${namePart}` };
+    }
+  }
+  return {};
+};
+
+export async function runSandboxedBrowserScript(options: {
+  readonly script: string;
+  readonly timeoutMs?: number;
+  readonly maxSteps?: number;
+  readonly executeStep: (step: SandboxedBrowserScriptStep) => Promise<unknown>;
+  readonly sleepMs?: (ms: number) => Promise<void>;
+}): Promise<SandboxedBrowserScriptResult> {
+  const timeoutMs = Math.max(
+    1_000,
+    Math.min(
+      options.timeoutMs ?? BROWSER_SCRIPT_DEFAULT_TIMEOUT_MS,
+      PREVIEW_RUN_SCRIPT_MAX_TIMEOUT_MS,
+    ),
+  );
+  const maxSteps = options.maxSteps ?? BROWSER_SCRIPT_MAX_STEPS;
+  const deadline = performance.now() + timeoutMs;
+  const log: string[] = [];
+  let logChars = 0;
+  let completedSteps = 0;
+  let settled = false;
+  let stepLimitHit = false;
+  let timedOut = false;
+
+  const timeoutAbort = new AbortController();
+  const sleep =
+    options.sleepMs ??
+    ((ms: number) =>
+      Effect.runPromise(Effect.sleep(Duration.millis(Math.max(0, ms))), {
+        signal: timeoutAbort.signal,
+      }).catch(() => undefined));
+
+  const sandbox = Object.create(null) as Record<string, unknown>;
+  let resolveRun!: (result: SandboxedBrowserScriptResult) => void;
+  const completion = new Promise<SandboxedBrowserScriptResult>((resolve) => {
+    resolveRun = resolve;
+  });
+
+  const finishOnce = (result: SandboxedBrowserScriptResult) => {
+    if (settled) return;
+    settled = true;
+    timeoutAbort.abort();
+    resolveRun({
+      ...result,
+      ...(log.length > 0 ? { log } : {}),
+    });
+  };
+
+  void sleep(timeoutMs).then(() => {
+    if (settled) return;
+    timedOut = true;
+    finishOnce({
+      ok: false,
+      status: "timeout",
+      completedSteps,
+      error: `Browser script timed out after ${timeoutMs} ms.`,
+    });
+  });
+
+  const emitLog = (line: unknown) => {
+    if (typeof line !== "string") return;
+    if (
+      log.length >= BROWSER_SCRIPT_LOG_LIMIT_ENTRIES ||
+      logChars >= BROWSER_SCRIPT_LOG_LIMIT_CHARS
+    ) {
+      return;
+    }
+    const kept = line.slice(0, BROWSER_SCRIPT_LOG_LIMIT_CHARS - logChars);
+    logChars += kept.length;
+    log.push(kept);
+  };
+  Object.setPrototypeOf(emitLog, null);
+
+  const finishBridge = (ok: unknown, payload: unknown) => {
+    const text = typeof payload === "string" ? payload : "";
+    if (ok === true) {
+      if (text.length > BROWSER_SCRIPT_RESULT_LIMIT_CHARS) {
+        finishOnce({
+          ok: false,
+          status: "failed",
+          completedSteps,
+          error: `Browser script return value exceeds ${BROWSER_SCRIPT_RESULT_LIMIT_CHARS} characters.`,
+        });
+        return;
+      }
+      let parsed: unknown;
+      if (text.length > 0) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = text;
+        }
+      }
+      finishOnce({
+        ok: true,
+        status: "completed",
+        completedSteps,
+        ...(parsed !== undefined ? { value: parsed } : {}),
+      });
+      return;
+    }
+    finishOnce({
+      ok: false,
+      status: stepLimitHit ? "step_limit" : timedOut ? "timeout" : "failed",
+      completedSteps,
+      error: text.slice(0, BROWSER_SCRIPT_ERROR_LIMIT_CHARS) || "Browser script failed.",
+    });
+  };
+  Object.setPrototypeOf(finishBridge, null);
+
+  const dispatchBridge = (
+    rawStep: unknown,
+    onResolve: (raw: string) => void,
+    onReject: (message: string) => void,
+  ) => {
+    if (settled || timedOut) {
+      onReject("Browser script already ended.");
+      return;
+    }
+    if (completedSteps >= maxSteps) {
+      stepLimitHit = true;
+      const msg = `Browser script exceeded the ${maxSteps}-step limit.`;
+      finishOnce({
+        ok: false,
+        status: "step_limit",
+        completedSteps,
+        error: msg,
+      });
+      onReject(msg);
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(typeof rawStep === "string" ? rawStep : "");
+    } catch {
+      onReject("Invalid browser script step payload.");
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      onReject("Browser script step must be an object.");
+      return;
+    }
+    const stepObj = parsed as Record<string, unknown>;
+    if (typeof stepObj.action !== "string" || stepObj.action.length === 0) {
+      onReject("Browser script step requires an action string.");
+      return;
+    }
+    completedSteps += 1;
+    const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+    if (stepObj.action === "sleep") {
+      const requested =
+        typeof stepObj.ms === "number" && Number.isFinite(stepObj.ms) ? stepObj.ms : 0;
+      const clamped = Math.max(0, Math.min(requested, BROWSER_SCRIPT_MAX_SLEEP_MS, remaining));
+      void sleep(clamped).then(() => {
+        if (!settled) onResolve("");
+      });
+      return;
+    }
+    void options.executeStep(stepObj as SandboxedBrowserScriptStep).then(
+      (result) => {
+        if (settled) return;
+        let encoded = "";
+        if (result !== undefined) {
+          try {
+            encoded = JSON.stringify(result) ?? "";
+          } catch {
+            encoded = "";
+          }
+        }
+        onResolve(encoded);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        const message = error instanceof Error ? error.message : String(error);
+        onReject(message.slice(0, BROWSER_SCRIPT_ERROR_LIMIT_CHARS));
+      },
+    );
+  };
+  Object.setPrototypeOf(dispatchBridge, null);
+
+  sandbox.__dispatch = dispatchBridge;
+  sandbox.__log = emitLog;
+  sandbox.__finish = finishBridge;
+
+  const context = NodeVM.createContext(sandbox, {
+    codeGeneration: { strings: false, wasm: false },
+  });
+
+  try {
+    const preludeScript = new NodeVM.Script(SANDBOX_PRELUDE, { filename: "preview-prelude.js" });
+    preludeScript.runInContext(context, {
+      timeout: Math.max(1, Math.ceil(Math.min(timeoutMs, 5_000))),
+    });
+
+    const remainingBeforeRun = Math.max(1, Math.ceil(deadline - performance.now()));
+    const userScript = new NodeVM.Script(`__runUserScript(async () => {\n${options.script}\n});`, {
+      filename: "preview-script.js",
+    });
+    userScript.runInContext(context, { timeout: remainingBeforeRun });
+  } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    const isSyncTimeout = /Script execution timed out/iu.test(rawMsg);
+    finishOnce({
+      ok: false,
+      status: isSyncTimeout ? "timeout" : "failed",
+      completedSteps,
+      error: rawMsg.slice(0, BROWSER_SCRIPT_ERROR_LIMIT_CHARS),
+    });
+  }
+
+  return completion;
+}
 
 const handlers = {
   preview_dialog: McpToolAccess.actsAsCaller((input) =>
@@ -718,14 +1172,283 @@ const handlers = {
   ),
   preview_run_script: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
+      const hasSteps = input.steps !== undefined;
+      const hasScript = input.script !== undefined;
+      if (hasSteps === hasScript) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Provide either steps or script, not both.",
+        });
+      }
+
+      const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+      const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+      const serverBrowserOpt = yield* Effect.serviceOption(ServerBrowser.ServerBrowser);
+
+      if (hasScript && input.script !== undefined) {
+        let targetTabId = input.tabId;
+        const checkSecretLocked = Effect.gen(function* () {
+          if (Option.isNone(serverBrowserOpt) || !serverBrowserOpt.value.isTabSecretLocked) {
+            return false;
+          }
+          let tabIdToCheck = targetTabId;
+          if (tabIdToCheck === undefined) {
+            const status = yield* broker
+              .invoke<PreviewAutomationStatus>({
+                scope,
+                operation: "status",
+                input: {},
+                timeoutMs: 1_000,
+                updateCurrentTab: false,
+              })
+              .pipe(Effect.orElseSucceed(() => null));
+            tabIdToCheck = status?.tabId ?? undefined;
+          }
+          if (tabIdToCheck === undefined) return false;
+          return yield* serverBrowserOpt.value.isTabSecretLocked({
+            threadId: scope.thread.threadId,
+            tabId: tabIdToCheck,
+          });
+        });
+
+        if (yield* checkSecretLocked) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "preview_run_script JS mode is unavailable while a page that received a secret is open. Use snapshots and actions until it navigates.",
+          });
+        }
+
+        const runStepOnBroker = Effect.fn("PreviewToolkit.runScriptStep")(function* (
+          step: SandboxedBrowserScriptStep,
+        ): Effect.fn.Return<unknown, OrchestratorMcpFailure> {
+          const action = step.action;
+          const timeoutMs =
+            typeof step.timeoutMs === "number" && Number.isFinite(step.timeoutMs)
+              ? Math.max(1, Math.min(60_000, Math.round(step.timeoutMs)))
+              : undefined;
+
+          if (action === "evaluate" || action === "snapshot") {
+            if (yield* checkSecretLocked) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `${action} is unavailable while a page that received a secret is open.`,
+              });
+            }
+          }
+
+          let operation: PreviewAutomationOperation;
+          let payload: Record<string, unknown>;
+          const targetFields = normalizeScriptTarget(step.target ?? step.locator ?? step.selector);
+
+          switch (action) {
+            case "navigate": {
+              if (typeof step.url !== "string" || !step.url.trim()) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "navigate requires a url string.",
+                });
+              }
+              operation = "navigate";
+              payload = {
+                url: step.url.trim(),
+                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              };
+              break;
+            }
+            case "click": {
+              operation = "click";
+              payload = {
+                ...targetFields,
+                ...(typeof step.button === "string" ? { button: step.button } : {}),
+                ...(typeof step.clickCount === "number" ? { clickCount: step.clickCount } : {}),
+                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              };
+              break;
+            }
+            case "type": {
+              if (typeof step.text !== "string") {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "type requires a text string.",
+                });
+              }
+              operation = "type";
+              payload = {
+                ...targetFields,
+                text: step.text,
+                ...(typeof step.clear === "boolean" ? { clear: step.clear } : {}),
+                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              };
+              break;
+            }
+            case "press": {
+              if (typeof step.key !== "string" || !step.key) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "press requires a key string.",
+                });
+              }
+              operation = "press";
+              payload = {
+                ...targetFields,
+                key: step.key,
+                ...(Array.isArray(step.modifiers) ? { modifiers: step.modifiers } : {}),
+                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              };
+              break;
+            }
+            case "hover": {
+              operation = "hover";
+              payload = { ...targetFields, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
+              break;
+            }
+            case "scroll": {
+              operation = "scroll";
+              payload = {
+                ...targetFields,
+                ...(typeof step.deltaX === "number" ? { deltaX: step.deltaX } : {}),
+                ...(typeof step.deltaY === "number" ? { deltaY: step.deltaY } : {}),
+                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              };
+              break;
+            }
+            case "select":
+            case "select_option": {
+              const values = Array.isArray(step.values)
+                ? step.values.map((v) => String(v))
+                : typeof step.value === "string"
+                  ? [step.value]
+                  : [];
+              operation = "select";
+              payload = {
+                ...targetFields,
+                values,
+                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              };
+              break;
+            }
+            case "set_checked": {
+              operation = "setChecked";
+              payload = {
+                ...targetFields,
+                checked: step.checked !== false,
+                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              };
+              break;
+            }
+            case "wait_for":
+            case "waitFor": {
+              operation = "waitFor";
+              payload = {
+                ...targetFields,
+                ...(typeof step.text === "string" ? { text: step.text } : {}),
+                ...(typeof step.urlIncludes === "string"
+                  ? { urlIncludes: step.urlIncludes }
+                  : typeof step.url === "string"
+                    ? { urlIncludes: step.url }
+                    : {}),
+                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              };
+              break;
+            }
+            case "evaluate": {
+              if (typeof step.expression !== "string" || !step.expression.trim()) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "evaluate requires an expression string.",
+                });
+              }
+              operation = "evaluate";
+              payload = {
+                expression: step.expression,
+                awaitPromise: step.awaitPromise !== false,
+              };
+              break;
+            }
+            case "snapshot": {
+              operation = "snapshot";
+              payload = { pixelsRequired: false };
+              break;
+            }
+            default:
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Unsupported browser script action: ${action}`,
+              });
+          }
+
+          return yield* broker
+            .invoke<unknown>({
+              onTargetTab: (resolvedTabId) => {
+                targetTabId = resolvedTabId;
+              },
+              scope,
+              operation,
+              input: payload,
+              ...(timeoutMs === undefined ? {} : { timeoutMs }),
+              ...(targetTabId === undefined ? {} : { tabId: targetTabId }),
+            })
+            .pipe(
+              Effect.mapError(
+                (err) =>
+                  new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: err.message,
+                  }),
+              ),
+            );
+        });
+
+        const runWithServices = Effect.runPromiseWith(yield* Effect.context<never>());
+        const scriptOutcome = yield* Effect.promise(() =>
+          runSandboxedBrowserScript({
+            script: input.script!,
+            ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+            executeStep: (step) => runWithServices(runStepOnBroker(step)),
+            sleepMs: (ms) => runWithServices(Effect.sleep(Duration.millis(Math.max(0, ms)))),
+          }),
+        );
+
+        let finalValue = scriptOutcome.value;
+        if (input.finalSnapshot === true && scriptOutcome.ok && !(yield* checkSecretLocked)) {
+          const snap = yield* broker
+            .invoke<PreviewAutomationSnapshotMetadata>({
+              scope,
+              operation: "snapshot",
+              input: { pixelsRequired: false },
+              timeoutMs: 5_000,
+              ...(targetTabId === undefined ? {} : { tabId: targetTabId }),
+            })
+            .pipe(Effect.orElseSucceed(() => undefined));
+          if (snap !== undefined && finalValue === undefined) {
+            finalValue = snap;
+          }
+        }
+
+        const toolIcon = yield* fetchToolIcon(broker, scope, targetTabId);
+        return {
+          ok: scriptOutcome.ok,
+          completedSteps: scriptOutcome.completedSteps,
+          totalSteps: scriptOutcome.completedSteps,
+          results: [],
+          status: scriptOutcome.status,
+          ...(finalValue !== undefined ? { value: finalValue } : {}),
+          ...(scriptOutcome.error !== undefined ? { error: scriptOutcome.error } : {}),
+          ...(scriptOutcome.log !== undefined ? { log: [...scriptOutcome.log] } : {}),
+          ...(toolIcon ? { toolIcon } : {}),
+        };
+      }
+
+      const steps = input.steps!;
       const preparedSteps: Array<{
         readonly index: number;
-        readonly action: (typeof input.steps)[number]["action"];
+        readonly action: (typeof steps)[number]["action"];
         readonly payload: object;
         readonly timeoutMs: number | undefined;
       }> = [];
 
-      for (const [index, step] of input.steps.entries()) {
+      for (const [index, step] of steps.entries()) {
         if (step.action === "waitFor") {
           const waitText = step.waitText ?? step.text;
           const waitPayload = {
@@ -776,14 +1499,12 @@ const handlers = {
         }
       }
 
-      const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
-      const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
       let targetTabId = input.tabId;
       const stopOnError = input.stopOnError ?? true;
       let completedSteps = 0;
       const results: Array<{
         index: number;
-        action: (typeof input.steps)[number]["action"];
+        action: (typeof steps)[number]["action"];
         ok: boolean;
         selected?: ReadonlyArray<string>;
         error?: string;

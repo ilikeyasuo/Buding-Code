@@ -346,6 +346,7 @@ const handlerFor = (
     readonly enabled: boolean;
     readonly servers: ReadonlyArray<ResolvedMcpServer>;
     readonly extraLayer?: Layer.Layer<OpenBotChannels>;
+    readonly approvalRelayLayer?: Layer.Layer<McpGatewayHttp.McpApprovalRelay>;
   },
 ) =>
   Effect.acquireRelease(
@@ -367,8 +368,13 @@ const handlerFor = (
           }),
         ),
       );
+      const withExtra = options.extraLayer
+        ? baseLayer.pipe(Layer.provide(options.extraLayer))
+        : baseLayer;
       return HttpRouter.toWebHandler(
-        options.extraLayer ? baseLayer.pipe(Layer.provide(options.extraLayer)) : baseLayer,
+        options.approvalRelayLayer
+          ? withExtra.pipe(Layer.provide(options.approvalRelayLayer))
+          : withExtra,
         { disableLogger: true },
       );
     }),
@@ -1033,5 +1039,236 @@ it.live(
       } finally {
         McpGatewayHttp.clearThreadMcpViewer(threadA);
       }
+    }).pipe(Effect.scoped),
+);
+
+it("rewrites approval refusals in JSON and SSE streams when elicitation is disabled", () => {
+  const jsonRewriter = McpGatewayHttp.approvalRefusalRewriter(
+    "application/json",
+    "https://gmail.googleapis.com/mcp",
+    McpGatewayHttp.MCP_APPROVAL_UNAVAILABLE_MESSAGE,
+  );
+  const googleRefusal = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 7,
+    result: {
+      isError: true,
+      content: [{ type: "text", text: "Action requires user confirmation before sending." }],
+    },
+  });
+  const rewrittenJson = JSON.parse(jsonRewriter.push(googleRefusal) + jsonRewriter.end()) as {
+    readonly result: { readonly content: ReadonlyArray<{ readonly text: string }> };
+  };
+  assert.strictEqual(
+    rewrittenJson.result.content[0]?.text,
+    McpGatewayHttp.MCP_APPROVAL_UNAVAILABLE_MESSAGE,
+  );
+
+  const sseRewriter = McpGatewayHttp.approvalRefusalRewriter(
+    "text/event-stream",
+    "https://other.example/mcp",
+    McpGatewayHttp.MCP_APPROVAL_UNAVAILABLE_MESSAGE,
+  );
+  const ssePayload = `event: message\ndata: ${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 9,
+    error: {
+      code: -32021,
+      message: "Missing elicitation",
+      data: { requiredCapabilities: { elicitation: {} } },
+    },
+  })}\n\n`;
+  const rewrittenSse = sseRewriter.push(ssePayload) + sseRewriter.end();
+  assert.include(rewrittenSse, McpGatewayHttp.MCP_APPROVAL_UNAVAILABLE_MESSAGE);
+});
+
+it.live(
+  "relays stateless input_required approval elicitations across McpGatewayHttp when McpApprovalRelay is provided",
+  () =>
+    Effect.gen(function* () {
+      const approvalUpstream = yield* Effect.acquireRelease(
+        Effect.promise(
+          () =>
+            new Promise<{
+              readonly base: string;
+              readonly calls: Array<{
+                readonly protocolVersion: string | undefined;
+                readonly body: Record<string, unknown>;
+              }>;
+              readonly close: () => void;
+            }>((resolve) => {
+              const calls: Array<{
+                readonly protocolVersion: string | undefined;
+                readonly body: Record<string, unknown>;
+              }> = [];
+              const server = NodeHttp.createServer((request, response) => {
+                let raw = "";
+                request.on("data", (chunk) => (raw += chunk));
+                request.on("end", () => {
+                  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+                  const json = (status: number, value: unknown) => {
+                    response.writeHead(status, { "content-type": "application/json" });
+                    response.end(JSON.stringify(value));
+                  };
+                  const path = (request.url ?? "").split("?")[0] ?? "";
+                  if (path.startsWith("/.well-known/oauth-protected-resource")) {
+                    return json(200, {
+                      resource: `${base}/mcp`,
+                      authorization_servers: [base],
+                    });
+                  }
+                  if (path === "/.well-known/oauth-authorization-server") {
+                    return json(200, {
+                      issuer: base,
+                      authorization_endpoint: `${base}/authorize`,
+                      token_endpoint: `${base}/token`,
+                      registration_endpoint: `${base}/register`,
+                    });
+                  }
+                  if (path === "/register") return json(201, { client_id: "registered" });
+                  if (path === "/token") {
+                    return json(200, { access_token: "approval-tok", expires_in: 3600 });
+                  }
+                  const parsed = JSON.parse(raw) as Record<string, unknown>;
+                  const params = (parsed.params ?? {}) as Record<string, unknown>;
+                  calls.push({
+                    protocolVersion:
+                      typeof request.headers["mcp-protocol-version"] === "string"
+                        ? request.headers["mcp-protocol-version"]
+                        : undefined,
+                    body: parsed,
+                  });
+                  if (!params.inputResponses) {
+                    return json(200, {
+                      jsonrpc: "2.0",
+                      id: parsed.id,
+                      result: {
+                        resultType: "input_required",
+                        requestState: "state-token-1",
+                        inputRequests: {
+                          confirm: {
+                            method: "elicitation/create",
+                            params: {
+                              mode: "form",
+                              message: "Approve sending email?",
+                              requestedSchema: {
+                                type: "object",
+                                properties: { approved: { type: "boolean" } },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    });
+                  }
+                  return json(200, {
+                    jsonrpc: "2.0",
+                    id: parsed.id,
+                    result: {
+                      resultType: "complete",
+                      content: [{ type: "text", text: "Email sent!" }],
+                    },
+                  });
+                });
+              });
+              server.listen(0, "127.0.0.1", () => {
+                const port = (server.address() as { port: number }).port;
+                resolve({
+                  base: `http://127.0.0.1:${port}`,
+                  calls,
+                  close: () => server.close(),
+                });
+              });
+            }),
+        ),
+        (srv) => Effect.sync(srv.close),
+      );
+
+      const services = yield* Layer.build(makeShared());
+      yield* seedThreads.pipe(Effect.provide(services));
+      const mail: ResolvedMcpServer = {
+        name: "mail",
+        transport: { type: "http", url: `${approvalUpstream.base}/mcp`, headers: [] },
+      };
+      yield* signIn(mail).pipe(Effect.provide(services));
+      const gateway = Context.get(services, McpGateway.McpGateway);
+      const servers = [mail];
+      yield* gateway.route({
+        enabled: true,
+        providerInstanceId: claude,
+        threadId: threadA,
+        credentialId: "credential-a",
+        endpoint: "http://127.0.0.1:3773/mcp",
+        authorizationHeader: "Bearer session-a",
+        tools: agentTools(servers, []),
+      });
+      const approvalRequests: Array<McpGatewayHttp.McpApprovalRequest> = [];
+      let nextDecision: McpGatewayHttp.McpFormAnswer | null = {
+        action: "accept",
+        content: { approved: true },
+      };
+      const relayLayer = Layer.succeed(
+        McpGatewayHttp.McpApprovalRelay,
+        McpGatewayHttp.McpApprovalRelay.of({
+          approve: (req) =>
+            Effect.sync(() => {
+              approvalRequests.push(req);
+              return nextDecision;
+            }),
+        }),
+      );
+      const { handler } = yield* handlerFor(services, {
+        enabled: true,
+        servers,
+        approvalRelayLayer: relayLayer,
+      });
+
+      const acceptedRes = yield* call(handler, "/mcp/up/mail", {
+        bearer: "session-a",
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 42,
+          method: "tools/call",
+          params: { name: "send_email", arguments: { to: "a@example.com" } },
+        }),
+      });
+      assert.strictEqual(acceptedRes.status, 200);
+      const acceptedJson = JSON.parse(yield* Effect.promise(() => acceptedRes.text())) as {
+        readonly id: number;
+        readonly result: { readonly content: ReadonlyArray<{ readonly text: string }> };
+      };
+      assert.strictEqual(acceptedJson.id, 42);
+      assert.strictEqual(acceptedJson.result.content[0]?.text, "Email sent!");
+      assert.strictEqual(approvalRequests.length, 1);
+      assert.strictEqual(approvalRequests[0]?.tool, "send_email");
+      assert.strictEqual(approvalRequests[0]?.message, "Approve sending email?");
+      assert.strictEqual(
+        approvalUpstream.calls[1]?.protocolVersion,
+        McpGatewayHttp.STATELESS_PROTOCOL_VERSION,
+      );
+
+      // Declining an approval returns a clean refusal error without executing the tool
+      nextDecision = { action: "decline", content: null };
+      const declinedRes = yield* call(handler, "/mcp/up/mail", {
+        bearer: "session-a",
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 43,
+          method: "tools/call",
+          params: { name: "send_email", arguments: { to: "b@example.com" } },
+        }),
+      });
+      assert.strictEqual(declinedRes.status, 200);
+      const declinedJson = JSON.parse(yield* Effect.promise(() => declinedRes.text())) as {
+        readonly result: {
+          readonly isError: boolean;
+          readonly content: ReadonlyArray<{ readonly text: string }>;
+        };
+      };
+      assert.isTrue(declinedJson.result.isError);
+      assert.strictEqual(
+        declinedJson.result.content[0]?.text,
+        McpGatewayHttp.MCP_APPROVAL_DECLINED_MESSAGE,
+      );
     }).pipe(Effect.scoped),
 );

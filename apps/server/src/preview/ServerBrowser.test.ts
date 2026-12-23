@@ -4764,3 +4764,159 @@ it.effect(
       }),
     ).pipe(Effect.provide(layer)),
 );
+
+it.effect(
+  "importSignIn validates cookie domains & storage origins, injects safely, and refuses locked secret tabs",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        expect(ServerBrowser.browserSignInCookieFitsHost(".example.com", "app.example.com")).toBe(
+          true,
+        );
+        expect(
+          ServerBrowser.browserSignInCookieFitsHost("app.example.com", "app.example.com"),
+        ).toBe(true);
+        expect(ServerBrowser.browserSignInCookieFitsHost("evil.com", "app.example.com")).toBe(
+          false,
+        );
+        expect(ServerBrowser.browserSignInCookieFitsHost("bad domain!", "app.example.com")).toBe(
+          false,
+        );
+
+        const { browser, tabId } = yield* ready;
+        const context = contexts[0]!;
+        const page = context.page;
+        const cdp = context.sessions[0]!;
+        const baseSend = cdp.send.getMockImplementation()!;
+        const setCookies: Array<Record<string, unknown>> = [];
+        const storageWorldCalls: string[] = [];
+        let reloadCount = 0;
+        const origReload = page.reload;
+        page.reload = vi.fn(async () => {
+          reloadCount += 1;
+          return origReload();
+        }) as unknown as typeof page.reload;
+
+        let worldId = 500;
+        const signInWorlds = new Set<number>();
+        cdp.send.mockImplementation(async (method, input) => {
+          if (method === "Network.setCookie") {
+            setCookies.push(input as Record<string, unknown>);
+            return { success: true };
+          }
+          if (
+            method === "Page.createIsolatedWorld" &&
+            (input as { worldName: string }).worldName === ServerBrowser.SIGN_IN_STORAGE_WORLD
+          ) {
+            const id = ++worldId;
+            signInWorlds.add(id);
+            return { executionContextId: id };
+          }
+          if (
+            method === "Runtime.evaluate" &&
+            signInWorlds.has((input as { contextId?: number }).contextId ?? -1)
+          ) {
+            storageWorldCalls.push(String((input as { expression?: string }).expression ?? ""));
+            return { result: { value: 2 } };
+          }
+          return baseSend(method, input);
+        });
+
+        page.commit("https://app.example.com/dashboard");
+        const imported = yield* browser.importSignIn!(
+          tabId,
+          [
+            {
+              name: "sid",
+              value: "abc123",
+              domain: ".example.com",
+              path: "/",
+              secure: true,
+              httpOnly: true,
+              sameSite: "lax",
+              expirationDate: null,
+            },
+            {
+              name: "foreign",
+              value: "blocked",
+              domain: ".other.com",
+              path: "/",
+              secure: true,
+              httpOnly: true,
+              sameSite: "strict",
+              expirationDate: null,
+            },
+          ],
+          {
+            origin: "https://app.example.com",
+            entries: [
+              { name: "theme", value: "dark" },
+              { name: "token", value: "v1" },
+            ],
+          },
+        );
+        expect(imported).toEqual({ cookies: 1, storage: 2 });
+        expect(setCookies).toHaveLength(1);
+        expect(setCookies[0]?.name).toBe("sid");
+        expect(storageWorldCalls).toHaveLength(1);
+        expect(reloadCount).toBe(1);
+
+        // Cross-origin storage is never written
+        const crossOrigin = yield* browser.importSignIn!(tabId, [], {
+          origin: "https://evil.example.com",
+          entries: [{ name: "hijack", value: "1" }],
+        });
+        expect(crossOrigin).toEqual({ cookies: 0, storage: 0 });
+        expect(storageWorldCalls).toHaveLength(1);
+
+        // Secret-locked tab refuses importSignIn
+        cdp.send.mockImplementation(async (method, input) => {
+          if (method === "Page.createIsolatedWorld") {
+            return { executionContextId: ++worldId };
+          }
+          if (method === "Runtime.evaluate") {
+            return { result: { objectId: "obj-secret-1" } };
+          }
+          if (method === "DOM.describeNode") {
+            return { node: { backendNodeId: 77 } };
+          }
+          if (method === "Runtime.callFunctionOn") {
+            return {
+              result: {
+                value: {
+                  origin: "https://app.example.com",
+                  fingerprint: "fp-1",
+                  network: true,
+                },
+              },
+            };
+          }
+          return baseSend(method, input);
+        });
+        yield* browser.submitSecret!({
+          threadId: scope.thread.threadId,
+          tabId,
+          method: "password",
+          secret: "s3cr3t!",
+          targets: [{ selector: "input[type=password]" }],
+          submission: "on_input",
+        });
+        expect(yield* browser.isTabSecretLocked!({ threadId: scope.thread.threadId, tabId })).toBe(
+          true,
+        );
+        const lockedRes = yield* browser.importSignIn!(tabId, [
+          {
+            name: "sid",
+            value: "nope",
+            domain: "app.example.com",
+            path: "/",
+            secure: true,
+            httpOnly: true,
+            sameSite: "lax",
+            expirationDate: null,
+          },
+        ]).pipe(Effect.result);
+        expect(lockedRes._tag).toBe("Failure");
+      }),
+    ).pipe(Effect.provide(layer)),
+);
