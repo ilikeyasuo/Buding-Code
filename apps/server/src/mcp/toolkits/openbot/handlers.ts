@@ -5649,6 +5649,19 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           preparedFiles.push({ ...indexFile, path: "404.html" });
         }
       }
+      const callerBotRuntimeMode = caller.isBot
+        ? (channels.bots.profile(callerId)?.runtimeMode ?? null)
+        : null;
+      if (channels.extensions.needsHostedSiteApproval({ botRuntimeMode: callerBotRuntimeMode })) {
+        yield* channels.extensions
+          .requestHostedSiteApproval({
+            action: "publish",
+            slug: input.slug,
+            title: input.title,
+            botId: callerId,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+      }
       const site = yield* channels.extensions
         .publishSite({
           slug: input.slug,
@@ -5755,6 +5768,19 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           preparedFiles.push({ ...indexFile, path: "404.html" });
         }
       }
+      const callerBotRuntimeMode = caller.isBot
+        ? (channels.bots.profile(callerId)?.runtimeMode ?? null)
+        : null;
+      if (channels.extensions.needsHostedSiteApproval({ botRuntimeMode: callerBotRuntimeMode })) {
+        yield* channels.extensions
+          .requestHostedSiteApproval({
+            action: "replace",
+            slug: existing.slug,
+            title: input.title ?? existing.title,
+            botId: existing.botId ?? callerId,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+      }
       const site = yield* channels.extensions
         .publishSite({
           slug: existing.slug,
@@ -5771,7 +5797,27 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   hosted_site_delete: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
+      const { channels, callerId } = caller;
+      const existing = channels.extensions
+        .snapshot()
+        .sites.find((entry) => entry.slug.toLowerCase() === input.slug.trim().toLowerCase());
+      const callerBotRuntimeMode = caller.isBot
+        ? (channels.bots.profile(callerId)?.runtimeMode ?? null)
+        : null;
+      if (
+        existing &&
+        channels.extensions.needsHostedSiteApproval({ botRuntimeMode: callerBotRuntimeMode })
+      ) {
+        yield* channels.extensions
+          .requestHostedSiteApproval({
+            action: "delete",
+            slug: existing.slug,
+            title: existing.title,
+            botId: existing.botId ?? callerId,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+      }
       yield* channels.extensions
         .deleteSite(input.slug)
         .pipe(Effect.mapError((error) => invalid(error.message)));

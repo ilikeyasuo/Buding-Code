@@ -15,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -2194,5 +2195,202 @@ describe("OpenBot Extensions Platform", () => {
           }
         }),
       ).pipe(Effect.provide(makeTestLayer("t3-ext-webhook-org-"))),
+  );
+
+  it.effect(
+    "exposes pendingSiteApprovals in snapshot and resolves approvals via BotExtensions.action respondHostedSiteApproval",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ext-site-approval-" });
+          const ext = yield* makeBotExtensions(baseDir, () => {});
+
+          // Unknown approval id returns not-found
+          const missing = yield* ext
+            .action({
+              _tag: "respondHostedSiteApproval",
+              id: "site-approval-missing",
+              approved: true,
+            })
+            .pipe(Effect.flip);
+          expect(missing.reason).toBe("not-found");
+
+          // Approve flow via snapshot + action
+          const approveFiber = yield* Effect.forkChild(
+            ext.requestHostedSiteApproval({
+              action: "publish",
+              slug: "docs-site",
+              title: "Docs Site",
+              botId: "bot-alpha",
+            }),
+          );
+          yield* Effect.yieldNow;
+          const pendingSnap = ext.snapshot();
+          expect(pendingSnap.pendingSiteApprovals).toHaveLength(1);
+          const pendingReq = pendingSnap.pendingSiteApprovals![0]!;
+          expect(pendingReq).toMatchObject({
+            action: "publish",
+            slug: "docs-site",
+            title: "Docs Site",
+            botId: "bot-alpha",
+          });
+
+          const approveRes = yield* ext.action({
+            _tag: "respondHostedSiteApproval",
+            id: pendingReq.id,
+            approved: true,
+          });
+          expect(approveRes._tag).toBe("snapshot");
+          if (approveRes._tag === "snapshot") {
+            expect(approveRes.snapshot.pendingSiteApprovals).toEqual([]);
+          }
+          expect((yield* Fiber.join(approveFiber)).approved).toBe(true);
+
+          // Deny flow via snapshot + action
+          const denyFiber = yield* Effect.forkChild(
+            ext.requestHostedSiteApproval({
+              action: "delete",
+              slug: "docs-site",
+              title: "Docs Site",
+              botId: "bot-alpha",
+            }),
+          );
+          yield* Effect.yieldNow;
+          const denyReq = ext.snapshot().pendingSiteApprovals![0]!;
+          yield* ext.action({
+            _tag: "respondHostedSiteApproval",
+            id: denyReq.id,
+            approved: false,
+          });
+          const denyExit = yield* Fiber.await(denyFiber);
+          expect(Exit.isFailure(denyExit)).toBe(true);
+          expect(ext.snapshot().pendingSiteApprovals).toEqual([]);
+        }),
+      ).pipe(Effect.provide(makeTestLayer("t3-ext-site-approval-"))),
+  );
+
+  it.effect(
+    "publishes hosted sites via 3-step resumable /v1/sites/ relay protocol with legacy fallback",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ext-relay-3step-" });
+          const calls: Array<{ method: string; url: string }> = [];
+          let failSecondFileOnce = true;
+
+          const threeStepFetch: typeof globalThis.fetch = async (input, init) => {
+            const url =
+              typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const method = init?.method ?? "GET";
+            calls.push({ method, url });
+            if (method === "POST" && url.endsWith("/v1/sites/")) {
+              return new Response(
+                JSON.stringify({
+                  uploadId: "up-123",
+                  expiresAt: "2099-01-01T00:00:00.000Z",
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (method === "PUT" && url.includes("/v1/sites/uploads/up-123/file")) {
+              if (url.includes("app.js") && failSecondFileOnce) {
+                failSecondFileOnce = false;
+                return new Response(JSON.stringify({ error: "transient" }), { status: 503 });
+              }
+              return new Response(JSON.stringify({ ok: true }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            if (method === "POST" && url.endsWith("/v1/sites/uploads/up-123/activate")) {
+              return new Response(
+                JSON.stringify({ url: "https://relay.example/s/resumable-site" }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response("not found", { status: 404 });
+          };
+
+          const relayEnvLayer = Layer.mergeAll(
+            Layer.succeed(HostProcess.Environment, {
+              T3CODE_RELAY_URL: "https://relay.example",
+              T3CODE_RELAY_TOKEN: "tok-secret-123",
+            }),
+            Layer.succeed(FetchHttpClient.Fetch, threeStepFetch),
+          );
+
+          const ext = yield* makeBotExtensions(baseDir, () => {}).pipe(
+            Effect.provide(relayEnvLayer),
+          );
+          expect(ext.needsHostedSiteApproval()).toBe(true);
+
+          const files = [
+            { path: "index.html", content: "<h1>Resumable</h1>" },
+            { path: "app.js", content: "console.log('ok');" },
+          ];
+          // First attempt uploads index.html, fails on app.js -> stays local (remoteSynced: false)
+          const first = yield* ext.publishSite({
+            slug: "resumable-site",
+            title: "Resumable Site",
+            files,
+          });
+          expect(first.remoteSynced).toBe(false);
+
+          // Second attempt resumes same session, skips index.html, uploads app.js, and activates
+          const second = yield* ext.publishSite({
+            slug: "resumable-site",
+            title: "Resumable Site",
+            files,
+          });
+          expect(second.remoteSynced).toBe(true);
+          expect(second.url).toBe("https://relay.example/s/resumable-site");
+          const indexUploads = calls.filter(
+            (call) => call.method === "PUT" && call.url.includes("index.html"),
+          );
+          expect(indexUploads).toHaveLength(1);
+
+          // Graceful fallback to legacy /v1/openbot/sites when /v1/sites/ returns 404
+          const legacyCalls: string[] = [];
+          const legacyFetch: typeof globalThis.fetch = async (input, init) => {
+            const url =
+              typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            legacyCalls.push(`${init?.method ?? "GET"} ${url}`);
+            if (url.endsWith("/v1/sites/")) {
+              return new Response("not found", { status: 404 });
+            }
+            if (url.endsWith("/v1/openbot/sites")) {
+              return new Response(
+                JSON.stringify({ url: "https://relay.example/legacy/fallback-site" }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response("not found", { status: 404 });
+          };
+          const legacyExt = yield* makeBotExtensions(baseDir, () => {}).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Environment, {
+                  T3CODE_RELAY_URL: "https://relay.example",
+                  T3CODE_RELAY_TOKEN: "tok-secret-123",
+                }),
+                Layer.succeed(FetchHttpClient.Fetch, legacyFetch),
+              ),
+            ),
+          );
+          const fallbackSite = yield* legacyExt.publishSite({
+            slug: "fallback-site",
+            title: "Fallback Site",
+            files: [{ path: "index.html", content: "<h1>Legacy</h1>" }],
+          });
+          expect(fallbackSite.remoteSynced).toBe(true);
+          expect(fallbackSite.url).toBe("https://relay.example/legacy/fallback-site");
+          expect(legacyCalls).toEqual([
+            "POST https://relay.example/v1/sites/",
+            "POST https://relay.example/v1/openbot/sites",
+          ]);
+        }),
+      ).pipe(Effect.provide(makeTestLayer("t3-ext-relay-3step-"))),
   );
 });

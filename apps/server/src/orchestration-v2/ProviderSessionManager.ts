@@ -1,5 +1,12 @@
+import {
+  ChannelViewer,
+  LOCAL_ACCESS_SERVER_ID,
+  type OpenBotViewer,
+} from "../openbot/AgentAccessStore.ts";
+import type { BotMcpAccessMember } from "../openbot/BotMcpAccess.ts";
 import { botProcessScope } from "../openbot/BotProcessScope.ts";
 import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
+import * as McpGatewayHttp from "../mcp/McpGatewayHttp.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -618,14 +625,54 @@ export const layerWithOptions = (
           "code"
         );
       };
+      const resolveMcpAccessMember = (viewer: OpenBotViewer): BotMcpAccessMember => {
+        if (Option.isNone(openbot)) {
+          return { id: viewer.id, admin: viewer.admin, roleIds: [] };
+        }
+        const levels = openbot.value.agentAccess?.levels?.(LOCAL_ACCESS_SERVER_ID);
+        const roleIds =
+          levels && levels !== "closed"
+            ? levels.roles
+                .filter((role) => role.memberIds.includes(viewer.id))
+                .map((role) => role.id)
+            : [];
+        return {
+          id: viewer.id,
+          admin: viewer.admin,
+          roleIds,
+        };
+      };
       const filterUserMcpServersForBot = (
         tools: McpProviderSessionTools,
         botId: string | null,
+        viewer: OpenBotViewer,
       ): McpProviderSessionTools => {
-        if (Option.isNone(openbot) || botId === null) return tools;
-        const canAgentUseServer = openbot.value.mcpAccess?.canAgentUseServer;
-        if (!canAgentUseServer) return tools;
-        const allowed = tools.servers.filter((server) => canAgentUseServer(server.name, botId));
+        if (Option.isNone(openbot)) return tools;
+        const mcpAccess = openbot.value.mcpAccess;
+        if (!mcpAccess) return tools;
+        const canAgentUseServer =
+          typeof mcpAccess.canAgentUseServer === "function"
+            ? mcpAccess.canAgentUseServer
+            : undefined;
+        const serverAccessLevelForMember =
+          typeof mcpAccess.serverAccessLevelForMember === "function"
+            ? mcpAccess.serverAccessLevelForMember
+            : undefined;
+        if (!canAgentUseServer && !serverAccessLevelForMember) return tools;
+        const member = serverAccessLevelForMember ? resolveMcpAccessMember(viewer) : undefined;
+        const allowed = tools.servers.filter((server) => {
+          if (botId !== null && canAgentUseServer && !canAgentUseServer(server.name, botId)) {
+            return false;
+          }
+          if (
+            member !== undefined &&
+            serverAccessLevelForMember &&
+            serverAccessLevelForMember(server.name, member) === "none"
+          ) {
+            return false;
+          }
+          return true;
+        });
         if (allowed.length === tools.servers.length) return tools;
         return agentTools(allowed, tools.disabledSkills, tools.disabledAgentMcpServers);
       };
@@ -714,8 +761,9 @@ export const layerWithOptions = (
       const resolveSessionToolsForThread = Effect.fn(
         "ProviderSessionManagerV2.resolveSessionToolsForThread",
       )(function* (threadId: ThreadId, projectId: string, resolved: McpProviderSessionTools) {
+        const viewer = yield* ChannelViewer;
         const botId = resolveOpenBotAgentId(threadId, projectId);
-        const filtered = filterUserMcpServersForBot(resolved, botId);
+        const filtered = filterUserMcpServersForBot(resolved, botId, viewer);
         const expanded = yield* withEnvironmentReferences(threadId, filtered);
         return injectOpenBotMcpServers(expanded, botId);
       });
@@ -986,6 +1034,8 @@ export const layerWithOptions = (
         mcpPrepareLock.withLock(
           threadId,
           Effect.gen(function* () {
+            const viewer = yield* ChannelViewer;
+            McpGatewayHttp.setThreadMcpViewer(threadId, viewer);
             // Live providers build MCP clients once; reuse credentials across workspace handoffs.
             const {
               mcpProject,
@@ -1109,6 +1159,7 @@ export const layerWithOptions = (
       const clearMcpSession = (threadId: ThreadId, mcpCredentialId?: string) =>
         mcpCredentialId === undefined
           ? mcpSessionRegistry.revokeThread(threadId).pipe(
+              Effect.tap(() => Effect.sync(() => McpGatewayHttp.clearThreadMcpViewer(threadId))),
               Effect.tap(() => mcpSessions.clear(threadId)),
               Effect.tap(() =>
                 Option.isSome(mcpGateway) ? mcpGateway.value.forgetThread(threadId) : Effect.void,
@@ -1123,6 +1174,7 @@ export const layerWithOptions = (
               Effect.tap(() =>
                 Effect.gen(function* () {
                   if ((yield* mcpSessions.read(threadId))?.providerSessionId === mcpCredentialId) {
+                    McpGatewayHttp.clearThreadMcpViewer(threadId);
                     yield* mcpSessions.clear(threadId);
                   }
                 }),

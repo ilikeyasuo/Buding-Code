@@ -3,6 +3,7 @@ import {
   type OpenBotAskUiAction,
   type OpenBotAskUiAutoAnswer,
   type OpenBotAskUiButton,
+  type OpenBotAskUiConfirmField,
   type OpenBotAskUiField,
   type OpenBotAskUiKind,
   type OpenBotAskUiRequest,
@@ -37,6 +38,8 @@ export interface CreateAskUiRequestInput {
   readonly steps?: readonly string[];
   readonly estimatedMinutes?: number | null;
   readonly fields?: readonly OpenBotAskUiField[];
+  readonly confirmFields?: readonly OpenBotAskUiConfirmField[];
+  readonly submitLabel?: string;
   readonly actions?: readonly OpenBotAskUiButton[];
   readonly preview?: string;
   readonly confirmHold?: number;
@@ -91,6 +94,33 @@ const OPTION_FIELD_KINDS = new Set<OpenBotAskUiField["kind"]>([
   "choice",
   "quick_replies",
 ]);
+
+const isValidCalendarDay = (day: string): boolean => {
+  if (!/^\d{4}-\d{2}-\d{2}$/u.test(day)) return false;
+  const parsed = DateTime.make(day);
+  return Option.isSome(parsed) && DateTime.formatIso(parsed.value).startsWith(day);
+};
+
+const cloneField = (field: OpenBotAskUiField): OpenBotAskUiField => ({
+  ...field,
+  ...(field.options !== undefined ? { options: [...field.options] } : {}),
+  ...(field.choiceOptions !== undefined
+    ? { choiceOptions: field.choiceOptions.map((option) => ({ ...option })) }
+    : {}),
+});
+
+const cloneConfirmField = (field: OpenBotAskUiConfirmField): OpenBotAskUiConfirmField =>
+  "options" in field ? { ...field, options: [...field.options] } : { ...field };
+
+const allowedOptionValues = (field: OpenBotAskUiField): readonly string[] | null => {
+  if (field.choiceOptions && field.choiceOptions.length > 0) {
+    return field.choiceOptions.map((option) => option.id);
+  }
+  if (field.options !== undefined) {
+    return field.options;
+  }
+  return null;
+};
 
 const parseMultiChoiceSelection = (raw: OpenBotAskUiValue | undefined): readonly string[] => {
   if (raw === undefined) return [];
@@ -246,17 +276,88 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
       1_000,
       Math.min(600_000, input.timeoutMs ?? DEFAULT_ASK_UI_TIMEOUT_MS),
     );
+    const normalizedFields = (input.fields ?? []).map(cloneField);
+    for (const field of normalizedFields) {
+      if (field.choiceOptions !== undefined) {
+        const seenIds = new Set<string>();
+        let selectedCount = 0;
+        for (const option of field.choiceOptions) {
+          if (seenIds.has(option.id)) {
+            return yield* refused(
+              `Duplicate choice option "${option.id}" for field "${field.label}".`,
+            );
+          }
+          seenIds.add(option.id);
+          if (option.selected === true) selectedCount += 1;
+        }
+        if (field.multiple !== true && selectedCount > 1) {
+          return yield* refused(
+            `Single-choice field "${field.label}" cannot preselect multiple options.`,
+          );
+        }
+      }
+      if (field.value !== undefined) {
+        if (field.kind === "password" || field.secret === true) {
+          return yield* refused(
+            `Secret field "${field.label}" cannot specify a preset default value.`,
+          );
+        }
+        if (field.kind === "date" && field.value.length > 0 && !isValidCalendarDay(field.value)) {
+          return yield* refused(`Field "${field.label}" has an invalid default date.`);
+        }
+        if (OPTION_FIELD_KINDS.has(field.kind) && field.value.length > 0) {
+          const allowed = allowedOptionValues(field);
+          if (allowed !== null) {
+            if (field.kind === "choice" && field.multiple === true) {
+              const defaults = parseMultiChoiceSelection(field.value);
+              if (defaults.some((option) => !allowed.includes(option))) {
+                return yield* refused(`Invalid default option for field "${field.label}".`);
+              }
+            } else if (!allowed.includes(field.value)) {
+              return yield* refused(`Invalid default option for field "${field.label}".`);
+            }
+          }
+        }
+      }
+    }
+
+    const normalizedConfirmFields =
+      input.confirmFields !== undefined ? input.confirmFields.map(cloneConfirmField) : undefined;
+    if (normalizedConfirmFields !== undefined) {
+      const seenSelectKeys = new Set<string>(["action"]);
+      for (const confirmField of normalizedConfirmFields) {
+        if ("select" in confirmField) {
+          const selectKey = confirmField.select.trim();
+          if (!selectKey || seenSelectKeys.has(selectKey)) {
+            return yield* refused(
+              `Invalid or duplicate confirmFields select key "${confirmField.select}".`,
+            );
+          }
+          if (confirmField.options.length === 0) {
+            return yield* refused(
+              `Confirm select field "${confirmField.label}" must include at least one option.`,
+            );
+          }
+          seenSelectKeys.add(selectKey);
+        }
+      }
+    }
+
+    const trimmedSubmitLabel = input.submitLabel?.trim();
+    const submitLabel =
+      trimmedSubmitLabel && trimmedSubmitLabel.length > 0 ? trimmedSubmitLabel : undefined;
+
     const requestId = yield* random.uuidV4();
     const defaultActions: readonly OpenBotAskUiButton[] =
       input.kind === "acknowledge_request"
         ? [
-            { id: "start", label: "Start", style: "primary" },
+            { id: "start", label: submitLabel ?? "Start", style: "primary" },
             { id: "cancel", label: "Cancel", style: "secondary" },
           ]
         : [
             {
               id: "confirm",
-              label: input.danger ? "Confirm action" : "Approve",
+              label: submitLabel ?? (input.danger ? "Confirm action" : "Approve"),
               style: input.danger ? "danger" : "primary",
             },
             { id: "cancel", label: "Cancel", style: "secondary" },
@@ -272,7 +373,9 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
       danger: input.danger ?? false,
       steps: [...(input.steps ?? [])],
       ...(input.estimatedMinutes !== undefined ? { estimatedMinutes: input.estimatedMinutes } : {}),
-      fields: [...(input.fields ?? [])],
+      fields: normalizedFields,
+      ...(normalizedConfirmFields !== undefined ? { confirmFields: normalizedConfirmFields } : {}),
+      ...(submitLabel !== undefined ? { submitLabel } : {}),
       actions: input.actions && input.actions.length > 0 ? [...input.actions] : [...defaultActions],
       ...(input.preview !== undefined ? { preview: input.preview } : {}),
       ...(input.confirmHold !== undefined ? { confirmHold: input.confirmHold } : {}),
@@ -346,6 +449,18 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
       normalizedActionId === "dismiss";
     if (!skipsFieldValidation) {
       for (const field of entry.request.fields) {
+        if (values[field.id] === undefined) {
+          if (field.value !== undefined) {
+            values[field.id] = field.value;
+          } else if (field.choiceOptions && field.choiceOptions.length > 0) {
+            const preselected = field.choiceOptions
+              .filter((option) => option.selected === true)
+              .map((option) => option.id);
+            if (preselected.length > 0) {
+              values[field.id] = field.multiple === true ? preselected : preselected[0]!;
+            }
+          }
+        }
         const rawValue = values[field.id];
         if (field.required) {
           const hasValue =
@@ -358,22 +473,48 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
             return yield* refused(`Field "${field.label}" is required.`);
           }
         }
-        if (OPTION_FIELD_KINDS.has(field.kind) && field.options && rawValue !== undefined) {
+        if (
+          field.kind === "date" &&
+          typeof rawValue === "string" &&
+          rawValue.trim().length > 0 &&
+          !isValidCalendarDay(rawValue.trim())
+        ) {
+          return yield* refused(`Invalid date for field "${field.label}".`);
+        }
+        const allowedOptions = allowedOptionValues(field);
+        if (
+          OPTION_FIELD_KINDS.has(field.kind) &&
+          allowedOptions !== null &&
+          rawValue !== undefined
+        ) {
           const hasContent =
             typeof rawValue === "string" ? rawValue.length > 0 : rawValue.length > 0;
           if (!hasContent) continue;
           if (field.kind === "choice" && field.multiple === true) {
             const selected = parseMultiChoiceSelection(rawValue);
-            if (selected.some((option) => !field.options!.includes(option))) {
+            if (selected.some((option) => !allowedOptions.includes(option))) {
               return yield* refused(`Invalid option for field "${field.label}".`);
             }
           } else if (typeof rawValue !== "string") {
-            if (rawValue.some((option) => !field.options!.includes(option))) {
+            if (rawValue.some((option) => !allowedOptions.includes(option))) {
               return yield* refused(`Invalid option for field "${field.label}".`);
             }
-          } else if (!field.options.includes(rawValue)) {
+          } else if (!allowedOptions.includes(rawValue)) {
             return yield* refused(`Invalid option for field "${field.label}".`);
           }
+        }
+      }
+      for (const confirmField of entry.request.confirmFields ?? []) {
+        if (!("select" in confirmField)) continue;
+        if (values[confirmField.select] === undefined) {
+          if (confirmField.options.length > 0) {
+            values[confirmField.select] = confirmField.options[0]!;
+          }
+          continue;
+        }
+        const picked = values[confirmField.select];
+        if (typeof picked !== "string" || !confirmField.options.includes(picked)) {
+          return yield* refused(`Invalid option for field "${confirmField.label}".`);
         }
       }
     }

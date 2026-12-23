@@ -68,6 +68,18 @@ export const OpenBotHostedSiteSummary = Schema.Struct({
 });
 export type OpenBotHostedSiteSummary = typeof OpenBotHostedSiteSummary.Type;
 
+export const OpenBotHostedSiteApprovalAction = Schema.Literals(["publish", "replace", "delete"]);
+export type OpenBotHostedSiteApprovalAction = typeof OpenBotHostedSiteApprovalAction.Type;
+
+export const OpenBotHostedSiteApprovalRequest = Schema.Struct({
+  id: Id,
+  action: OpenBotHostedSiteApprovalAction,
+  slug: Schema.NonEmptyString,
+  title: Schema.String,
+  botId: Schema.NullOr(Schema.String),
+});
+export type OpenBotHostedSiteApprovalRequest = typeof OpenBotHostedSiteApprovalRequest.Type;
+
 // ─── NEAR Wallet ─────────────────────────────────────────────────────────────
 
 export const OpenBotNearNetwork = Schema.Literals(["mainnet", "testnet"]);
@@ -329,6 +341,7 @@ export type OpenBotOrganizationSummary = typeof OpenBotOrganizationSummary.Type;
 export const OpenBotExtensionsSnapshot = Schema.Struct({
   plugins: Schema.Array(OpenBotPluginEntry),
   sites: Schema.Array(OpenBotHostedSiteSummary),
+  pendingSiteApprovals: Schema.optionalKey(Schema.Array(OpenBotHostedSiteApprovalRequest)),
   nearWallet: OpenBotNearWalletSnapshot,
   remoteDesktop: OpenBotRemoteDesktopSnapshot,
   processes: Schema.Array(OpenBotBackgroundProcess),
@@ -385,6 +398,10 @@ export const OpenBotExtensionsAction = Schema.Union([
   Schema.TaggedStruct("deleteSite", {
     slug: Schema.NonEmptyString,
     authToken: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("respondHostedSiteApproval", {
+    id: Id,
+    approved: Schema.Boolean,
   }),
   // NEAR Wallet
   Schema.TaggedStruct("configureNearWallet", {

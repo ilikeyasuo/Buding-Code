@@ -2216,6 +2216,14 @@ export interface BotExtensionsOptions {
   readonly wakeScreen?: () => void;
   readonly sessionDisconnected?: () => boolean;
   readonly listAgents?: () => readonly BackgroundProcessAgentRef[];
+  readonly requireHostedSiteApproval?: boolean;
+  readonly hostedSiteApprover?: (req: {
+    readonly id: string;
+    readonly action: "publish" | "replace" | "delete";
+    readonly slug: string;
+    readonly title: string;
+    readonly botId: string | null;
+  }) => Promise<boolean> | boolean;
 }
 
 export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
@@ -3825,6 +3833,9 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const snapshot = (): OpenBotExtensionsSnapshot => ({
     plugins: plugins.map((plugin) => ({ ...plugin })),
     sites: sites.map((site) => ({ ...site })),
+    pendingSiteApprovals: [...pendingSiteApprovals.values()].map(
+      ({ id, action, slug, title, botId }) => ({ id, action, slug, title, botId }),
+    ),
     nearWallet: nearWalletSnapshot(),
     remoteDesktop: remoteDesktopSnapshot(),
     processes: listProcesses(),
@@ -4229,6 +4240,21 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     readonly resolve: (approved: boolean) => void;
   }
   const pendingSiteApprovals = new Map<string, PendingSiteApproval>();
+  let hostedSiteApprovalOverride: boolean | undefined = options?.requireHostedSiteApproval;
+
+  const setHostedSiteApprovalRequired = (required: boolean | undefined): void => {
+    hostedSiteApprovalOverride = required;
+  };
+
+  const needsHostedSiteApproval = (input?: {
+    readonly botRuntimeMode?: string | null;
+  }): boolean => {
+    if (hostedSiteApprovalOverride !== undefined) return hostedSiteApprovalOverride;
+    if (options?.hostedSiteApprover !== undefined) return true;
+    if (relayUrl !== null) return true;
+    if (input?.botRuntimeMode === "approval-required") return true;
+    return false;
+  };
 
   const requestHostedSiteApproval = Effect.fn("OpenBot.extensionsRequestSiteApproval")(
     function* (input: {
@@ -4246,11 +4272,12 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       }) => Promise<boolean> | boolean;
     }) {
       const id = yield* nextId("site-approval");
-      if (input.approver) {
+      const effectiveApprover = input.approver ?? options?.hostedSiteApprover;
+      if (effectiveApprover) {
         const approved = yield* Effect.tryPromise({
           try: async () =>
             Boolean(
-              await input.approver!({
+              await effectiveApprover({
                 id,
                 action: input.action,
                 slug: input.slug,
@@ -4284,7 +4311,9 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         Effect.timeoutOption(timeoutMs),
         Effect.ensuring(
           Effect.sync(() => {
-            pendingSiteApprovals.delete(id);
+            if (pendingSiteApprovals.delete(id)) {
+              changed();
+            }
           }),
         ),
       );
@@ -4306,6 +4335,326 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     return true;
   };
 
+  interface RelayUploadSession {
+    readonly uploadId: string;
+    readonly expiresAt: string;
+  }
+
+  interface PendingRelayUpload {
+    uploadKey: string;
+    activationKey: string;
+    session: RelayUploadSession | null;
+    readonly uploadedPaths: Set<string>;
+    createdAt: number;
+  }
+
+  const pendingRelayUploads = new Map<string, PendingRelayUpload>();
+
+  const prunePendingRelayUploads = (nowMs: number): void => {
+    for (const [signature, entry] of pendingRelayUploads) {
+      const serverExpiry = entry.session ? Date.parse(entry.session.expiresAt) : Number.NaN;
+      const expiresAt = Number.isFinite(serverExpiry)
+        ? serverExpiry
+        : entry.createdAt + HOSTED_SITE_UPLOAD_LIMITS.uploadLifetimeMs;
+      if (expiresAt <= nowMs) {
+        pendingRelayUploads.delete(signature);
+      }
+    }
+  };
+
+  const relayUploadSignature = (
+    slug: string,
+    title: string,
+    description: string,
+    visibility: OpenBotHostedSiteVisibility,
+    spaFallback: boolean,
+    framework: string,
+    siteId: string | null,
+    prepared: ReadonlyArray<{
+      readonly relativePath: string;
+      readonly mimeType: string;
+      readonly bytes: Uint8Array;
+    }>,
+  ): string => {
+    const hash = NodeCrypto.createHash("sha256");
+    hash.update(
+      JSON.stringify({ slug, title, description, visibility, spaFallback, framework, siteId }),
+    );
+    for (const item of prepared) {
+      hash.update(`\0${item.relativePath}\0${item.mimeType}\0${item.bytes.byteLength}\0`);
+      hash.update(item.bytes);
+    }
+    return hash.digest("hex");
+  };
+
+  const extractRelayErrorCode = (bodyText: string): string | null => {
+    if (!bodyText) return null;
+    try {
+      const parsed = parseJsonUnknown(bodyText);
+      if (isRecord(parsed)) {
+        if (typeof parsed.code === "string") return parsed.code;
+        if (typeof parsed.error === "string") return parsed.error;
+      }
+    } catch {
+      // Ignore non-JSON error bodies.
+    }
+    return null;
+  };
+
+  const publishSiteToRelayThreeStep = Effect.fn("OpenBot.extensionsPublishSiteRelayThreeStep")(
+    function* (
+      baseRelayUrl: string,
+      token: string,
+      params: {
+        readonly slug: string;
+        readonly title: string;
+        readonly description: string;
+        readonly botId: string | null;
+        readonly visibility: OpenBotHostedSiteVisibility;
+        readonly spaFallback: boolean;
+        readonly framework: "vanilla" | "astro";
+        readonly existingSiteId: string | null;
+        readonly prepared: ReadonlyArray<{
+          readonly relativePath: string;
+          readonly mimeType: string;
+          readonly bytes: Uint8Array;
+        }>;
+      },
+    ): Effect.fn.Return<
+      | { readonly kind: "synced"; readonly url: string }
+      | { readonly kind: "fallback" }
+      | { readonly kind: "failed" },
+      never
+    > {
+      const nowMs = clock.currentTimeMillisUnsafe();
+      prunePendingRelayUploads(nowMs);
+      const signature = relayUploadSignature(
+        params.slug,
+        params.title,
+        params.description,
+        params.visibility,
+        params.spaFallback,
+        params.framework,
+        params.existingSiteId,
+        params.prepared,
+      );
+      let pending = pendingRelayUploads.get(signature);
+      if (!pending) {
+        pending = {
+          uploadKey: yield* nextId(params.existingSiteId ? "replace" : "publish"),
+          activationKey: yield* nextId("activate"),
+          session: null,
+          uploadedPaths: new Set(),
+          createdAt: nowMs,
+        };
+        pendingRelayUploads.set(signature, pending);
+      }
+
+      const attempt = Effect.fn("OpenBot.extensionsPublishSiteRelayAttempt")(function* (
+        entry: PendingRelayUpload,
+      ): Effect.fn.Return<
+        | { readonly kind: "synced"; readonly url: string }
+        | { readonly kind: "fallback" }
+        | { readonly kind: "expired" }
+        | { readonly kind: "failed" },
+        never
+      > {
+        const wasResumed = entry.session !== null;
+        if (entry.session === null) {
+          const createRes = yield* Effect.tryPromise({
+            try: () =>
+              fetch(`${baseRelayUrl}/v1/sites/`, {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  authorization: `Bearer ${token}`,
+                  "idempotency-key": entry.uploadKey,
+                },
+                body: encodeJsonUnknown({
+                  slug: params.slug,
+                  title: params.title,
+                  description: params.description,
+                  framework: params.framework,
+                  spaFallback: params.spaFallback,
+                  visibility: params.visibility,
+                  botId: params.botId,
+                  siteId: params.existingSiteId,
+                  files: params.prepared.map((item) => ({
+                    path: item.relativePath,
+                    size: item.bytes.byteLength,
+                    mimeType: item.mimeType,
+                  })),
+                }),
+                signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+              }),
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null));
+
+          if (!createRes) {
+            return { kind: "fallback" as const };
+          }
+          if (createRes.status === 404 || createRes.status === 405 || createRes.status === 501) {
+            return { kind: "fallback" as const };
+          }
+          if (!createRes.ok) {
+            return { kind: "failed" as const };
+          }
+          const createText = yield* Effect.tryPromise({
+            try: () => createRes.text(),
+            catch: () => "",
+          }).pipe(Effect.orElseSucceed(() => ""));
+          const createParsed = createText
+            ? yield* Effect.try({
+                try: () => parseJsonUnknown(createText),
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null))
+            : null;
+          if (!isRecord(createParsed)) {
+            return { kind: "fallback" as const };
+          }
+          if (
+            typeof createParsed.uploadId === "string" &&
+            createParsed.uploadId.trim().length > 0
+          ) {
+            entry.session = {
+              uploadId: createParsed.uploadId.trim(),
+              expiresAt:
+                typeof createParsed.expiresAt === "string" &&
+                createParsed.expiresAt.trim().length > 0
+                  ? createParsed.expiresAt.trim()
+                  : DateTime.formatIso(
+                      DateTime.makeUnsafe(
+                        clock.currentTimeMillisUnsafe() +
+                          HOSTED_SITE_UPLOAD_LIMITS.uploadLifetimeMs,
+                      ),
+                    ),
+            };
+          } else if (typeof createParsed.url === "string" && createParsed.url.trim().length > 0) {
+            pendingRelayUploads.delete(signature);
+            return { kind: "synced" as const, url: createParsed.url.trim() };
+          } else {
+            return { kind: "fallback" as const };
+          }
+        }
+
+        const session = entry.session;
+        for (const item of params.prepared) {
+          if (entry.uploadedPaths.has(item.relativePath)) continue;
+          const uploadRes = yield* Effect.tryPromise({
+            try: () =>
+              fetch(
+                `${baseRelayUrl}/v1/sites/uploads/${encodeURIComponent(session.uploadId)}/file?path=${encodeURIComponent(item.relativePath)}`,
+                {
+                  method: "PUT",
+                  headers: {
+                    "content-type": item.mimeType,
+                    authorization: `Bearer ${token}`,
+                  },
+                  body: Uint8Array.from(item.bytes),
+                  signal: AbortSignal.timeout(30_000),
+                },
+              ),
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (!uploadRes) {
+            return { kind: "failed" as const };
+          }
+          if (!uploadRes.ok) {
+            const errText = yield* Effect.tryPromise({
+              try: () => uploadRes.text(),
+              catch: () => "",
+            }).pipe(Effect.orElseSucceed(() => ""));
+            const code = extractRelayErrorCode(errText);
+            if (
+              wasResumed &&
+              (code === "upload_expired" || uploadRes.status === 404 || uploadRes.status === 410)
+            ) {
+              return { kind: "expired" as const };
+            }
+            return { kind: "failed" as const };
+          }
+          entry.uploadedPaths.add(item.relativePath);
+        }
+
+        const activateRes = yield* Effect.tryPromise({
+          try: () =>
+            fetch(
+              `${baseRelayUrl}/v1/sites/uploads/${encodeURIComponent(session.uploadId)}/activate`,
+              {
+                method: "POST",
+                headers: {
+                  authorization: `Bearer ${token}`,
+                  "idempotency-key": entry.activationKey,
+                },
+                signal: AbortSignal.timeout(30_000),
+              },
+            ),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+
+        if (!activateRes) {
+          return { kind: "failed" as const };
+        }
+        if (!activateRes.ok) {
+          const errText = yield* Effect.tryPromise({
+            try: () => activateRes.text(),
+            catch: () => "",
+          }).pipe(Effect.orElseSucceed(() => ""));
+          const code = extractRelayErrorCode(errText);
+          if (
+            wasResumed &&
+            (code === "upload_expired" || activateRes.status === 404 || activateRes.status === 410)
+          ) {
+            return { kind: "expired" as const };
+          }
+          return { kind: "failed" as const };
+        }
+
+        pendingRelayUploads.delete(signature);
+        let resolvedUrl = `${baseRelayUrl}/sites/${params.slug}`;
+        const activateText = yield* Effect.tryPromise({
+          try: () => activateRes.text(),
+          catch: () => "",
+        }).pipe(Effect.orElseSucceed(() => ""));
+        if (activateText) {
+          const activateParsed = yield* Effect.try({
+            try: () => parseJsonUnknown(activateText),
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (
+            isRecord(activateParsed) &&
+            typeof activateParsed.url === "string" &&
+            activateParsed.url.trim().length > 0
+          ) {
+            resolvedUrl = activateParsed.url.trim();
+          }
+        }
+        return { kind: "synced" as const, url: resolvedUrl };
+      });
+
+      const first = yield* attempt(pending);
+      if (first.kind !== "expired") {
+        if (first.kind === "fallback") {
+          pendingRelayUploads.delete(signature);
+        }
+        return first;
+      }
+
+      pending.uploadKey = yield* nextId(params.existingSiteId ? "replace" : "publish");
+      pending.activationKey = yield* nextId("activate");
+      pending.session = null;
+      pending.uploadedPaths.clear();
+      pending.createdAt = clock.currentTimeMillisUnsafe();
+      const retried = yield* attempt(pending);
+      if (retried.kind === "synced") return retried;
+      if (retried.kind === "fallback") {
+        pendingRelayUploads.delete(signature);
+        return retried;
+      }
+      return { kind: "failed" as const };
+    },
+  );
+
   const publishSiteInternal = Effect.fn("OpenBot.extensionsPublishSite")(function* (
     input: PublishSiteInput,
   ) {
@@ -4323,6 +4672,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     const prepared: Array<{
       readonly targetPath: string;
       readonly relativePath: string;
+      readonly mimeType: string;
       readonly bytes: Uint8Array;
     }> = [];
     let totalBytes = 0;
@@ -4332,7 +4682,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         return yield* refused(`Hosted site path "${file.path}" rejected (${checked.problem}).`);
       }
       const ext = NodePath.extname(checked.path).slice(1).toLowerCase();
-      if (!HOSTED_SITE_MIME_TYPES[ext]?.[0]) {
+      const mimeType = HOSTED_SITE_MIME_TYPES[ext]?.[0];
+      if (!mimeType) {
         return yield* refused(`Unsupported hosted site file type for "${checked.path}".`);
       }
       const resolved = yield* resolveSafeSiteFile(slug, checked.path);
@@ -4354,6 +4705,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       prepared.push({
         targetPath: resolved.targetPath,
         relativePath: resolved.relativePath,
+        mimeType,
         bytes,
       });
     }
@@ -4382,55 +4734,72 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     }
 
     const visibility: OpenBotHostedSiteVisibility = input.visibility ?? "public";
+    const existingIndex = sites.findIndex((entry) => entry.slug === slug);
+    const existing = existingIndex >= 0 ? sites[existingIndex] : undefined;
     let remoteSynced = false;
     let url = `/api/openbot/sites/${slug}`;
     const token = resolveAuthToken(input.authToken);
 
     if (relayUrl && token) {
-      const response = yield* Effect.tryPromise({
-        try: () =>
-          fetch(`${relayUrl}/v1/openbot/sites`, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: `Bearer ${token}`,
-            },
-            body: encodeJsonUnknown({
-              slug,
-              title,
-              description: input.description?.trim() ?? "",
-              botId: input.botId ?? null,
-              visibility,
-              ...(input.spaFallback !== undefined ? { spaFallback: input.spaFallback } : {}),
-              files: input.files,
-            }),
-            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-          }),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
+      const threeStep = yield* publishSiteToRelayThreeStep(relayUrl, token, {
+        slug,
+        title,
+        description: input.description?.trim() ?? "",
+        botId: input.botId ?? null,
+        visibility,
+        spaFallback: input.spaFallback ?? false,
+        framework: input.framework ?? "vanilla",
+        existingSiteId: existing?.remoteSynced ? existing.id : null,
+        prepared,
+      });
 
-      if (response && response.ok) {
+      if (threeStep.kind === "synced") {
         remoteSynced = true;
-        url = `${relayUrl}/sites/${slug}`;
-        const responseText = yield* Effect.tryPromise({
-          try: () => response.text(),
-          catch: () => "",
-        }).pipe(Effect.orElseSucceed(() => ""));
-        if (responseText) {
-          const parsed = yield* Effect.try({
-            try: () => parseJsonUnknown(responseText),
-            catch: () => null,
-          }).pipe(Effect.orElseSucceed(() => null));
-          if (isRecord(parsed) && typeof parsed.url === "string" && parsed.url.trim()) {
-            url = parsed.url.trim();
+        url = threeStep.url;
+      } else if (threeStep.kind === "fallback") {
+        const response = yield* Effect.tryPromise({
+          try: () =>
+            fetch(`${relayUrl}/v1/openbot/sites`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                authorization: `Bearer ${token}`,
+              },
+              body: encodeJsonUnknown({
+                slug,
+                title,
+                description: input.description?.trim() ?? "",
+                botId: input.botId ?? null,
+                visibility,
+                ...(input.spaFallback !== undefined ? { spaFallback: input.spaFallback } : {}),
+                files: input.files,
+              }),
+              signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+            }),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+
+        if (response && response.ok) {
+          remoteSynced = true;
+          url = `${relayUrl}/sites/${slug}`;
+          const responseText = yield* Effect.tryPromise({
+            try: () => response.text(),
+            catch: () => "",
+          }).pipe(Effect.orElseSucceed(() => ""));
+          if (responseText) {
+            const parsed = yield* Effect.try({
+              try: () => parseJsonUnknown(responseText),
+              catch: () => null,
+            }).pipe(Effect.orElseSucceed(() => null));
+            if (isRecord(parsed) && typeof parsed.url === "string" && parsed.url.trim()) {
+              url = parsed.url.trim();
+            }
           }
         }
       }
     }
 
     const updatedAt = yield* nowIso();
-    const existingIndex = sites.findIndex((entry) => entry.slug === slug);
-    const existing = existingIndex >= 0 ? sites[existingIndex] : undefined;
     const summary: OpenBotHostedSiteSummary = {
       id: existing ? existing.id : yield* nextId("site"),
       slug,
@@ -4468,15 +4837,30 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
     const token = resolveAuthToken(authToken);
     if (relayUrl && token) {
-      yield* Effect.tryPromise({
+      const deleteKey = yield* nextId("delete");
+      const v1Res = yield* Effect.tryPromise({
         try: () =>
-          fetch(`${relayUrl}/v1/openbot/sites/${encodeURIComponent(slug)}`, {
+          fetch(`${relayUrl}/v1/sites/${encodeURIComponent(slug)}`, {
             method: "DELETE",
-            headers: { authorization: `Bearer ${token}` },
+            headers: {
+              authorization: `Bearer ${token}`,
+              "idempotency-key": deleteKey,
+            },
             signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
           }),
         catch: () => null,
-      }).pipe(Effect.ignore);
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (!v1Res || v1Res.status === 404 || v1Res.status === 405 || v1Res.status === 501) {
+        yield* Effect.tryPromise({
+          try: () =>
+            fetch(`${relayUrl}/v1/openbot/sites/${encodeURIComponent(slug)}`, {
+              method: "DELETE",
+              headers: { authorization: `Bearer ${token}` },
+              signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+            }),
+          catch: () => null,
+        }).pipe(Effect.ignore);
+      }
     }
 
     sites.splice(index, 1);
@@ -7189,6 +7573,13 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         yield* deleteSite(input.slug, input.authToken);
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }
+      case "respondHostedSiteApproval": {
+        const handled = respondHostedSiteApproval(input.id, input.approved);
+        if (!handled) {
+          return yield* notFound(`No pending hosted site approval "${input.id}".`);
+        }
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
       case "configureNearWallet": {
         yield* configureNearWallet({
           network: input.network,
@@ -7518,6 +7909,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     siteRequiresAuth,
     checkSiteAccess,
     prepareHostedSiteFromDirectory,
+    needsHostedSiteApproval,
+    setHostedSiteApprovalRequired,
     requestHostedSiteApproval,
     respondHostedSiteApproval,
     configureNearWallet,
