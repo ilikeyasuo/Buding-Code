@@ -5,6 +5,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-react-native";
+import { Platform } from "react-native";
 
 import type { MessageResolver } from "../i18n/messages";
 import { appScheme } from "../lib/appScheme";
@@ -348,7 +349,7 @@ async function pushCurrentSnapshotToNative(): Promise<void> {
       }
     });
   }
-  if (typeof widget?.setConfigurationParameterEnum === "function") {
+  if (Platform.OS === "ios" && typeof widget?.setConfigurationParameterEnum === "function") {
     widget.setConfigurationParameterEnum("widgetId", [
       { name: lastPublishedResolve(msg("Automatic (Latest)")), value: "auto" },
       ...widgets.map((entry) => ({
