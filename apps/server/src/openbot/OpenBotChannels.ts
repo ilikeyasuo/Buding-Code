@@ -3489,6 +3489,7 @@ const make = Effect.gen(function* () {
                 orgId: org.id,
                 memberId: found.id,
                 role: nextRole,
+                actorRole: "owner",
               })
               .pipe(Effect.mapError((error) => ({ cause: error })));
             if (input.disabled !== undefined) {
@@ -3497,6 +3498,7 @@ const make = Effect.gen(function* () {
                   orgId: org.id,
                   memberId: found.id,
                   disabled: input.disabled,
+                  actorRole: "owner",
                 })
                 .pipe(Effect.mapError((error) => ({ cause: error })));
             }
