@@ -568,6 +568,18 @@ describe("BotAgentExtras", () => {
 
           try {
             yield* extras.action({ _tag: "setGeminiLiveKey", apiKey: "AIzaSyViewerScopeKey1234" });
+            // Non-admin viewers must NOT see keyPreview; admin viewers see redacted preview.
+            expect(extras.snapshot(alice).geminiLive.keyPreview).toBeNull();
+            expect(
+              extras.snapshot({ id: "admin-1", name: "Admin", admin: true }).geminiLive.keyPreview,
+            ).toBeTruthy();
+            // Saved Gemini API key is registered for secret redaction.
+            const { redactSecrets } = yield* Effect.promise(
+              () => import("@t3tools/openbot-vendor"),
+            );
+            expect(redactSecrets("leak AIzaSyViewerScopeKey1234 end")).not.toContain(
+              "AIzaSyViewerScopeKey1234",
+            );
             extras.bindHooks({
               resolveAgent: (agentId) => ({ id: agentId, name: agentId }),
               sendToAgent: (input) =>

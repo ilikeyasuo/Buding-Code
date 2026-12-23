@@ -904,24 +904,44 @@ it.live(
         "prefix [redacted] suffix",
       );
 
-      // End-to-end gateway check: initialize with elicitation has it stripped before reaching upstream
+      // End-to-end gateway check:
+      // 1. Native provider POST preserves elicitation capabilities by default.
       const { route, services, upstream, servers } = yield* setup;
       yield* route();
       const { handler } = yield* handlerFor(services, { enabled: true, servers });
-      const res = yield* call(handler, "/mcp/up/logs", {
+      const nativeRes = yield* call(handler, "/mcp/up/logs", {
         bearer: "session-a",
         body: new TextDecoder().decode(initPayload),
       });
-      assert.strictEqual(res.status, 200);
-      const sentBody = JSON.parse(upstream.hits.at(-1)?.body ?? "{}") as {
+      assert.strictEqual(nativeRes.status, 200);
+      const nativeBody = JSON.parse(upstream.hits.at(-1)?.body ?? "{}") as {
         params?: {
           capabilities?: Record<string, unknown>;
           _meta?: Record<string, Record<string, unknown>>;
         };
       };
-      assert.isUndefined(sentBody.params?.capabilities?.elicitation);
+      assert.deepStrictEqual(nativeBody.params?.capabilities?.elicitation, { form: {} });
+      assert.deepStrictEqual(
+        nativeBody.params?._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation,
+        { url: {} },
+      );
+
+      // 2. When the caller explicitly disables elicitation, capabilities are stripped before upstream.
+      const disabledRes = yield* call(handler, "/mcp/up/logs", {
+        bearer: "session-a",
+        body: new TextDecoder().decode(initPayload),
+        headers: { [McpGatewayHttp.DISABLE_ELICITATION_HEADER]: "1" },
+      });
+      assert.strictEqual(disabledRes.status, 200);
+      const disabledBody = JSON.parse(upstream.hits.at(-1)?.body ?? "{}") as {
+        params?: {
+          capabilities?: Record<string, unknown>;
+          _meta?: Record<string, Record<string, unknown>>;
+        };
+      };
+      assert.isUndefined(disabledBody.params?.capabilities?.elicitation);
       assert.isUndefined(
-        sentBody.params?._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation,
+        disabledBody.params?._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation,
       );
     }).pipe(Effect.scoped),
 );

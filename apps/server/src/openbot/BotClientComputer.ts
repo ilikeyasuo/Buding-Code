@@ -17,7 +17,7 @@ import {
   type OpenBotClientComputerSession,
   type OpenBotClientComputerSnapshot,
 } from "@t3tools/contracts";
-import { redactRoutineError } from "@t3tools/openbot-vendor";
+import { redactRoutineError, redactSecrets } from "@t3tools/openbot-vendor";
 import {
   ClientComputerHub,
   RemoteComputerUse,
@@ -280,6 +280,7 @@ interface TrackedRemoteSession {
   readonly agentName: string;
   readonly agentColor: string | null;
   readonly computerId: string | null;
+  readonly memberId?: string | null;
   readonly startedAt: string;
 }
 
@@ -606,8 +607,18 @@ export const makeBotClientComputer = Effect.fn("OpenBot.clientComputer")(functio
       });
     }
 
+    const visibleDeviceIds = new Set(devices.map((device) => device.id));
     const sessions: OpenBotClientComputerSession[] = [];
     for (const entry of remoteSessions.values()) {
+      if (memberId !== undefined) {
+        const belongsToMember =
+          entry.memberId !== undefined && entry.memberId !== null
+            ? entry.memberId === memberId
+            : entry.computerId !== null
+              ? visibleDeviceIds.has(entry.computerId)
+              : entry.serverId === memberId;
+        if (!belongsToMember) continue;
+      }
       const liveLabel = remote.label(entry.tapId);
       const isHubActive = activeHubRemoteSessions.has(entry.tapId);
       const isStopped =
@@ -629,8 +640,14 @@ export const makeBotClientComputer = Effect.fn("OpenBot.clientComputer")(functio
     return {
       devices,
       sessions,
-      remoteComputerUseAvailable: remote.available() || findComputerUseDevice() !== null,
-      remoteComputerUseActive: remote.active() || activeHubRemoteSessions.size > 0,
+      remoteComputerUseAvailable:
+        memberId === undefined
+          ? remote.available() || findComputerUseDevice() !== null
+          : devices.some((d) => d.computerUse && d.status === "connected"),
+      remoteComputerUseActive:
+        memberId === undefined
+          ? remote.active() || activeHubRemoteSessions.size > 0
+          : sessions.some((s) => s.active),
     };
   };
 
@@ -956,6 +973,7 @@ export const makeBotClientComputer = Effect.fn("OpenBot.clientComputer")(functio
         changed();
       }
       return yield* remote.call(agent, validatedTool, sizedArgs, approvalDeadline).pipe(
+        Effect.map((result) => ({ ...result, text: redactSecrets(result.text) })),
         Effect.catchTags({
           ClientComputerFailed: (error) => Effect.fail(mapClientComputerFailure(error)),
         }),
@@ -1012,6 +1030,7 @@ export const makeBotClientComputer = Effect.fn("OpenBot.clientComputer")(functio
       agentName: agent.agentName,
       agentColor: agent.agentColor,
       computerId: target.computer.id,
+      memberId: target.memberId,
       startedAt: hubSession.startedAt,
     });
     changed();
@@ -1043,6 +1062,7 @@ export const makeBotClientComputer = Effect.fn("OpenBot.clientComputer")(functio
                 currentSession.completedCalls += 1;
               }),
             ),
+            Effect.map((result) => ({ ...result, text: redactSecrets(result.text) })),
             Effect.catchTags({
               ClientComputerFailed: (error) => Effect.fail(mapClientComputerFailure(error)),
             }),
@@ -1277,10 +1297,11 @@ export const makeBotClientComputer = Effect.fn("OpenBot.clientComputer")(functio
           ClientComputerFailed: (error) => Effect.fail(mapClientComputerFailure(error)),
         }),
       );
-    if (commandToSend.kind === "computer_tools" && commandToSend.tool === null) {
-      return { ...result, text: filterHiddenToolLines(result.text) };
-    }
-    return result;
+    const baseText =
+      commandToSend.kind === "computer_tools" && commandToSend.tool === null
+        ? filterHiddenToolLines(result.text)
+        : result.text;
+    return { ...result, text: redactSecrets(baseText) };
   });
 
   const enforceViewerMember = (
@@ -1546,7 +1567,9 @@ export const makeBotClientComputer = Effect.fn("OpenBot.clientComputer")(functio
                 id: input.requestId,
                 ok: true,
                 result: {
-                  text: formatRunTimeoutText(pending.command.timeoutMs, input.result?.text),
+                  text: redactSecrets(
+                    formatRunTimeoutText(pending.command.timeoutMs, input.result?.text),
+                  ),
                   image: null,
                 },
               };
@@ -1558,14 +1581,14 @@ export const makeBotClientComputer = Effect.fn("OpenBot.clientComputer")(functio
                   ? {
                       id: input.requestId,
                       ok: false,
-                      error: input.error ?? "Command failed on client computer.",
+                      error: redactSecrets(input.error ?? "Command failed on client computer."),
                       code: input.errorCode ?? "failed",
                     }
                   : {
                       id: input.requestId,
                       ok: true,
                       result: {
-                        text: input.result.text,
+                        text: redactSecrets(input.result.text),
                         image: input.result.image,
                       },
                     };

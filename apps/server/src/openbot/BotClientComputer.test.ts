@@ -780,6 +780,43 @@ describe("OpenBot Client Computer", () => {
           }
           expect(yield* Fiber.join(resumedFiber)).toEqual({ text: "resumed ok", image: null });
 
+          // Resumed session is visible to memberA and admin, but NOT leaked to memberB
+          const memberASnap = yield* clientComp.action({ _tag: "list" }, memberA);
+          const memberBSnap = yield* clientComp.action({ _tag: "list" }, memberB);
+          expect(memberASnap._tag).toBe("snapshot");
+          expect(memberBSnap._tag).toBe("snapshot");
+          if (memberASnap._tag === "snapshot" && memberBSnap._tag === "snapshot") {
+            expect(memberASnap.snapshot.sessions.length).toBeGreaterThan(0);
+            expect(memberBSnap.snapshot.sessions).toEqual([]);
+          }
+
+          // Tool outputs redact registered secrets
+          const { registerSecretValue } = yield* Effect.promise(
+            () => import("@t3tools/openbot-vendor/mcp-access"),
+          );
+          registerSecretValue("sk-client-computer-secret-9999");
+          const secretFiber = yield* Effect.forkChild(
+            clientComp.remoteCall(agent, "click", { x: 2, y: 3 }, "dev-a"),
+          );
+          yield* Effect.yieldNow;
+          const secretPoll = yield* clientComp.action(
+            { _tag: "pollPendingCommands", clientId: "dev-a" },
+            memberA,
+          );
+          if (secretPoll._tag === "pendingCommands" && secretPoll.commands[0]) {
+            yield* clientComp.action(
+              {
+                _tag: "submitCommandResult",
+                requestId: secretPoll.commands[0].requestId,
+                result: { text: "token=sk-client-computer-secret-9999 ok", image: null },
+              },
+              memberA,
+            );
+          }
+          const secretResult = yield* Fiber.join(secretFiber);
+          expect(secretResult.text).not.toContain("sk-client-computer-secret-9999");
+          expect(secretResult.text).toContain("[redacted]");
+
           // Fail-closed non-admin RBAC: memberB cannot stop or reapprove another member's
           // (serverId, agentId) even when no entry exists in remoteSessions
           const absentStopByOther = yield* clientComp

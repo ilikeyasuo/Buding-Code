@@ -476,6 +476,22 @@ describe("BotSpreadsheet formula evaluator and OOXML preservation", () => {
           baseEntries["xl/calcChain.xml"] = encodeText(
             '<?xml version="1.0" encoding="UTF-8"?><calcChain xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><c r="B1" i="1"/><c r="C1"/></calcChain>',
           );
+          baseEntries["[Content_Types].xml"] = encodeText(
+            new TextDecoder()
+              .decode(baseEntries["[Content_Types].xml"]!)
+              .replace(
+                "</Types>",
+                '<Override PartName="/xl/calcChain.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml"/></Types>',
+              ),
+          );
+          baseEntries["xl/_rels/workbook.xml.rels"] = encodeText(
+            new TextDecoder()
+              .decode(baseEntries["xl/_rels/workbook.xml.rels"]!)
+              .replace(
+                "</Relationships>",
+                '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/calcChain" Target="calcChain.xml"/></Relationships>',
+              ),
+          );
 
           const xlsxPath = path.join(dir, "edge.xlsx");
           yield* fs.writeFile(xlsxPath, zipSync(baseEntries));
@@ -533,6 +549,13 @@ describe("BotSpreadsheet formula evaluator and OOXML preservation", () => {
           });
           const afterDelLast = unzipSync(yield* fs.readFile(xlsxPath));
           expect(afterDelLast["xl/calcChain.xml"]).toBeUndefined();
+          const finalContentTypes = new TextDecoder().decode(afterDelLast["[Content_Types].xml"]!);
+          const finalWorkbookRels = new TextDecoder().decode(
+            afterDelLast["xl/_rels/workbook.xml.rels"]!,
+          );
+          expect(finalContentTypes).not.toContain("calcChain.xml");
+          expect(finalWorkbookRels).not.toContain("calcChain.xml");
+          expect(finalWorkbookRels).not.toContain("/calcChain");
         }),
       ).pipe(Effect.provide(testLayer)),
   );

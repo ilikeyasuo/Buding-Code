@@ -1,3 +1,7 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Symlink-safe extraction uses node:fs O_NOFOLLOW and lstat/realpath checks.
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import {
   OPENBOT_AVATAR_HUES,
   OPENBOT_LOCAL_MEMBER_ID,
@@ -51,6 +55,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -65,6 +70,10 @@ const LIBRARY_FOLDER = "library";
 const FORMAT_NAME = "openbot-instance-transfer";
 const FORMAT_VERSION = 1;
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
+const MAX_DECOMPRESSED_ARCHIVE_BYTES = 512 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES = 10_000;
+const MAX_SKILL_BUNDLE_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+const MAX_SKILL_BUNDLE_ENTRIES = 2_000;
 const MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_FILES_PER_AGENT = 500;
 const REMOTE_COPY_TIMEOUT_MS = 120_000;
@@ -100,6 +109,112 @@ const normalizeMissedPolicy = (value: unknown): "run-once" | "skip" | undefined 
 };
 
 const SENSITIVE_KEY_RE = /(secret|token|key|password|passwd|auth|cookie|credential)/iu;
+
+export const safeUnzipArchive = (
+  bytes: Uint8Array,
+  limits?: {
+    readonly maxTotalBytes?: number;
+    readonly maxEntries?: number;
+  },
+): Record<string, Uint8Array> => {
+  const maxTotalBytes = limits?.maxTotalBytes ?? MAX_DECOMPRESSED_ARCHIVE_BYTES;
+  const maxEntries = limits?.maxEntries ?? MAX_ARCHIVE_ENTRIES;
+  let entryCount = 0;
+  let declaredTotalBytes = 0;
+  const unzipped = unzipSync(bytes, {
+    filter: (file) => {
+      entryCount += 1;
+      if (entryCount > maxEntries) {
+        throw new Error("Archive exceeds maximum file entry count limit.");
+      }
+      const entrySize =
+        typeof file.originalSize === "number" &&
+        Number.isFinite(file.originalSize) &&
+        file.originalSize >= 0
+          ? file.originalSize
+          : 0;
+      declaredTotalBytes += entrySize;
+      if (declaredTotalBytes > maxTotalBytes) {
+        throw new Error("Archive exceeds maximum decompressed byte limit.");
+      }
+      return true;
+    },
+  });
+  const entries = Object.entries(unzipped);
+  if (entries.length > maxEntries) {
+    throw new Error("Archive exceeds maximum file entry count limit.");
+  }
+  let actualTotalBytes = 0;
+  for (const [, data] of entries) {
+    actualTotalBytes += data.byteLength;
+    if (actualTotalBytes > maxTotalBytes) {
+      throw new Error("Archive exceeds maximum decompressed byte limit.");
+    }
+  }
+  return unzipped;
+};
+
+const isEnoentError = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "code" in error &&
+  (error as { code?: unknown }).code === "ENOENT";
+
+export const writeTransferFileSafely = async (
+  rootDir: string,
+  relPath: string,
+  bytes: Uint8Array,
+): Promise<boolean> => {
+  const normalizedRel = relPath.replaceAll("\\", "/");
+  const segments = normalizedRel.split("/").filter((seg) => seg.length > 0);
+  if (segments.length === 0 || segments.some((seg) => seg === "." || seg === "..")) {
+    return false;
+  }
+  try {
+    await NodeFSP.mkdir(rootDir, { recursive: true });
+    const rootStat = await NodeFSP.lstat(rootDir);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
+    const realRoot = await NodeFSP.realpath(rootDir);
+
+    let current = rootDir;
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      current = NodePath.join(current, segments[i]!);
+      try {
+        const stat = await NodeFSP.lstat(current);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+      } catch (error) {
+        if (!isEnoentError(error)) return false;
+        await NodeFSP.mkdir(current);
+      }
+    }
+
+    const realParent = await NodeFSP.realpath(current);
+    if (realParent !== realRoot && !realParent.startsWith(`${realRoot}${NodePath.sep}`)) {
+      return false;
+    }
+
+    const target = NodePath.join(current, segments[segments.length - 1]!);
+    try {
+      const targetStat = await NodeFSP.lstat(target);
+      if (targetStat.isSymbolicLink() || !targetStat.isFile()) return false;
+    } catch (error) {
+      if (!isEnoentError(error)) return false;
+    }
+
+    const noFollow = NodeFS.constants.O_NOFOLLOW ?? 0;
+    const flags =
+      NodeFS.constants.O_WRONLY | NodeFS.constants.O_CREAT | NodeFS.constants.O_TRUNC | noFollow;
+    const handle = await NodeFSP.open(target, flags, 0o600);
+    try {
+      await handle.writeFile(bytes);
+    } finally {
+      await handle.close();
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 const sha256Hex = (bytes: Uint8Array): Effect.Effect<string> =>
   Effect.promise(async () => {
@@ -890,12 +1005,220 @@ const exportChannelMessagesForArchive = (
   return out;
 };
 
-const exportBotHistoryForArchive = (
+const parseV2HistoryMessages = (
+  msgRows: ReadonlyArray<Record<string, unknown>>,
+  agentKeyById: ReadonlyMap<string, string>,
+  fallbackIso: string,
+): SerializedHistoryMessage[] => {
+  const messages: SerializedHistoryMessage[] = [];
+  for (const mrow of msgRows) {
+    const rawJson = typeof mrow.payload_json === "string" ? mrow.payload_json : "";
+    let parsedMsg: Record<string, unknown> | null = null;
+    try {
+      const decoded = parseJsonUnknown(rawJson);
+      if (isRecord(decoded)) parsedMsg = decoded;
+    } catch {
+      parsedMsg = null;
+    }
+    const id =
+      typeof mrow.message_id === "string" && mrow.message_id.length > 0
+        ? mrow.message_id
+        : typeof parsedMsg?.id === "string"
+          ? parsedMsg.id
+          : null;
+    if (!id) continue;
+    const text = typeof parsedMsg?.text === "string" ? parsedMsg.text : "";
+    const createdAt =
+      typeof mrow.created_at === "string"
+        ? mrow.created_at
+        : typeof parsedMsg?.createdAt === "string"
+          ? parsedMsg.createdAt
+          : fallbackIso;
+    const rawRole = typeof mrow.role === "string" ? mrow.role : parsedMsg?.role;
+    const author: ConversationMessage["author"] =
+      rawRole === "assistant" || rawRole === "agent"
+        ? "agent"
+        : normalizeAuthor(parsedMsg?.author ?? rawRole);
+    const rawSenderId =
+      typeof parsedMsg?.senderAgentId === "string" ? parsedMsg.senderAgentId : undefined;
+    const senderAgentKey = rawSenderId ? agentKeyById.get(rawSenderId) : undefined;
+    const replyTo =
+      typeof parsedMsg?.replyToMessageId === "string" || parsedMsg?.replyToMessageId === null
+        ? parsedMsg.replyToMessageId
+        : undefined;
+    const reaction =
+      typeof parsedMsg?.reaction === "string" && isMessageReaction(parsedMsg.reaction)
+        ? parsedMsg.reaction
+        : undefined;
+    const itemType = typeof parsedMsg?.itemType === "string" ? parsedMsg.itemType : undefined;
+    const source = normalizeSource(parsedMsg?.source);
+    messages.push({
+      id,
+      author,
+      text,
+      createdAt,
+      status: normalizeStatus(parsedMsg?.status),
+      ...(itemType !== undefined ? { itemType } : {}),
+      ...(source !== undefined ? { source } : {}),
+      ...(senderAgentKey !== undefined ? { senderAgentKey } : {}),
+      ...(replyTo !== undefined ? { replyToMessageId: replyTo } : {}),
+      ...(reaction !== undefined ? { reaction } : {}),
+    });
+  }
+  return messages;
+};
+
+const toV2HistoryThread = (
+  row: Record<string, unknown>,
+  messages: SerializedHistoryMessage[],
+  fallbackIso: string,
+): SerializedHistoryThread | null => {
+  const threadId = typeof row.thread_id === "string" ? row.thread_id : null;
+  if (!threadId || messages.length === 0) return null;
+  let parsedThread: Record<string, unknown> | null = null;
+  if (typeof row.payload_json === "string" && row.payload_json.length > 0) {
+    try {
+      const decoded = parseJsonUnknown(row.payload_json);
+      if (isRecord(decoded)) parsedThread = decoded;
+    } catch {
+      parsedThread = null;
+    }
+  }
+  const origin = parsedThread?.origin === "agent" ? ("agent" as const) : ("user" as const);
+  const rawTitleSource = parsedThread?.titleSource;
+  const titleSource =
+    rawTitleSource === "auto" || rawTitleSource === "user" || rawTitleSource === "agent"
+      ? rawTitleSource
+      : ("auto" as const);
+  return {
+    title: typeof row.title === "string" ? row.title : "",
+    origin,
+    titleSource,
+    archived: row.archived_at !== null && row.archived_at !== undefined,
+    createdAt: typeof row.created_at === "string" ? row.created_at : fallbackIso,
+    updatedAt: typeof row.updated_at === "string" ? row.updated_at : fallbackIso,
+    messages,
+  };
+};
+
+const sqlClientTableColumns = Effect.fn("OpenBot.transferSqlColumns")(function* (
+  sql: SqlClient.SqlClient,
+  tableName: string,
+): Effect.fn.Return<Set<string>> {
+  const rows = yield* sql<{ readonly name: string }>`
+    SELECT name FROM pragma_table_info(${tableName})
+  `.pipe(Effect.orElseSucceed(() => []));
+  return new Set(rows.map((r) => r.name));
+});
+
+const exportBotHistoryForArchive = Effect.fn("OpenBot.transferExportHistory")(function* (
+  channels: OpenBotChannels["Service"],
+  botId: string,
+  botProjectId: string,
+  agentKeyById: ReadonlyMap<string, string>,
+  fallbackIso: string,
+  sqlClientOpt: Option.Option<SqlClient.SqlClient>,
+): Effect.fn.Return<SerializedHistoryThread[]> {
+  // 1. Prefer T3's real orchestration_v2_projection_threads / orchestration_v2_projection_messages via SqlClient.
+  if (Option.isSome(sqlClientOpt) && botProjectId.length > 0) {
+    const sql = sqlClientOpt.value;
+    const threadCols = yield* sqlClientTableColumns(sql, "orchestration_v2_projection_threads");
+    const msgCols = yield* sqlClientTableColumns(sql, "orchestration_v2_projection_messages");
+    if (threadCols.size > 0 && msgCols.size > 0) {
+      const selectArchived = threadCols.has("archived_at")
+        ? sql`archived_at`
+        : sql`NULL AS archived_at`;
+      const selectCreated = threadCols.has("created_at")
+        ? sql`created_at`
+        : sql`${fallbackIso} AS created_at`;
+      const selectUpdated = threadCols.has("updated_at")
+        ? sql`updated_at`
+        : sql`${fallbackIso} AS updated_at`;
+      const v2Threads = yield* sql<Record<string, unknown>>`
+        SELECT thread_id, title, ${selectCreated}, ${selectUpdated}, ${selectArchived}, payload_json
+          FROM orchestration_v2_projection_threads
+         WHERE project_id = ${botProjectId}
+           AND deleted_at IS NULL
+           AND thread_id NOT LIKE 'openbot:%'
+           AND thread_id NOT LIKE 'inbox-%'
+           AND thread_id NOT LIKE 'routine-%'
+           AND COALESCE(json_extract(payload_json, '$.lineage.workflowStep'), 0) != 1
+         ORDER BY created_at ASC, thread_id ASC
+      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Record<string, unknown>>));
+      const collected: SerializedHistoryThread[] = [];
+      for (const row of v2Threads) {
+        const threadId = typeof row.thread_id === "string" ? row.thread_id : null;
+        if (!threadId) continue;
+        const msgRows = yield* sql<Record<string, unknown>>`
+          SELECT message_id, role, created_at, payload_json
+            FROM orchestration_v2_projection_messages
+           WHERE thread_id = ${threadId}
+             AND streaming = 0
+           ORDER BY created_at ASC, message_id ASC
+        `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Record<string, unknown>>));
+        const messages = parseV2HistoryMessages(msgRows, agentKeyById, fallbackIso);
+        const thread = toV2HistoryThread(row, messages, fallbackIso);
+        if (thread) collected.push(thread);
+      }
+      if (collected.length > 0) return collected;
+    }
+  }
+
+  // 2. Check if orchestration_v2 tables exist directly on channels.database.connection.
+  const db = channels.database.connection;
+  if (
+    botProjectId.length > 0 &&
+    tableExists(channels, "orchestration_v2_projection_threads") &&
+    tableExists(channels, "orchestration_v2_projection_messages")
+  ) {
+    const v2ThreadRows = db
+      .prepare(
+        `SELECT thread_id, title, created_at, updated_at, archived_at, payload_json
+           FROM orchestration_v2_projection_threads
+          WHERE project_id = ?
+            AND deleted_at IS NULL
+            AND thread_id NOT LIKE 'openbot:%'
+            AND thread_id NOT LIKE 'inbox-%'
+            AND thread_id NOT LIKE 'routine-%'
+            AND COALESCE(json_extract(payload_json, '$.lineage.workflowStep'), 0) != 1
+          ORDER BY created_at ASC, thread_id ASC`,
+      )
+      .all(botProjectId) as Array<Record<string, unknown>>;
+    const v2MsgStmt = db.prepare(
+      `SELECT message_id, role, created_at, payload_json
+         FROM orchestration_v2_projection_messages
+        WHERE thread_id = ?
+          AND streaming = 0
+        ORDER BY created_at ASC, message_id ASC`,
+    );
+    const collected: SerializedHistoryThread[] = [];
+    for (const row of v2ThreadRows) {
+      const threadId = typeof row.thread_id === "string" ? row.thread_id : null;
+      if (!threadId) continue;
+      const msgRows = v2MsgStmt.all(threadId) as Array<Record<string, unknown>>;
+      const messages = parseV2HistoryMessages(msgRows, agentKeyById, fallbackIso);
+      const thread = toV2HistoryThread(row, messages, fallbackIso);
+      if (thread) collected.push(thread);
+    }
+    if (collected.length > 0) return collected;
+  }
+
+  // 3. Graceful fallback when only legacy OpenBot projection_threads exist (e.g., legacy test SQLite DB).
+  return exportLegacyBotHistoryFromDb(channels, botId, agentKeyById, fallbackIso);
+});
+
+const exportLegacyBotHistoryFromDb = (
   channels: OpenBotChannels["Service"],
   botId: string,
   agentKeyById: ReadonlyMap<string, string>,
   fallbackIso: string,
 ): SerializedHistoryThread[] => {
+  if (
+    !tableExists(channels, "projection_threads") ||
+    !tableExists(channels, "projection_thread_messages")
+  ) {
+    return [];
+  }
   const db = channels.database.connection;
   const threads: SerializedHistoryThread[] = [];
   const hasAgentThreads = tableExists(channels, "projection_agent_threads");
@@ -1541,6 +1864,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
   const random = yield* SecureRandom.SecureRandom;
   const config = yield* ServerConfig.ServerConfig;
   const serverSettingsOption = yield* Effect.serviceOption(ServerSettingsService);
+  const sqlClientOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
   const lock = Semaphore.makeUnsafe(1);
 
   const exportsByToken = new Map<string, PendingExport>();
@@ -1876,7 +2200,14 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       let historyFile: string | null = null;
       let historyThreadCount = 0;
       if (input.includeHistory === true) {
-        const historyThreads = exportBotHistoryForArchive(channels, bot.id, agentKeyById, nowIso);
+        const historyThreads = yield* exportBotHistoryForArchive(
+          channels,
+          bot.id,
+          bot.projectId,
+          agentKeyById,
+          nowIso,
+          sqlClientOpt,
+        );
         if (historyThreads.length > 0) {
           historyFile = `agents/${key}/history.json`;
           historyThreadCount = historyThreads.length;
@@ -1952,7 +2283,11 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         .pipe(Effect.orElseSucceed(() => null));
       if (!bundleBytes) continue;
       const unpacked = yield* Effect.try({
-        try: () => unzipSync(bundleBytes),
+        try: () =>
+          safeUnzipArchive(bundleBytes, {
+            maxTotalBytes: MAX_SKILL_BUNDLE_DECOMPRESSED_BYTES,
+            maxEntries: MAX_SKILL_BUNDLE_ENTRIES,
+          }),
         catch: () => null,
       }).pipe(Effect.orElseSucceed(() => null));
       if (!unpacked) continue;
@@ -2405,8 +2740,13 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       return yield* failed("Archive exceeds the 64 MiB transfer limit.");
     }
     const unzipped = yield* Effect.try({
-      try: () => unzipSync(bytes),
-      catch: () => failed("Could not read ZIP archive."),
+      try: () => safeUnzipArchive(bytes),
+      catch: (error) =>
+        failed(
+          error instanceof Error && error.message.includes("limit")
+            ? error.message
+            : "Could not read ZIP archive.",
+        ),
     });
     const manifestRaw = unzipped[MANIFEST_NAME] ?? unzipped[LEGACY_MANIFEST_NAME];
     if (!manifestRaw) {
@@ -2872,6 +3212,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
     const skipped: Array<{ key: string; name: string; reason: string }> = [];
     const warnings: string[] = [];
     const createdAgentIdByKey = new Map<string, string>();
+    const createdBotByKey = new Map<string, { readonly id: string; readonly projectId: string }>();
     const createdChannelIdByKey = new Map<string, string>();
     const createdRoutineIdByAgentAndKey = new Map<string, string>();
     const savePicture = writePicture(config.attachmentsDir);
@@ -2933,7 +3274,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       }
     }
 
-    // Restore shared folder files if present.
+    // Restore shared folder files if present (rejecting symlinks on any path segment or target).
     if (manifest.shared && isSafeRelPath(manifest.shared)) {
       const sharedPrefix = `${manifest.shared.replace(/\/+$/u, "")}/`;
       const sharedTargetRoot = path.join(config.stateDir, "openbot-shared");
@@ -2941,9 +3282,12 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         if (!entryName.startsWith(sharedPrefix)) continue;
         const rel = entryName.slice(sharedPrefix.length);
         if (!isSafeRelPath(rel)) continue;
-        const target = path.join(sharedTargetRoot, rel);
-        yield* fs.makeDirectory(path.dirname(target), { recursive: true }).pipe(Effect.ignore);
-        yield* fs.writeFile(target, entryBytes).pipe(Effect.ignore);
+        const ok = yield* Effect.promise(() =>
+          writeTransferFileSafely(sharedTargetRoot, rel, entryBytes),
+        );
+        if (!ok) {
+          warnings.push(`Skipped unsafe or symlinked shared file: ${entryName}`);
+        }
       }
     }
 
@@ -2982,6 +3326,8 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       }
       const bot = created.bot;
       createdAgentIdByKey.set(agent.key, bot.id);
+      const botProjectId = channels.bots.get(bot.id)?.projectId ?? "";
+      createdBotByKey.set(agent.key, { id: bot.id, projectId: botProjectId });
       importedAgents.push({ id: bot.id, name: bot.name });
 
       // Restore avatar image and safe extended bot metadata.
@@ -3051,9 +3397,12 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             warnings.push(`Skipped unsafe path: ${entryName}`);
             continue;
           }
-          const target = path.join(bot.workspacePath, rel);
-          yield* fs.makeDirectory(path.dirname(target), { recursive: true }).pipe(Effect.ignore);
-          yield* fs.writeFile(target, bytes).pipe(Effect.ignore);
+          const ok = yield* Effect.promise(() =>
+            writeTransferFileSafely(bot.workspacePath, rel, bytes),
+          );
+          if (!ok) {
+            warnings.push(`Skipped unsafe or symlinked workspace file: ${entryName}`);
+          }
         }
       }
 
@@ -3151,21 +3500,51 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
     // Restore bot DM conversation history after all selected agents have new IDs so cross-bot references remap cleanly.
     if (input.includeHistory) {
       const db = channels.database.connection;
-      const hasAgentThreads = tableExists(channels, "projection_agent_threads");
-      const insertThread = db.prepare(
-        "INSERT INTO projection_threads (thread_id, agent_id, title, active_turn_id, created_at, updated_at, last_event_sequence) VALUES (?, ?, ?, NULL, ?, ?, 0)",
-      );
+      const v2Sql = Option.isSome(sqlClientOpt) ? sqlClientOpt.value : null;
+      const v2SqlThreadCols = v2Sql
+        ? yield* sqlClientTableColumns(v2Sql, "orchestration_v2_projection_threads")
+        : new Set<string>();
+      const v2SqlMsgCols = v2Sql
+        ? yield* sqlClientTableColumns(v2Sql, "orchestration_v2_projection_messages")
+        : new Set<string>();
+      const useV2SqlClient = v2Sql !== null && v2SqlThreadCols.size > 0 && v2SqlMsgCols.size > 0;
+      const useV2LocalDb =
+        !useV2SqlClient &&
+        tableExists(channels, "orchestration_v2_projection_threads") &&
+        tableExists(channels, "orchestration_v2_projection_messages");
+      const hasLegacyThreads =
+        tableExists(channels, "projection_threads") &&
+        tableExists(channels, "projection_thread_messages");
+      const hasAgentThreads = hasLegacyThreads && tableExists(channels, "projection_agent_threads");
+      const insertThread = hasLegacyThreads
+        ? db.prepare(
+            "INSERT INTO projection_threads (thread_id, agent_id, title, active_turn_id, created_at, updated_at, last_event_sequence) VALUES (?, ?, ?, NULL, ?, ?, 0)",
+          )
+        : null;
       const insertAgentThread = hasAgentThreads
         ? db.prepare(
             "INSERT INTO projection_agent_threads (thread_id, agent_id, legacy_task_id, origin, title, title_source, outcome, error, created_at, updated_at, archived_at, last_event_sequence) VALUES (?, ?, NULL, ?, ?, ?, 'completed', NULL, ?, ?, ?, 0)",
           )
         : null;
-      const insertMessage = db.prepare(
-        "INSERT INTO projection_thread_messages (thread_id, message_id, turn_id, author, status, item_type, created_at, ordinal, message_json, last_event_sequence, group_start, group_first, group_id, turn_rank) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0)",
-      );
+      const insertMessage = hasLegacyThreads
+        ? db.prepare(
+            "INSERT INTO projection_thread_messages (thread_id, message_id, turn_id, author, status, item_type, created_at, ordinal, message_json, last_event_sequence, group_start, group_first, group_id, turn_rank) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0)",
+          )
+        : null;
+      const insertV2LocalThread = useV2LocalDb
+        ? db.prepare(
+            "INSERT INTO orchestration_v2_projection_threads (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json) VALUES (?, ?, ?, ?, 'full-access', 'default', NULL, ?, ?, ?, NULL, ?)",
+          )
+        : null;
+      const insertV2LocalMessage = useV2LocalDb
+        ? db.prepare(
+            "INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json) VALUES (?, ?, NULL, NULL, ?, 0, ?, ?, ?)",
+          )
+        : null;
 
       for (const agent of manifest.agents) {
         const botId = createdAgentIdByKey.get(agent.key);
+        const createdBot = createdBotByKey.get(agent.key);
         if (!botId) continue;
         const candidatePaths = [
           agent.historyFile,
@@ -3189,17 +3568,22 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             historyAttachmentMap.set(hFile.id, importedList[0]);
           }
         }
+        const defaultProvider =
+          agent.modelSelection?.instanceId ??
+          (agent.provider === "claude" ? "claudeAgent" : agent.provider || "claudeAgent");
         for (const thread of parsedHistory.threads) {
           const newThreadId = `imported-dm-${yield* random.uuidV4()}`;
           const messageIdMap = new Map<string, string>();
           const preparedMessages: Array<{
             readonly messageId: string;
             readonly author: ConversationMessage["author"];
+            readonly text: string;
             readonly status: ConversationMessage["status"];
             readonly itemType: string | null;
             readonly createdAt: string;
             readonly ordinal: number;
             readonly messageJson: string;
+            readonly messageObj: ConversationMessage;
           }> = [];
 
           for (const [index, msg] of thread.messages.entries()) {
@@ -3235,55 +3619,180 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             preparedMessages.push({
               messageId: newMsgId,
               author: messageObj.author,
+              text: messageObj.text,
               status: messageObj.status,
               itemType: messageObj.itemType ?? null,
               createdAt: messageObj.createdAt,
               ordinal: index + 1,
               messageJson: encodeJsonUnknown(messageObj),
+              messageObj,
             });
           }
 
           if (preparedMessages.length === 0) continue;
-          const inserted = yield* Effect.try({
-            try: () => {
-              insertThread.run(
-                newThreadId,
-                botId,
-                thread.title,
-                thread.createdAt,
-                thread.updatedAt,
-              );
-              if (insertAgentThread) {
-                insertAgentThread.run(
+          const v2ThreadPayload = encodeJsonUnknown({
+            id: newThreadId,
+            projectId: createdBot?.projectId ?? botId,
+            title: thread.title,
+            defaultProvider,
+            providerInstanceId: defaultProvider,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdAt: thread.createdAt,
+            updatedAt: thread.updatedAt,
+            archivedAt: thread.archived ? thread.updatedAt : null,
+            deletedAt: null,
+            origin: thread.origin,
+            titleSource: thread.titleSource,
+          });
+          let inserted = false;
+          if (useV2SqlClient && v2Sql && createdBot?.projectId) {
+            inserted = yield* Effect.gen(function* () {
+              const archivedAt = thread.archived ? thread.updatedAt : null;
+              if (v2SqlThreadCols.has("provider_instance_id")) {
+                yield* v2Sql`
+                  INSERT INTO orchestration_v2_projection_threads (
+                    thread_id, project_id, title, default_provider, provider_instance_id,
+                    runtime_mode, interaction_mode, active_provider_thread_id,
+                    created_at, updated_at, archived_at, deleted_at, payload_json
+                  ) VALUES (
+                    ${newThreadId}, ${createdBot.projectId}, ${thread.title}, ${defaultProvider}, ${defaultProvider},
+                    'full-access', 'default', NULL,
+                    ${thread.createdAt}, ${thread.updatedAt}, ${archivedAt}, NULL, ${v2ThreadPayload}
+                  )
+                `;
+              } else {
+                yield* v2Sql`
+                  INSERT INTO orchestration_v2_projection_threads (
+                    thread_id, project_id, title, default_provider,
+                    runtime_mode, interaction_mode, active_provider_thread_id,
+                    created_at, updated_at, archived_at, deleted_at, payload_json
+                  ) VALUES (
+                    ${newThreadId}, ${createdBot.projectId}, ${thread.title}, ${defaultProvider},
+                    'full-access', 'default', NULL,
+                    ${thread.createdAt}, ${thread.updatedAt}, ${archivedAt}, NULL, ${v2ThreadPayload}
+                  )
+                `;
+              }
+              for (const row of preparedMessages) {
+                const v2Role = row.author === "agent" ? "assistant" : "user";
+                const v2MsgPayload = encodeJsonUnknown({
+                  ...row.messageObj,
+                  threadId: newThreadId,
+                  runId: null,
+                  nodeId: null,
+                  role: v2Role,
+                  streaming: false,
+                  updatedAt: row.createdAt,
+                });
+                if (v2SqlMsgCols.has("search_text") && v2SqlMsgCols.has("cjk_bigrams")) {
+                  yield* v2Sql`
+                    INSERT INTO orchestration_v2_projection_messages (
+                      message_id, thread_id, run_id, node_id, role, streaming,
+                      created_at, updated_at, payload_json, search_text, cjk_bigrams
+                    ) VALUES (
+                      ${row.messageId}, ${newThreadId}, NULL, NULL, ${v2Role}, 0,
+                      ${row.createdAt}, ${row.createdAt}, ${v2MsgPayload}, ${row.text}, NULL
+                    )
+                  `;
+                } else {
+                  yield* v2Sql`
+                    INSERT INTO orchestration_v2_projection_messages (
+                      message_id, thread_id, run_id, node_id, role, streaming,
+                      created_at, updated_at, payload_json
+                    ) VALUES (
+                      ${row.messageId}, ${newThreadId}, NULL, NULL, ${v2Role}, 0,
+                      ${row.createdAt}, ${row.createdAt}, ${v2MsgPayload}
+                    )
+                  `;
+                }
+              }
+              return true;
+            }).pipe(Effect.orElseSucceed(() => false));
+          } else if (
+            useV2LocalDb &&
+            insertV2LocalThread &&
+            insertV2LocalMessage &&
+            createdBot?.projectId
+          ) {
+            inserted = yield* Effect.try({
+              try: () => {
+                insertV2LocalThread.run(
                   newThreadId,
-                  botId,
-                  thread.origin,
+                  createdBot.projectId,
                   thread.title,
-                  thread.titleSource,
+                  defaultProvider,
                   thread.createdAt,
                   thread.updatedAt,
                   thread.archived ? thread.updatedAt : null,
+                  v2ThreadPayload,
                 );
-              }
-              for (const row of preparedMessages) {
-                insertMessage.run(
+                for (const row of preparedMessages) {
+                  const v2Role = row.author === "agent" ? "assistant" : "user";
+                  const v2MsgPayload = encodeJsonUnknown({
+                    ...row.messageObj,
+                    threadId: newThreadId,
+                    runId: null,
+                    nodeId: null,
+                    role: v2Role,
+                    streaming: false,
+                    updatedAt: row.createdAt,
+                  });
+                  insertV2LocalMessage.run(
+                    row.messageId,
+                    newThreadId,
+                    v2Role,
+                    row.createdAt,
+                    row.createdAt,
+                    v2MsgPayload,
+                  );
+                }
+                return true;
+              },
+              catch: () => false,
+            }).pipe(Effect.orElseSucceed(() => false));
+          } else if (insertThread && insertMessage) {
+            inserted = yield* Effect.try({
+              try: () => {
+                insertThread.run(
                   newThreadId,
-                  row.messageId,
-                  row.author,
-                  row.status,
-                  row.itemType,
-                  row.createdAt,
-                  row.ordinal,
-                  row.messageJson,
-                  row.createdAt,
-                  row.ordinal,
-                  `message:${row.messageId}`,
+                  botId,
+                  thread.title,
+                  thread.createdAt,
+                  thread.updatedAt,
                 );
-              }
-              return true;
-            },
-            catch: () => false,
-          }).pipe(Effect.orElseSucceed(() => false));
+                if (insertAgentThread) {
+                  insertAgentThread.run(
+                    newThreadId,
+                    botId,
+                    thread.origin,
+                    thread.title,
+                    thread.titleSource,
+                    thread.createdAt,
+                    thread.updatedAt,
+                    thread.archived ? thread.updatedAt : null,
+                  );
+                }
+                for (const row of preparedMessages) {
+                  insertMessage.run(
+                    newThreadId,
+                    row.messageId,
+                    row.author,
+                    row.status,
+                    row.itemType,
+                    row.createdAt,
+                    row.ordinal,
+                    row.messageJson,
+                    row.createdAt,
+                    row.ordinal,
+                    `message:${row.messageId}`,
+                  );
+                }
+                return true;
+              },
+              catch: () => false,
+            }).pipe(Effect.orElseSucceed(() => false));
+          }
 
           if (inserted) {
             importedHistoryThreads += 1;

@@ -14,7 +14,7 @@ import * as Queue from "effect/Queue";
 
 import * as ServerConfig from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { makeBotTransfer } from "./BotTransfer.ts";
+import { makeBotTransfer, safeUnzipArchive, writeTransferFileSafely } from "./BotTransfer.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { channelsAt, designBot } from "./OpenBotChannels.testkit.ts";
 
@@ -1292,6 +1292,191 @@ describe("OpenBot Full Instance Transfer", () => {
           expect(outcome?.restoredPolicies.timezone).toBe("America/New_York");
           expect(outcome?.restoredPolicies.sharedPersonality).toBe("Direct and clear");
           expect(outcome?.restoredPolicies.agentMemoryLimit).toBe(128);
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto))),
+  );
+
+  it.effect(
+    "enforces ZIP-bomb caps, rejects symlink writes, and round-trips orchestration_v2 DM history",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-transfer-sec-v2-" });
+
+          // 1. safeUnzipArchive rejects ZIP-bomb decompressed byte limit and file entry limit
+          const bombZip = zipSync({
+            "big.txt": new Uint8Array(64 * 1024).fill(65),
+          });
+          expect(() => safeUnzipArchive(bombZip, { maxTotalBytes: 4 * 1024 })).toThrow(/limit/i);
+          const manyEntries: Record<string, Uint8Array> = {};
+          for (let i = 0; i < 12; i += 1) {
+            manyEntries[`f${i}.txt`] = new TextEncoder().encode("x");
+          }
+          expect(() => safeUnzipArchive(zipSync(manyEntries), { maxEntries: 5 })).toThrow(/limit/i);
+
+          // 2. writeTransferFileSafely rejects overwriting a pre-existing symlink file or symlinked parent dir
+          const targetRoot = path.join(baseDir, "workspace");
+          const outsideFile = path.join(baseDir, "outside-secret.txt");
+          yield* fs.makeDirectory(targetRoot, { recursive: true });
+          yield* fs.writeFileString(outsideFile, "original-secret");
+          yield* fs.symlink(outsideFile, path.join(targetRoot, "link.txt"));
+          const symlinkFileOk = yield* Effect.promise(() =>
+            writeTransferFileSafely(targetRoot, "link.txt", new TextEncoder().encode("pwned")),
+          );
+          expect(symlinkFileOk).toBe(false);
+          expect(yield* fs.readFileString(outsideFile)).toBe("original-secret");
+
+          const outsideDir = path.join(baseDir, "outside-dir");
+          yield* fs.makeDirectory(outsideDir, { recursive: true });
+          yield* fs.symlink(outsideDir, path.join(targetRoot, "linked-dir"));
+          const symlinkDirOk = yield* Effect.promise(() =>
+            writeTransferFileSafely(
+              targetRoot,
+              "linked-dir/escape.txt",
+              new TextEncoder().encode("pwned"),
+            ),
+          );
+          expect(symlinkDirOk).toBe(false);
+          expect(yield* fs.exists(path.join(outsideDir, "escape.txt"))).toBe(false);
+
+          // 3. Round-trip DM history using T3's orchestration_v2_projection_threads / orchestration_v2_projection_messages
+          const { layerMemory } = yield* Effect.promise(() => import("../persistence/Sqlite.ts"));
+          const SqlClient = yield* Effect.promise(() => import("effect/sql/SqlClient"));
+          const v2Result = yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const channels = yield* OpenBotChannels;
+            const wsA = path.join(baseDir, "ws-v2-a");
+            yield* fs.makeDirectory(wsA, { recursive: true });
+            const botA = {
+              id: "bot-v2-a",
+              name: "V2 Bot",
+              title: "Analyst",
+              projectId: "proj-v2-a" as never,
+              workspacePath: wsA,
+              avatarHue: 120 as const,
+            };
+            channels.bots.upsert(botA as never);
+
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_threads (
+                thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+                active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json
+              ) VALUES (
+                'dm-v2-1', 'proj-v2-a', 'Quarterly V2 DM', 'claudeAgent', 'full-access', 'default',
+                NULL, '2026-12-20T09:00:00.000Z', '2026-12-20T09:05:00.000Z', NULL, NULL,
+                ${JSON.stringify({ id: "dm-v2-1", projectId: "proj-v2-a", title: "Quarterly V2 DM", origin: "user", titleSource: "user" })}
+              )
+            `;
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_messages (
+                message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json
+              ) VALUES
+                ('msg-v2-1', 'dm-v2-1', NULL, NULL, 'user', 0, '2026-12-20T09:00:00.000Z', '2026-12-20T09:00:00.000Z',
+                  ${JSON.stringify({ id: "msg-v2-1", text: "Hello V2 DM", createdAt: "2026-12-20T09:00:00.000Z" })}),
+                ('msg-v2-2', 'dm-v2-1', NULL, NULL, 'assistant', 0, '2026-12-20T09:01:00.000Z', '2026-12-20T09:01:00.000Z',
+                  ${JSON.stringify({ id: "msg-v2-2", text: "V2 reply ok", createdAt: "2026-12-20T09:01:00.000Z" })})
+            `;
+
+            const createdBots: Array<{ id: string; projectId: string; workspacePath: string }> = [];
+            const fakeActions = {
+              create: (input: { name: string; title: string }) =>
+                Effect.gen(function* () {
+                  const idx = createdBots.length + 1;
+                  const ws = path.join(baseDir, `imported-v2-${idx}`);
+                  yield* fs.makeDirectory(ws, { recursive: true });
+                  const created = {
+                    id: `bot-imported-v2-${idx}`,
+                    projectId: `proj-imported-v2-${idx}`,
+                    name: input.name,
+                    title: input.title,
+                    workspacePath: ws,
+                    avatarHue: 120 as const,
+                  };
+                  createdBots.push(created);
+                  channels.bots.upsert(created as never);
+                  return created as never;
+                }),
+              readInstructions: () => Effect.succeed({ text: "", updatedAt: null }),
+              saveInstructions: () => Effect.void,
+              listProfiles: () => Effect.succeed([]),
+            };
+            const viewer = { id: "local", name: "You", admin: true };
+            const transfer = yield* makeBotTransfer(channels, fakeActions as never);
+            const exported = yield* transfer(
+              {
+                _tag: "export",
+                agentIds: ["bot-v2-a"],
+                includeHistory: true,
+                includeFiles: false,
+                includeChannels: false,
+                includeSettings: false,
+                includeWorkflows: false,
+              },
+              "sess-v2",
+              viewer,
+            );
+            expect(exported._tag).toBe("exported");
+            if (exported._tag !== "exported") throw new Error("expected exported");
+            const part = yield* transfer(
+              {
+                _tag: "downloadPart",
+                token: exported.token,
+                offset: 0,
+                length: exported.size,
+              },
+              "sess-v2",
+              viewer,
+            );
+            expect(part._tag).toBe("part");
+            if (part._tag !== "part") throw new Error("expected part");
+            const archiveBytes = part.bytes;
+            const imported = yield* transfer.importZipBuffer(archiveBytes, {
+              includeHistory: true,
+              includeChannelMessages: false,
+              includeWorkflows: false,
+              includeSettings: false,
+              viewer,
+            });
+            const importedProjectId = createdBots[0]!.projectId;
+            const importedThreads = yield* sql<{
+              readonly thread_id: string;
+              readonly title: string;
+            }>`
+              SELECT thread_id, title FROM orchestration_v2_projection_threads WHERE project_id = ${importedProjectId}
+            `;
+            const importedMessages = yield* sql<{
+              readonly role: string;
+              readonly payload_json: string;
+            }>`
+              SELECT m.role, m.payload_json
+                FROM orchestration_v2_projection_messages m
+                JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
+               WHERE t.project_id = ${importedProjectId}
+               ORDER BY m.created_at ASC
+            `;
+            return { imported, importedThreads, importedMessages };
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(
+              Layer.mergeAll(
+                channelsAt(baseDir),
+                layerMemory.pipe(Layer.provide(NodeServices.layer)),
+              ),
+            ),
+          );
+
+          expect(v2Result.imported.importedHistoryThreads).toBe(1);
+          expect(v2Result.importedThreads).toHaveLength(1);
+          expect(v2Result.importedThreads[0]?.title).toBe("Quarterly V2 DM");
+          expect(v2Result.importedMessages).toHaveLength(2);
+          expect(v2Result.importedMessages.map((m) => m.role)).toEqual(["user", "assistant"]);
+          expect(
+            v2Result.importedMessages.map(
+              (m) => (JSON.parse(m.payload_json) as { text: string }).text,
+            ),
+          ).toEqual(["Hello V2 DM", "V2 reply ok"]);
         }),
       ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto))),
   );

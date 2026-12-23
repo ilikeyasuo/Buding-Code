@@ -1417,6 +1417,67 @@ describe("BotGitHub & BotGitHubMcpProxy", () => {
             });
             expect(readDenied.json.error).toBeDefined();
 
+            // Non-repo:// resource URIs must be rejected for restricted agents
+            const readNonRepoDenied = yield* postMcp({
+              jsonrpc: "2.0",
+              id: 501,
+              method: "resources/read",
+              params: { uri: "https://github.com/evil/secret/blob/main/README.md" },
+            });
+            expect(readNonRepoDenied.json.error).toBeDefined();
+
+            const readGistDenied = yield* postMcp({
+              jsonrpc: "2.0",
+              id: 502,
+              method: "resources/read",
+              params: { uri: "gist://12345" },
+            });
+            expect(readGistDenied.json.error).toBeDefined();
+
+            // Nested object/array repo & owner refs in tools/call arguments must be rejected
+            const nestedArrayRepoDenied = yield* postMcp({
+              jsonrpc: "2.0",
+              id: 503,
+              method: "tools/call",
+              params: {
+                name: "get_commit",
+                arguments: { repos: ["evil/secret"] },
+              },
+            });
+            expect(
+              (nestedArrayRepoDenied.json.result as { isError?: boolean } | undefined)?.isError,
+            ).toBe(true);
+
+            const nestedUrlDenied = yield* postMcp({
+              jsonrpc: "2.0",
+              id: 504,
+              method: "tools/call",
+              params: {
+                name: "get_commit",
+                arguments: {
+                  nested: {
+                    items: [{ note: "check https://github.com/evil/secret/pull/1" }],
+                  },
+                },
+              },
+            });
+            expect(
+              (nestedUrlDenied.json.result as { isError?: boolean } | undefined)?.isError,
+            ).toBe(true);
+
+            const nestedQueryDenied = yield* postMcp({
+              jsonrpc: "2.0",
+              id: 505,
+              method: "tools/call",
+              params: {
+                name: "get_commit",
+                arguments: { filters: ["repo:evil/secret is:open"] },
+              },
+            });
+            expect(
+              (nestedQueryDenied.json.result as { isError?: boolean } | undefined)?.isError,
+            ).toBe(true);
+
             // 4. tools/call uses repo-scoped token and auto-retries once on HTTP 404 session expiry.
             failNextCallWith404 = true;
             const retryCall = yield* postMcp({

@@ -11,6 +11,7 @@ import * as NodePath from "node:path";
 import type * as NodeTls from "node:tls";
 import * as NodeURL from "node:url";
 import { OpenBotChannelError } from "@t3tools/contracts";
+import { ChannelViewer } from "./AgentAccessStore.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -669,6 +670,29 @@ export function isLinuxX11Session(env: Readonly<Record<string, string | undefine
 
 let cachedSwVersVersion: string | null | undefined;
 
+const execFileTextAsync = (
+  command: string,
+  args: readonly string[],
+  timeoutMs: number,
+): Effect.Effect<string | null> =>
+  Effect.callback<string | null>((resume) => {
+    const child = NodeChildProcess.execFile(
+      command,
+      args,
+      { encoding: "utf8", timeout: timeoutMs },
+      (err, stdout) => {
+        if (err || typeof stdout !== "string") {
+          resume(Effect.succeed(null));
+          return;
+        }
+        resume(Effect.succeed(stdout));
+      },
+    );
+    return Effect.sync(() => {
+      child.kill();
+    });
+  });
+
 export function resolveMacosVersion(
   platform: string,
   env: Readonly<Record<string, string | undefined>>,
@@ -677,19 +701,8 @@ export function resolveMacosVersion(
   if (platform !== "darwin") return null;
   const explicit = env.MACOS_VERSION?.trim();
   if (explicit) return explicit;
-  if (!osReleaseOverride) {
-    if (cachedSwVersVersion === undefined) {
-      try {
-        const out = NodeChildProcess.execFileSync("sw_vers", ["-productVersion"], {
-          encoding: "utf8",
-          timeout: 1_500,
-        }).trim();
-        cachedSwVersVersion = /^\d+(?:\.\d+){1,2}$/u.test(out) ? out : null;
-      } catch {
-        cachedSwVersVersion = null;
-      }
-    }
-    if (cachedSwVersVersion) return cachedSwVersVersion;
+  if (!osReleaseOverride && cachedSwVersVersion) {
+    return cachedSwVersVersion;
   }
   const rel = osReleaseOverride ?? NodeOS.release();
   const [majorRaw, minorRaw = "0"] = rel.split(".");
@@ -700,6 +713,22 @@ export function resolveMacosVersion(
   const macosMajor = darwinMajor >= 25 ? darwinMajor + 1 : darwinMajor - 9;
   return `${macosMajor}.${darwinMinor}.0`;
 }
+
+export const resolveMacosVersionAsync = Effect.fn("OpenBot.resolveMacosVersion")(function* (
+  platform: string,
+  env: Readonly<Record<string, string | undefined>>,
+  osReleaseOverride?: string,
+): Effect.fn.Return<string | null> {
+  if (platform !== "darwin") return null;
+  const explicit = env.MACOS_VERSION?.trim();
+  if (explicit) return explicit;
+  if (!osReleaseOverride && cachedSwVersVersion === undefined) {
+    const raw = yield* execFileTextAsync("sw_vers", ["-productVersion"], 1_500);
+    const out = raw?.trim() ?? "";
+    cachedSwVersVersion = /^\d+(?:\.\d+){1,2}$/u.test(out) ? out : null;
+  }
+  return resolveMacosVersion(platform, env, osReleaseOverride);
+});
 
 export function resolveRemoteDesktopViewerOrigin(input: {
   readonly publicHttpBaseUrl?: string | undefined;
@@ -765,7 +794,7 @@ export const checkRemoteDesktopOsGuards = Effect.fn("OpenBot.checkRemoteDesktopO
       );
     }
     if (input.platform === "darwin" && input.minimumMacosVersion) {
-      const macosVersion = resolveMacosVersion("darwin", input.env);
+      const macosVersion = yield* resolveMacosVersionAsync("darwin", input.env);
       if (macosVersion && isMacosOlderThan(macosVersion, input.minimumMacosVersion)) {
         return yield* refused(
           `Remote desktop requires macOS ${displayMacosVersion(input.minimumMacosVersion)} or newer (current: ${macosVersion}).`,
@@ -1502,7 +1531,7 @@ export interface StartProcessInput {
   readonly botId?: string | null;
 }
 
-export interface CreateOrgInput {
+export interface CreateOrgInput extends OrgActorContext {
   readonly name: string;
   readonly slug?: string;
   readonly edition?: OpenBotOrgEdition;
@@ -1539,6 +1568,7 @@ export interface ReadSiteFileAccessOptions {
   readonly authenticated?: boolean;
   readonly orgMember?: boolean;
   readonly memberEmail?: string;
+  readonly memberId?: string;
   readonly orgId?: string;
 }
 
@@ -2703,7 +2733,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   if (resolvedRemoteRuntime && runtimePlatform === "darwin") {
     const minInfo = yield* readRuntimeMinimumMacosVersion(resolvedRemoteRuntime);
     minimumMacosVersion = minInfo.minimum;
-    const macosVersion = resolveMacosVersion("darwin", env);
+    const macosVersion = yield* resolveMacosVersionAsync("darwin", env);
     if (minInfo.minimum && macosVersion) {
       minimumMacosOk = !isMacosOlderThan(macosVersion, minInfo.minimum);
     }
@@ -2711,65 +2741,86 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const needsX11Session = runtimePlatform === "linux" && !isLinuxX11Session(env);
   let screenRecordingDenied = false;
 
-  const enumerateDisplaysSync = (): VendorRemoteDesktopDisplay[] => {
-    if (runtimePlatform === "darwin" && env.OPENBOT_SKIP_DISPLAY_PROBE !== "1") {
-      try {
-        const raw = NodeChildProcess.execFileSync(
-          "system_profiler",
-          ["SPDisplaysDataType", "-json"],
-          { encoding: "utf8", timeout: 2_000 },
-        );
-        const parsed = parseJsonUnknown(raw);
-        if (isRecord(parsed) && Array.isArray(parsed.SPDisplaysDataType)) {
-          const found: VendorRemoteDesktopDisplay[] = [];
-          let idx = 0;
-          for (const gpu of parsed.SPDisplaysDataType) {
-            if (!isRecord(gpu) || !Array.isArray(gpu.spdisplays_ndrvs)) continue;
-            for (const ndrv of gpu.spdisplays_ndrvs) {
-              if (!isRecord(ndrv)) continue;
-              idx += 1;
-              const label =
-                typeof ndrv._name === "string" && ndrv._name.trim()
-                  ? ndrv._name.trim()
-                  : `Display ${idx}`;
-              const resRaw =
-                typeof ndrv._spdisplays_pixels === "string"
-                  ? ndrv._spdisplays_pixels
-                  : typeof ndrv._spdisplays_resolution === "string"
-                    ? ndrv._spdisplays_resolution
-                    : "";
-              const resMatch = /(\d+)\s*x\s*(\d+)/u.exec(resRaw);
-              const width = resMatch ? Number.parseInt(resMatch[1]!, 10) : 1920;
-              const height = resMatch ? Number.parseInt(resMatch[2]!, 10) : 1080;
-              const displayId =
-                typeof ndrv._spdisplays_displayID === "string" && ndrv._spdisplays_displayID.trim()
-                  ? ndrv._spdisplays_displayID.trim()
-                  : idx === 1
-                    ? "display-primary"
-                    : `display-${idx}`;
-              const primary = ndrv.spdisplays_main === "spdisplays_yes" || idx === 1;
-              found.push({ id: displayId, label, width, height, primary });
-            }
-          }
-          if (found.length > 0) return found;
+  const DISPLAY_PROBE_CACHE_TTL_MS = 15_000;
+  let cachedDisplayProbe: {
+    readonly atMs: number;
+    readonly displays: VendorRemoteDesktopDisplay[];
+  } | null = null;
+
+  const parseMacosDisplaysJson = (raw: string): VendorRemoteDesktopDisplay[] => {
+    try {
+      const parsed = parseJsonUnknown(raw);
+      if (!isRecord(parsed) || !Array.isArray(parsed.SPDisplaysDataType)) return [];
+      const found: VendorRemoteDesktopDisplay[] = [];
+      let idx = 0;
+      for (const gpu of parsed.SPDisplaysDataType) {
+        if (!isRecord(gpu) || !Array.isArray(gpu.spdisplays_ndrvs)) continue;
+        for (const ndrv of gpu.spdisplays_ndrvs) {
+          if (!isRecord(ndrv)) continue;
+          idx += 1;
+          const label =
+            typeof ndrv._name === "string" && ndrv._name.trim()
+              ? ndrv._name.trim()
+              : `Display ${idx}`;
+          const resRaw =
+            typeof ndrv._spdisplays_pixels === "string"
+              ? ndrv._spdisplays_pixels
+              : typeof ndrv._spdisplays_resolution === "string"
+                ? ndrv._spdisplays_resolution
+                : "";
+          const resMatch = /(\d+)\s*x\s*(\d+)/u.exec(resRaw);
+          const width = resMatch ? Number.parseInt(resMatch[1]!, 10) : 1920;
+          const height = resMatch ? Number.parseInt(resMatch[2]!, 10) : 1080;
+          const displayId =
+            typeof ndrv._spdisplays_displayID === "string" && ndrv._spdisplays_displayID.trim()
+              ? ndrv._spdisplays_displayID.trim()
+              : idx === 1
+                ? "display-primary"
+                : `display-${idx}`;
+          const primary = ndrv.spdisplays_main === "spdisplays_yes" || idx === 1;
+          found.push({ id: displayId, label, width, height, primary });
         }
-      } catch {
-        // Fall back to default primary display when system_profiler is unavailable.
       }
+      return found;
+    } catch {
+      return [];
     }
-    return [
-      {
-        id: "display-primary",
-        label: "Primary Display",
-        width: 1920,
-        height: 1080,
-        primary: true,
-      },
-    ];
   };
 
+  const enumerateDisplaysAsync = Effect.fn("OpenBot.enumerateDisplays")(
+    function* (): Effect.fn.Return<VendorRemoteDesktopDisplay[]> {
+      if (runtimePlatform === "darwin" && env.OPENBOT_SKIP_DISPLAY_PROBE !== "1") {
+        const now = yield* Clock.currentTimeMillis;
+        if (cachedDisplayProbe && now - cachedDisplayProbe.atMs < DISPLAY_PROBE_CACHE_TTL_MS) {
+          return cachedDisplayProbe.displays.map((d) => ({ ...d }));
+        }
+        const raw = yield* execFileTextAsync(
+          "system_profiler",
+          ["SPDisplaysDataType", "-json"],
+          2_000,
+        );
+        if (raw !== null) {
+          const found = parseMacosDisplaysJson(raw);
+          if (found.length > 0) {
+            cachedDisplayProbe = { atMs: now, displays: found };
+            return found.map((d) => ({ ...d }));
+          }
+        }
+      }
+      return [
+        {
+          id: "display-primary",
+          label: "Primary Display",
+          width: 1920,
+          height: 1080,
+          primary: true,
+        },
+      ];
+    },
+  );
+
   let remoteDesktopDisplays: VendorRemoteDesktopDisplay[] =
-    options?.remoteDesktopDisplays?.() ?? enumerateDisplaysSync();
+    options?.remoteDesktopDisplays?.() ?? (yield* enumerateDisplaysAsync());
   let selectedRemoteDisplayId: string | null =
     remoteDesktopDisplays.find((d) => d.primary)?.id ?? remoteDesktopDisplays[0]?.id ?? null;
   let displaySwitching = false;
@@ -4446,9 +4497,19 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
   const isActiveOrgMember = (email: string, orgId?: string): boolean => {
     const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) return false;
     const targetOrgs = orgId ? orgs.filter((o) => o.id === orgId) : orgs;
     return targetOrgs.some((org) =>
       org.members.some((m) => m.email.toLowerCase() === normalizedEmail && m.disabled !== true),
+    );
+  };
+
+  const isActiveOrgMemberId = (memberId: string, orgId?: string): boolean => {
+    const normalizedId = memberId.trim();
+    if (!normalizedId) return false;
+    const targetOrgs = orgId ? orgs.filter((o) => o.id === orgId) : orgs;
+    return targetOrgs.some((org) =>
+      org.members.some((m) => m.id === normalizedId && m.disabled !== true),
     );
   };
 
@@ -4468,20 +4529,21 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           refused(`Hosted site "${normalized}" requires organization authentication.`),
         );
       }
-      if (accessOptions.orgMember === false) {
-        return Effect.fail(
-          refused(`Hosted site "${normalized}" is restricted to organization members.`),
-        );
+      if (accessOptions.orgMember === true) {
+        return Effect.void;
       }
       if (
-        accessOptions.orgMember === undefined &&
-        accessOptions.memberEmail !== undefined &&
-        !isActiveOrgMember(accessOptions.memberEmail, accessOptions.orgId)
+        accessOptions.orgMember !== false &&
+        ((accessOptions.memberEmail !== undefined &&
+          isActiveOrgMember(accessOptions.memberEmail, accessOptions.orgId)) ||
+          (accessOptions.memberId !== undefined &&
+            isActiveOrgMemberId(accessOptions.memberId, accessOptions.orgId)))
       ) {
-        return Effect.fail(
-          refused(`Caller is not an active organization member for hosted site "${normalized}".`),
-        );
+        return Effect.void;
       }
+      return Effect.fail(
+        refused(`Hosted site "${normalized}" is restricted to active organization members.`),
+      );
     }
     return Effect.void;
   };
@@ -6416,19 +6478,39 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   // ── 6. Organizations (Personal / Team / Enterprise) ───────────────────────
 
   const requireOrgAdmin = (
-    org: OpenBotOrganizationSummary,
+    org: OpenBotOrganizationSummary | null,
     actor?: OrgActorContext,
   ): Effect.Effect<void, OpenBotChannelError> => {
-    if (!actor || (actor.actorRole === undefined && actor.actorMemberId === undefined)) {
-      return Effect.void;
+    if (
+      !actor ||
+      (actor.actorRole === undefined &&
+        (actor.actorMemberId === undefined || actor.actorMemberId.trim().length === 0))
+    ) {
+      return Effect.fail(
+        refused("Admin or owner actor context is required for this organization action."),
+      );
     }
     let effectiveRole: OpenBotOrgRole | undefined = actor.actorRole;
     if (actor.actorMemberId !== undefined) {
-      const caller = org.members.find((m) => m.id === actor.actorMemberId);
-      if (!caller || caller.disabled === true) {
+      const trimmedMemberId = actor.actorMemberId.trim();
+      if (!trimmedMemberId) {
         return Effect.fail(refused("Caller is not an active member of this organization."));
       }
-      effectiveRole = caller.role;
+      if (org !== null) {
+        const caller = org.members.find((m) => m.id === trimmedMemberId);
+        if (!caller || caller.disabled === true) {
+          return Effect.fail(refused("Caller is not an active member of this organization."));
+        }
+        effectiveRole = caller.role;
+      } else {
+        const caller = orgs
+          .flatMap((entry) => entry.members)
+          .find((m) => m.id === trimmedMemberId && m.disabled !== true);
+        if (!caller) {
+          return Effect.fail(refused("Caller is not an active organization administrator."));
+        }
+        effectiveRole = caller.role;
+      }
     }
     if (effectiveRole !== "owner" && effectiveRole !== "admin") {
       return Effect.fail(refused("Admin or owner role is required for this organization action."));
@@ -6492,6 +6574,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const createOrgInternal = Effect.fn("OpenBot.extensionsCreateOrg")(function* (
     input: CreateOrgInput,
   ) {
+    yield* requireOrgAdmin(null, input);
     const name = input.name.trim();
     if (!name) return yield* refused("Organization name is required.");
     const slug = yield* normalizeSlug(input.slug?.trim() || slugifyName(name), "organization");
@@ -7347,6 +7430,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         return { _tag: "orgs" as const, ...res };
       }
       case "createOrg": {
+        const viewer = yield* ChannelViewer;
         yield* createOrg({
           name: input.name,
           ...(input.slug !== undefined ? { slug: input.slug } : {}),
@@ -7356,6 +7440,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           ...(input.ownerName !== undefined ? { ownerName: input.ownerName } : {}),
           ...(input.quotas !== undefined ? { quotas: input.quotas } : {}),
           ...(input.authToken !== undefined ? { authToken: input.authToken } : {}),
+          ...(viewer.admin ? { actorRole: "owner" as const } : {}),
         });
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }

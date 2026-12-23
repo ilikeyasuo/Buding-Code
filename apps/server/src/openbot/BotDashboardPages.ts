@@ -471,7 +471,10 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
   const publishLock = Semaphore.makeUnsafe(1);
 
   const isDashboardPagePasswordValid = (password: string): boolean => {
-    const length = [...password].length;
+    const normalized = password.normalize("NFC");
+    if (normalized.trim().length === 0) return false;
+    if (/[\r\n]/u.test(normalized)) return false;
+    const length = [...normalized].length;
     return length >= 8 && length <= 128;
   };
 
@@ -500,8 +503,9 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
       if (!isDashboardPagePasswordValid(password)) {
         return yield* toPublishError(new DashboardPageChangeRefused("content"));
       }
+      const normalizedPassword = password.normalize("NFC");
       access = yield* Effect.tryPromise({
-        try: () => createDashboardPageProtection(password),
+        try: () => createDashboardPageProtection(normalizedPassword),
         catch: toPublishError,
       });
     }
@@ -522,6 +526,18 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
         .exists(path.join(publishedDir, slug, "index.html"))
         .pipe(Effect.orElseSucceed(() => false)))
     ) {
+      if (previous.pageUpdatedAt !== page.updatedAt) {
+        yield* store
+          .mutate({
+            type: "set-publication",
+            pageId: page.id,
+            publication: {
+              ...previous,
+              pageUpdatedAt: page.updatedAt,
+            },
+          })
+          .pipe(Effect.asVoid, Effect.mapError(toPublishError));
+      }
       return;
     }
     const relayHtml = access ? protectedDashboardPageHtml(html, access) : html;
@@ -648,6 +664,7 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
       readonly cookieHeader?: string | undefined;
       readonly contentType?: string | undefined;
       readonly body?: string | undefined;
+      readonly secure?: boolean | undefined;
     },
   ): Effect.fn.Return<PublishedPageResponseData> {
     const slug = rawSlug.trim().toLowerCase();
@@ -702,7 +719,7 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
             status: 303,
             headers: {
               location,
-              "set-cookie": `${cookieName}=${expectedToken}; Path=${location}; HttpOnly; SameSite=Lax; Max-Age=86400`,
+              "set-cookie": `${cookieName}=${expectedToken}; Path=${location}; HttpOnly; SameSite=Lax; Max-Age=86400${input.secure ? "; Secure" : ""}`,
               "cache-control": "no-store",
               "x-content-type-options": "nosniff",
             },
@@ -777,11 +794,16 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
             catch: () => "",
           }).pipe(Effect.orElseSucceed(() => ""))
         : undefined;
+    const forwardedProto = headerValue(req.headers, "x-forwarded-proto")
+      ?.split(",")[0]
+      ?.trim()
+      .toLowerCase();
     const response = yield* handlePublishedPageRequest(slug, {
       method,
       cookieHeader: headerValue(req.headers, "cookie"),
       contentType: headerValue(req.headers, "content-type"),
       body,
+      secure: forwardedProto === "https",
     });
     res.statusCode = response.status;
     for (const [name, value] of Object.entries(response.headers)) {

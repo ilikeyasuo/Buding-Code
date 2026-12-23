@@ -19,6 +19,7 @@ import {
   voiceAudioControl,
   type GeminiLiveVoiceHooks,
 } from "@t3tools/openbot-vendor/gemini-live";
+import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
 import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -285,7 +286,11 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
         });
         const payload = yield* decodeGeminiKeyPayload(plain);
         const trimmed = payload.apiKey.trim();
-        return trimmed.length > 0 ? trimmed : null;
+        if (trimmed.length > 0) {
+          registerSecretValue(trimmed);
+          return trimmed;
+        }
+        return null;
       }).pipe(Effect.orElseSucceed(() => null));
     }
   }
@@ -331,6 +336,7 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
           Effect.mapError((error) => extrasFailure(error, "Could not save Gemini Live API key.")),
         );
         yield* fs.chmod(geminiKeySecretFile, 0o600).pipe(Effect.ignore);
+        registerSecretValue(trimmed);
         storedGeminiApiKey = trimmed;
       }),
     );
@@ -363,6 +369,9 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
       return { key: storedGeminiApiKey, source: "stored" };
     }
     const envKey = process.env.GEMINI_API_KEY?.trim();
+    if (envKey && envKey.length > 0) {
+      registerSecretValue(envKey);
+    }
     if (envKey && envKey.length > 0) {
       return { key: envKey, source: "env" };
     }
@@ -750,9 +759,12 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
         ? "custom"
         : "none"
       : (resolvedGeminiKey?.source ?? "none");
-    const activeKeyForPreview = options.geminiLiveHooks
-      ? customGeminiKey
-      : (resolvedGeminiKey?.key ?? null);
+    const canViewKeyPreview = !viewer || viewer.admin;
+    const activeKeyForPreview = canViewKeyPreview
+      ? options.geminiLiveHooks
+        ? customGeminiKey
+        : (resolvedGeminiKey?.key ?? null)
+      : null;
     return {
       backgroundCompaction: compactionCtrl.get(),
       promptSuggestions: suggestionsCtrl.get(),
