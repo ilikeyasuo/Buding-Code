@@ -81,7 +81,7 @@ const OPENBOT_HUB_SECTIONS = new Set([
 const MARKETPLACE_AGENT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,127}$/u;
 const MARKETPLACE_SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 
-export function resolveSettingTargetUrl(
+function resolveSettingTargetUrl(
   environmentId: EnvironmentId,
   card: OpenBotSettingLinkCardData,
 ): string {

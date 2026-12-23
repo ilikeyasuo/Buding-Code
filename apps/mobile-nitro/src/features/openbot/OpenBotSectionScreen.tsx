@@ -86,7 +86,7 @@ export interface OpenBotHubSectionGroup {
   readonly items: readonly OpenBotHubSectionItem[];
 }
 
-export const OPENBOT_WORKSPACE_ITEMS: readonly OpenBotHubSectionItem[] = [
+const OPENBOT_WORKSPACE_ITEMS: readonly OpenBotHubSectionItem[] = [
   { id: "search", icon: "magnifyingglass", label: msg("Search conversations") },
   { id: "tasks", icon: "checkmark.circle", label: msg("Agent tasks") },
   { id: "followUps", icon: "bell.badge", label: msg("Follow-ups") },
@@ -107,7 +107,7 @@ export const OPENBOT_WORKSPACE_ITEMS: readonly OpenBotHubSectionItem[] = [
   { id: "wrapped", icon: "star.fill", label: msg("Wrapped recap") },
 ];
 
-export const OPENBOT_SERVER_SETTINGS_ITEMS: readonly OpenBotHubSectionItem[] = [
+const OPENBOT_SERVER_SETTINGS_ITEMS: readonly OpenBotHubSectionItem[] = [
   { id: "notifications", icon: "bell.badge", label: msg("Bot notifications") },
   { id: "policies", icon: "slider.horizontal.3", label: msg("Admin policies") },
   { id: "integrations", icon: "cable.connector", label: msg("Integrations") },
@@ -131,7 +131,7 @@ export const OPENBOT_HUB_SECTION_GROUPS: readonly OpenBotHubSectionGroup[] = [
   },
 ];
 
-export const OPENBOT_SECTION_LABELS: Readonly<Record<OpenBotHubSection, string | Msg>> =
+const OPENBOT_SECTION_LABELS: Readonly<Record<OpenBotHubSection, string | Msg>> =
   Object.fromEntries(
     OPENBOT_HUB_SECTION_GROUPS.flatMap((group) => group.items.map((item) => [item.id, item.label])),
   ) as Readonly<Record<OpenBotHubSection, string | Msg>>;

@@ -59,6 +59,14 @@ const CROP_SETTLE_SPRING = { damping: 34, stiffness: 320, mass: 1 } as const;
 const ZOOM_STEP = 0.5;
 const isCameraPermissionDeniedError = Schema.is(OpenBotCameraPermissionDeniedError);
 
+async function runCropAttempt(work: () => Promise<void>, onFinally: () => void): Promise<void> {
+  try {
+    await work();
+  } finally {
+    onFinally();
+  }
+}
+
 const createPinchGesture = () => Gesture.Pinch();
 const createPanGesture = () => Gesture.Pan();
 const combineSimultaneousGestures = (...gestures: Parameters<typeof Gesture.Simultaneous>) =>
@@ -423,18 +431,21 @@ function usePictureCropFlow(props: {
     if (!source || cropping) return;
     const current = source;
     setCropping(true);
-    try {
-      const cropped = await settlePromise(() => cropOpenBotPicture(current, crop));
-      if (AsyncResult.isFailure(cropped) || !cropped.value) {
-        Dialog.alert(props.failureTitle);
-        return;
-      }
-      setSource(null);
-      await props.onCropped(cropped.value);
-    } finally {
-      setCropping(false);
-      void releaseOpenBotPictureSource(current);
-    }
+    await runCropAttempt(
+      async () => {
+        const cropped = await settlePromise(() => cropOpenBotPicture(current, crop));
+        if (AsyncResult.isFailure(cropped) || !cropped.value) {
+          Dialog.alert(props.failureTitle);
+          return;
+        }
+        setSource(null);
+        await props.onCropped(cropped.value);
+      },
+      () => {
+        setCropping(false);
+        void releaseOpenBotPictureSource(current);
+      },
+    );
   };
 
   return { source, cropping, openPicker, cancelCrop, confirmCrop };

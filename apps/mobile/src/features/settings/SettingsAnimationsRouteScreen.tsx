@@ -15,7 +15,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 
-export const DEFAULT_MOTION_PREFERENCES: MotionPreferences = {
+const DEFAULT_MOTION_PREFERENCES: MotionPreferences = {
   allAnimations: true,
   agentFaces: true,
   composerResize: true,

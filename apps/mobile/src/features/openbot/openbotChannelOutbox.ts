@@ -54,11 +54,11 @@ function readConnectedEnvironmentIds(): ReadonlySet<EnvironmentId> {
   );
 }
 
-export function isOpenBotEnvironmentConnected(environmentId: EnvironmentId): boolean {
+function isOpenBotEnvironmentConnected(environmentId: EnvironmentId): boolean {
   return readConnectedEnvironmentIds().has(environmentId);
 }
 
-export const openbotChannelOutboxManager = createOpenBotChannelOutboxManager({
+const openbotChannelOutboxManager = createOpenBotChannelOutboxManager({
   registry: appAtomRegistry,
   storage: expoOpenBotChannelOutboxStorage,
   isEnvironmentConnected: isOpenBotEnvironmentConnected,

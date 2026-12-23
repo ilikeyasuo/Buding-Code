@@ -78,6 +78,7 @@ import {
 import { environmentShell, shellCachesReadAtom } from "./state/shell";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { OpenBotAppLockOverlay } from "./features/openbot/OpenBotAppLock";
+import { installOpenBotCompanionRuntime } from "./features/openbot/openbotCompanionBridge";
 import { isRatingAskDue, withRecordedRatingUse } from "./features/rating-ask/ratingAsk";
 import { installSupportLogCapture } from "./features/support/supportLogCapture";
 import { mobilePreferencesAtom, saveMobilePreferences } from "./state/preferences";
@@ -329,6 +330,7 @@ const appServiceDisposers = [
     };
   })(),
   installAppShortcuts(linkToAppPath),
+  installOpenBotCompanionRuntime(linkToAppPath),
   installSupportLogCapture(),
   installAppUpdateChecks(),
   installShowcaseCapture(rootPathnameFromState),

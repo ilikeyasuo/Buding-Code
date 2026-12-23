@@ -40,7 +40,7 @@ function entryKey(input: Pick<OpenBotLiveActivityInput, "environmentId" | "kind"
   return `${input.environmentId}:${input.kind}:${input.targetId}`;
 }
 
-export function openbotLiveActivityDeepLink(
+function openbotLiveActivityDeepLink(
   environmentId: string,
   kind: "channel" | "bot" | "voice",
   targetId: string,
@@ -50,7 +50,7 @@ export function openbotLiveActivityDeepLink(
   return `/settings/bots/${segment}/${encodeURIComponent(environmentId)}/${encodeURIComponent(targetId)}`;
 }
 
-export function buildOpenBotLiveActivityRow(
+function buildOpenBotLiveActivityRow(
   input: OpenBotLiveActivityInput,
   nowIso: string,
 ): AgentActivityRowProps {
@@ -133,44 +133,6 @@ export async function syncOpenBotLiveActivity(input: OpenBotLiveActivityInput): 
       await platform.updateAgentLiveActivity(activeIds[0]!, serialized, staleDateMs);
     } else {
       await platform.startAgentLiveActivity(serialized, staleDateMs);
-    }
-  } catch {
-    // Non-fatal if Live Activities are disabled or unsupported.
-  }
-}
-
-export function clearOpenBotLiveActivityTarget(
-  environmentId: EnvironmentId,
-  kind: "channel" | "bot" | "voice",
-  targetId: string,
-): void {
-  const removed = activeOpenBotEntries.delete(entryKey({ environmentId, kind, targetId }));
-  if (!removed) return;
-  if (Platform.OS !== "ios" && Platform.OS !== "android") return;
-  try {
-    const platform = t3Platform();
-    const activeIds = platform.getActiveAgentLiveActivityIds();
-    const remaining = [...activeOpenBotEntries.values()];
-    if (remaining.length === 0) {
-      for (const activityId of activeIds) {
-        void platform.endAgentLiveActivity(activityId).catch(() => undefined);
-      }
-      return;
-    }
-    if (activeIds.length > 0 && readPreferences().liveActivitiesEnabled !== false) {
-      const nowIso = new Date().toISOString();
-      const staleDateMs = Date.now() + AGENT_ACTIVITY_WIDGET_STALE_AFTER_MS;
-      const payload = {
-        text: agentActivityText(remaining.length, m),
-        title: "Bud Code",
-        subtitle: remaining[0]!.status,
-        activeCount: remaining.length,
-        updatedAt: nowIso,
-        activities: remaining,
-      };
-      void platform
-        .updateAgentLiveActivity(activeIds[0]!, JSON.stringify(payload), staleDateMs)
-        .catch(() => undefined);
     }
   } catch {
     // Non-fatal if Live Activities are disabled or unsupported.

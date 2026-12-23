@@ -59,7 +59,7 @@ function domKeyCode(character: string): number | undefined {
   return undefined;
 }
 
-export function isBrowserNamedKey(key: string): key is BrowserNamedKey {
+function isBrowserNamedKey(key: string): key is BrowserNamedKey {
   return (HARDWARE_NAMED_KEYS as readonly string[]).includes(key);
 }
 
@@ -96,7 +96,7 @@ export function hardwareClipboardAction({
   return null;
 }
 
-export function typedTextInputs(text: string): PreviewStreamInput[] {
+function typedTextInputs(text: string): PreviewStreamInput[] {
   return Array.from(text).flatMap((character): PreviewStreamInput[] => {
     if (character === "\n" || character === "\r") return namedKeyInputs("Enter");
     if (character === "\t") return namedKeyInputs("Tab");

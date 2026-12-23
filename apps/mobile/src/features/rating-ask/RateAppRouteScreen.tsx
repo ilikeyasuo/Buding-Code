@@ -55,22 +55,19 @@ export function RateAppRouteScreen() {
 
   const submit = async (destination: "store" | "x") => {
     if (busy) return;
+    const openPage = destination === "store" ? openStoreReviewPage : openFeedbackXPost;
+    const nextThanks = destination === "x" ? "feedback" : "store";
     setBusy(true);
     try {
-      if (destination === "store") {
-        await openStoreReviewPage();
-      } else {
-        await openFeedbackXPost();
-      }
+      await openPage();
       await savePreferences({
         ratingAsk: { ...currentRecord, lastAsked: Date.now(), done: true },
       });
-      setThanks(destination === "x" ? "feedback" : "store");
+      setThanks(nextThanks);
     } catch {
       Dialog.alert(m(msg("Rate app")), m(msg("Could not open the page.")));
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   const dismissNotNow = async () => {

@@ -11,12 +11,7 @@ import {
   BROWSER_HTTP_SIGN_IN_USERNAME_LIMIT,
 } from "./browserOverlayLogic";
 
-export {
-  BROWSER_HTTP_SIGN_IN_PASSWORD_LIMIT,
-  BROWSER_HTTP_SIGN_IN_USERNAME_LIMIT,
-  parseAuthDialogMessage,
-  type ParsedAuthDialog,
-} from "./browserOverlayLogic";
+export { parseAuthDialogMessage, type ParsedAuthDialog } from "./browserOverlayLogic";
 
 export function BrowserHttpSignInCard({
   site,
@@ -52,10 +47,9 @@ export function BrowserHttpSignInCard({
     } catch {
       setFailed(true);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
-    } finally {
-      setPassword("");
-      setPending(false);
     }
+    setPassword("");
+    setPending(false);
   };
 
   const submit = () => {

@@ -11,8 +11,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { readNativeLocation, setDeviceBridgeAlwaysAllowed } from "../openbot/openbotDeviceBridge";
 import { browserPermissionSite } from "./browserOverlayLogic";
 
-export { browserPermissionSite } from "./browserOverlayLogic";
-
 export interface BrowserLocation {
   readonly latitude: number;
   readonly longitude: number;
@@ -34,7 +32,7 @@ export interface BrowserPermissionAnswer {
   readonly location?: BrowserLocation;
 }
 
-export async function answerBrowserLocation(
+async function answerBrowserLocation(
   send: (answer: BrowserPermissionAnswer) => Promise<void> | void,
   request: BrowserPermissionRequestState,
   allow: boolean,

@@ -17,8 +17,6 @@ import {
 } from "../openbot/openbotDeviceBridge.ts";
 import { browserPermissionSite } from "./browserOverlayLogic.ts";
 
-export { browserPermissionSite } from "./browserOverlayLogic.ts";
-
 export interface BrowserLocation {
   readonly latitude: number;
   readonly longitude: number;
@@ -40,7 +38,7 @@ export interface BrowserPermissionAnswer {
   readonly location?: BrowserLocation;
 }
 
-export async function answerBrowserLocation(
+async function answerBrowserLocation(
   send: (answer: BrowserPermissionAnswer) => Promise<void> | void,
   request: BrowserPermissionRequestState,
   allow: boolean,

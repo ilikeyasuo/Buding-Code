@@ -183,7 +183,7 @@ export function legacyFnv1aPinHash(pin: string): string {
   return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
 }
 
-export function isLegacyFnv1aPinHash(storedHash: string): boolean {
+function isLegacyFnv1aPinHash(storedHash: string): boolean {
   return /^[0-9a-f]{16}$/u.test(storedHash);
 }
 

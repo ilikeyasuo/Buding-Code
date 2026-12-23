@@ -587,7 +587,7 @@ export async function readNotificationPermission(): Promise<NotificationPermissi
 }
 
 /** Returns whether an incoming notification payload passes the OpenBot "Only my agents" filter. */
-export function shouldPresentOpenBotNotification(body: string): boolean {
+function shouldPresentOpenBotNotification(body: string): boolean {
   const agent = notificationOpenBotAgentFromBody(body);
   if (agent === null) return true;
   const hidden = agent.hidden ?? isKnownHiddenOpenBotAgent(agent.environmentId, agent.botId);

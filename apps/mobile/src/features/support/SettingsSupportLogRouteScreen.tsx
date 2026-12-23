@@ -97,21 +97,20 @@ export function SettingsSupportLogRouteScreen() {
       const available = await Sharing.isAvailableAsync();
       if (!available) {
         Dialog.alert(m(msg("Support log")), m(msg("Sharing is not available on this phone.")));
-        return;
+      } else {
+        const timestamp = new Date().toISOString().replace(/[:.]/gu, "-");
+        const file = new File(Paths.cache, `bud-code-support-${timestamp}.log`);
+        file.write(supportLog.exportText(`Bud Code Support Log (${entries.length} events)`));
+        await Sharing.shareAsync(file.uri, {
+          mimeType: "text/plain",
+          dialogTitle: m(msg("Support log")),
+          UTI: "public.plain-text",
+        });
       }
-      const timestamp = new Date().toISOString().replace(/[:.]/gu, "-");
-      const file = new File(Paths.cache, `bud-code-support-${timestamp}.log`);
-      file.write(supportLog.exportText(`Bud Code Support Log (${entries.length} events)`));
-      await Sharing.shareAsync(file.uri, {
-        mimeType: "text/plain",
-        dialogTitle: m(msg("Support log")),
-        UTI: "public.plain-text",
-      });
     } catch {
       Dialog.alert(m(msg("Support log")), m(msg("Could not save the log file. Try again.")));
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
   };
 
   const copyExcerpt = () => {

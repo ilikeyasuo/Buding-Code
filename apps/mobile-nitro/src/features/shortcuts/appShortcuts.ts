@@ -47,7 +47,7 @@ function threadShortcutHref(thread: RecentThreadShortcut): string {
   return `/threads/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`;
 }
 
-export function openbotShortcutHref(target: OpenBotShortcutTarget): string {
+function openbotShortcutHref(target: OpenBotShortcutTarget): string {
   const segment = target.kind === "channel" ? "channel" : "bot";
   return `/settings/bots/${segment}/${encodeURIComponent(target.environmentId)}/${encodeURIComponent(target.id)}`;
 }

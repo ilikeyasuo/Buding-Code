@@ -4,11 +4,8 @@ import { t3Platform, toArrayBuffer } from "../../platform/native.ts";
 import {
   DEFAULT_OPENBOT_LOCK_CONFIG,
   hasOpenBotUnlockMethod,
-  hashLegacyFnv1aPin,
   hashOpenBotPinWithCrypto,
-  isLegacyOpenBotPinHash,
   isOpenBotScopeLocked,
-  isOpenBotScopeProtected,
   openbotPinBlockedUntil,
   requiresOpenBotReauthForConfigChange,
   requiresOpenBotReauthForPinChange,
@@ -24,16 +21,10 @@ import {
 } from "./openbotAppLock.logic.ts";
 
 export {
-  DEFAULT_OPENBOT_LOCK_CONFIG,
-  hasOpenBotUnlockMethod,
-  hashLegacyFnv1aPin,
-  isLegacyOpenBotPinHash,
   isOpenBotScopeLocked,
-  isOpenBotScopeProtected,
   openbotPinBlockedUntil,
   requiresOpenBotReauthForConfigChange,
   requiresOpenBotReauthForPinChange,
-  shouldLockAfterAway,
   type OpenBotAppLockConfig,
   type OpenBotAppLockState,
   type OpenBotBiometricOutcome,
@@ -61,7 +52,7 @@ export function hashOpenBotPin(
   return hashOpenBotPinWithCrypto(pin, cryptoAdapter);
 }
 
-export function verifyOpenBotPinHash(
+function verifyOpenBotPinHash(
   pin: string,
   storedHash: string,
   cryptoAdapter: PinCryptoAdapter = nativePinCrypto,
@@ -189,7 +180,7 @@ export function lockOpenBotIfAwayTooLong(
   }
 }
 
-export function markOpenBotUnlocked(registry: RegistryLike): void {
+function markOpenBotUnlocked(registry: RegistryLike): void {
   const current = registry.get(openbotAppLockAtom);
   const cleared: OpenBotPinAttempts = { failures: 0, lastFailureAt: 0 };
   try {

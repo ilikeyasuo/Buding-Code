@@ -12,12 +12,7 @@ import {
   BROWSER_HTTP_SIGN_IN_USERNAME_LIMIT,
 } from "./browserOverlayLogic.ts";
 
-export {
-  BROWSER_HTTP_SIGN_IN_PASSWORD_LIMIT,
-  BROWSER_HTTP_SIGN_IN_USERNAME_LIMIT,
-  parseAuthDialogMessage,
-  type ParsedAuthDialog,
-} from "./browserOverlayLogic.ts";
+export { parseAuthDialogMessage, type ParsedAuthDialog } from "./browserOverlayLogic.ts";
 
 export function BrowserHttpSignInCard({
   site,

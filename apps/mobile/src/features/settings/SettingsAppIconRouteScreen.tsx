@@ -115,9 +115,8 @@ export function SettingsAppIconRouteScreen() {
         m(msg("App Icon")),
         m(msg("Could not change the app icon on this build. Try again.")),
       );
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
   };
 
   return (

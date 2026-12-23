@@ -387,6 +387,7 @@ const config: ExpoConfig = {
     // Entitlement mods run in reverse order, so listing this first strips what later plugins add.
     ...(isIosPersonalTeamBuild ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"] : []),
     "expo-asset",
+    "./plugins/with-update-channel",
     [
       "expo-font",
       {
@@ -544,7 +545,15 @@ const config: ExpoConfig = {
     // Compile out the unused pedometer to avoid an iOS motion purpose string.
     ["expo-sensors", { motionPermission: false }],
     // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.
-    ...(!isIosPersonalTeamBuild ? ["./plugins/withWidgetLogoAsset.cjs", widgetsPlugin] : []),
+    ...(!isIosPersonalTeamBuild
+      ? [
+          "./plugins/withWidgetLogoAsset.cjs",
+          widgetsPlugin,
+          "./plugins/with-watch-targets",
+          "./plugins/with-car-play",
+        ]
+      : []),
+    "./plugins/with-wear-app",
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
     "./plugins/withAndroidInputBackground.cjs",

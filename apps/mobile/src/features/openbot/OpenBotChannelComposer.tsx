@@ -91,6 +91,14 @@ import {
   useOpenBotChannelOutbox,
 } from "./openbotChannelOutbox";
 
+function runWithFinally(work: () => void, onFinally: () => void): void {
+  try {
+    work();
+  } finally {
+    onFinally();
+  }
+}
+
 /** Draft key under the environment, so the composer upload worker sends its files there. */
 const channelDraftKey = (environmentId: EnvironmentId, channelId: string) =>
   `${environmentId}:openbot-channel-${encodeURIComponent(channelId)}`;
@@ -593,20 +601,21 @@ export function OpenBotChannelComposer(props: {
     ).trim();
     if (fullText.length === 0 && attachments.length === 0) return;
     setSending(true);
-    try {
-      enqueueSend(
-        fullText,
-        attachments.map((attachment) => ({
-          type: attachment.type,
-          id: ChatAttachmentId.make(attachment.uploadedAttachmentId!),
-          name: attachment.name,
-          mimeType: attachment.mimeType,
-          sizeBytes: attachment.sizeBytes,
-        })),
-      );
-    } finally {
-      setSending(false);
-    }
+    runWithFinally(
+      () => {
+        enqueueSend(
+          fullText,
+          attachments.map((attachment) => ({
+            type: attachment.type,
+            id: ChatAttachmentId.make(attachment.uploadedAttachmentId!),
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: attachment.sizeBytes,
+          })),
+        );
+      },
+      () => setSending(false),
+    );
     conversation.call.dictated(
       dictated && environmentConnected ? replySource() : null,
       conversation.scope,

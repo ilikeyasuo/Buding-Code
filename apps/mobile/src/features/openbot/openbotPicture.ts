@@ -48,7 +48,7 @@ export function openBotCropDisplaySize(
 }
 
 /** Clamps pan offset `(tx, ty)` so the image always covers the square crop viewport. */
-export function clampOpenBotCropOffset(
+function clampOpenBotCropOffset(
   source: Pick<OpenBotPictureSource, "width" | "height">,
   side: number,
   scale: number,
@@ -177,17 +177,4 @@ export async function cropOpenBotPicture(
     }
   }
   return null;
-}
-
-/** Picks and center-crops a square photo without interactive framing. */
-export async function pickOpenBotPicture(
-  kind: OpenBotPictureSourceKind = "library",
-): Promise<OpenBotAvatarImage | null> {
-  const source = await pickOpenBotPictureSource(kind);
-  if (!source) return null;
-  try {
-    return await cropOpenBotPicture(source, computeOpenBotSquareCrop(source, 512, 1, 0, 0));
-  } finally {
-    await releaseOpenBotPictureSource(source);
-  }
 }

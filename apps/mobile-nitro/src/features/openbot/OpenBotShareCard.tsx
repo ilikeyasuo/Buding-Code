@@ -117,7 +117,7 @@ function shareTargetMeta(target: OpenBotShareCardTarget) {
   return { hue, eyebrow, heading, subtitle, pills };
 }
 
-export function openBotShareSummaryText(target: OpenBotShareCardTarget): string {
+function openBotShareSummaryText(target: OpenBotShareCardTarget): string {
   if (target.kind === "bot") {
     return [target.name, target.title.trim(), target.modelLabel?.trim()].filter(Boolean).join(": ");
   }
@@ -129,10 +129,7 @@ export function openBotShareSummaryText(target: OpenBotShareCardTarget): string 
   return `${target.label} (${target.cardCount})${top ? `: ${top}` : ""}`;
 }
 
-export function openBotShareFileSlug(
-  target: OpenBotShareCardTarget,
-  ext: "png" | "svg" | "txt",
-): string {
+function openBotShareFileSlug(target: OpenBotShareCardTarget, ext: "png" | "svg" | "txt"): string {
   const raw =
     target.kind === "bot"
       ? target.name
@@ -157,7 +154,7 @@ function hexagonPoints(cx: number, cy: number, radius: number): string {
   return pts.join(" ");
 }
 
-export function buildOpenBotShareCardSvg(target: OpenBotShareCardTarget): string {
+function buildOpenBotShareCardSvg(target: OpenBotShareCardTarget): string {
   const { hue, eyebrow, heading, subtitle, pills } = shareTargetMeta(target);
   const cx = 300;
   const cy = 278;
@@ -291,7 +288,7 @@ function ShareCardPreview({ target }: { readonly target: OpenBotShareCardTarget 
   );
 }
 
-export function OpenBotShareCardSheet({
+function OpenBotShareCardSheet({
   target,
   onClose,
 }: {

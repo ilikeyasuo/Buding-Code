@@ -19,9 +19,9 @@ export const OPENBOT_NOTIFICATION_SOUNDS = [
 export type OpenBotNotificationSound = (typeof OPENBOT_NOTIFICATION_SOUNDS)[number];
 export type OpenBotPushNotificationSound = OpenBotNotificationSound | "none";
 
-export const OPENBOT_SOUND_PREVIEW_DATA_KEY = "openbotSoundPreview";
+const OPENBOT_SOUND_PREVIEW_DATA_KEY = "openbotSoundPreview";
 
-export const OPENBOT_NOTIFICATION_SOUND_FILES: Readonly<
+const OPENBOT_NOTIFICATION_SOUND_FILES: Readonly<
   Record<Exclude<OpenBotNotificationSound, "default">, string>
 > = {
   openbot: "openbot-task.wav",
@@ -31,7 +31,7 @@ export const OPENBOT_NOTIFICATION_SOUND_FILES: Readonly<
   press: "openbot-press.wav",
 };
 
-export const OPENBOT_ANDROID_SOUND_FILES: Readonly<
+const OPENBOT_ANDROID_SOUND_FILES: Readonly<
   Record<Exclude<OpenBotNotificationSound, "default">, string>
 > = {
   openbot: "openbot_task.wav",
@@ -48,7 +48,7 @@ export interface OpenBotNotificationSoundPreference {
 
 const STORAGE_KEY = "t3code.openbot.notification-sound.v1";
 
-export const DEFAULT_OPENBOT_NOTIFICATION_SOUND_PREFERENCE: OpenBotNotificationSoundPreference = {
+const DEFAULT_OPENBOT_NOTIFICATION_SOUND_PREFERENCE: OpenBotNotificationSoundPreference = {
   playSound: true,
   sound: "openbot",
 };
@@ -73,7 +73,7 @@ function loadSecureStore(): SecureStoreLike | null {
   }
 }
 
-export function isOpenBotNotificationSound(value: unknown): value is OpenBotNotificationSound {
+function isOpenBotNotificationSound(value: unknown): value is OpenBotNotificationSound {
   return (
     typeof value === "string" && (OPENBOT_NOTIFICATION_SOUNDS as readonly string[]).includes(value)
   );
@@ -116,7 +116,7 @@ function persistPreference(next: OpenBotNotificationSoundPreference): void {
   setAndroidAlertNotificationSound(registeredOpenBotNotificationSound(next));
 }
 
-export const openbotNotificationSoundAtom = Atom.make<OpenBotNotificationSoundPreference>(
+const openbotNotificationSoundAtom = Atom.make<OpenBotNotificationSoundPreference>(
   loadPersistedPreference(),
 ).pipe(Atom.keepAlive, Atom.withLabel("mobile:openbot-notification-sound"));
 
@@ -124,7 +124,7 @@ export function useOpenBotNotificationSound(): OpenBotNotificationSoundPreferenc
   return useAtomValue(openbotNotificationSoundAtom);
 }
 
-export function getOpenBotNotificationSound(): OpenBotNotificationSoundPreference {
+function getOpenBotNotificationSound(): OpenBotNotificationSoundPreference {
   return appAtomRegistry.get(openbotNotificationSoundAtom);
 }
 
@@ -140,23 +140,15 @@ export function setOpenBotNotificationSound(sound: OpenBotNotificationSound): vo
   persistPreference({ ...current, sound });
 }
 
-export function registeredOpenBotNotificationSound(
+function registeredOpenBotNotificationSound(
   preference: OpenBotNotificationSoundPreference,
 ): OpenBotPushNotificationSound {
   return preference.playSound ? preference.sound : "none";
 }
 
-export function openBotAndroidChannelId(sound: OpenBotNotificationSound | null): string {
+function openBotAndroidChannelId(sound: OpenBotNotificationSound | null): string {
   if (sound === null || sound === "default") return `openbot.sound.${sound ?? "none"}`;
   return `openbot.sound.${sound}.v2`;
-}
-
-export function openBotIosNotificationSound(
-  preference: OpenBotNotificationSoundPreference,
-): string | false {
-  if (!preference.playSound) return false;
-  if (preference.sound === "default") return "default";
-  return OPENBOT_NOTIFICATION_SOUND_FILES[preference.sound];
 }
 
 export function openBotNotificationSoundLabel(
@@ -204,29 +196,6 @@ export async function ensureOpenBotAndroidNotificationChannels(resolveMessage?: 
   setAndroidAlertNotificationSound(
     registeredOpenBotNotificationSound(getOpenBotNotificationSound()),
   );
-}
-
-export function applyOpenBotSoundToLocalNotification(
-  content: Notifications.NotificationContentInput,
-  preference: OpenBotNotificationSoundPreference = getOpenBotNotificationSound(),
-): {
-  readonly content: Notifications.NotificationContentInput;
-  readonly trigger: Notifications.NotificationTriggerInput;
-} {
-  if (Platform.OS === "android") {
-    const resolved = preference.playSound ? preference.sound : null;
-    return {
-      content,
-      trigger: { channelId: openBotAndroidChannelId(resolved) },
-    };
-  }
-  return {
-    content: {
-      ...content,
-      sound: openBotIosNotificationSound(preference),
-    },
-    trigger: null,
-  };
 }
 
 export async function previewOpenBotNotificationSound(

@@ -118,7 +118,7 @@ export const OPENBOT_SERVER_SETTINGS_ITEMS: readonly OpenBotHubSectionItem[] = [
   { id: "transfer", icon: "arrow.left.arrow.right", label: msg("Import & transfer") },
 ];
 
-export const OPENBOT_HUB_SECTION_GROUPS: readonly OpenBotHubSectionGroup[] = [
+const OPENBOT_HUB_SECTION_GROUPS: readonly OpenBotHubSectionGroup[] = [
   {
     id: "workspace",
     title: msg("Workspace"),

@@ -277,50 +277,6 @@ export function ChannelTimelineRow(props: {
   );
 }
 
-export function ChannelTimeline(props: {
-  readonly threadRef: ScopedThreadRef;
-  readonly rows: ReadonlyArray<DisplayChannelRow>;
-  readonly messages: ReadonlyArray<OpenBotChannelMessage>;
-  readonly bots: ReadonlyArray<OpenBotBot>;
-  readonly waits: ReadonlyMap<string, ReactNode[]>;
-  readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>> | undefined;
-  readonly unreadFromId: string | null;
-  readonly searchMatchIds?: ReadonlySet<string> | undefined;
-  readonly activeSearchMatchId?: string | null | undefined;
-  readonly archived: boolean;
-  readonly actions: ChannelTimelineActions;
-}) {
-  return (
-    <View>
-      {props.rows.map((row) => {
-        const isRoutineGroup = row.kind === "routine-group";
-        const groupHasActive =
-          isRoutineGroup && row.items.some((item) => props.activeSearchMatchId === item.key);
-        const groupHasMatch =
-          isRoutineGroup && row.items.some((item) => props.searchMatchIds?.has(item.key) === true);
-        const isActive = props.activeSearchMatchId === row.key || groupHasActive;
-        const isMatch = isActive || props.searchMatchIds?.has(row.key) === true || groupHasMatch;
-        const searchMatch = isActive ? "active" : isMatch ? "match" : undefined;
-        return (
-          <ChannelTimelineRow
-            key={row.key}
-            threadRef={props.threadRef}
-            row={row}
-            messages={props.messages}
-            bots={props.bots}
-            waits={props.waits.get(row.key)}
-            decisionRoutes={props.decisionRoutes}
-            unreadFromId={props.unreadFromId}
-            searchMatch={searchMatch}
-            archived={props.archived}
-            actions={props.actions}
-          />
-        );
-      })}
-    </View>
-  );
-}
-
 function Divider(props: { readonly label: string; readonly color: string; readonly line: string }) {
   return (
     <View

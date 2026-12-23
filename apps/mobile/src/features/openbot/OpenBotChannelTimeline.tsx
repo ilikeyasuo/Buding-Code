@@ -85,7 +85,7 @@ export const ChannelMessagesContext =
   createContext<ReadonlyMap<string, OpenBotChannelMessage>>(EMPTY_MESSAGES_BY_ID);
 
 /** One id per channel message, scoped to its environment as the thread feed's ids are. */
-export const channelMessageReadAloudId = (
+const channelMessageReadAloudId = (
   environmentId: EnvironmentId,
   entry: Pick<OpenBotChannelMessage, "channelId" | "id">,
 ) => `${environmentId}:openbot-channel:${entry.channelId}:${entry.id}`;

@@ -45,7 +45,7 @@ function entryKey(input: Pick<OpenBotLiveActivityInput, "environmentId" | "kind"
   return `${input.environmentId}:${input.kind}:${input.targetId}`;
 }
 
-export function buildOpenBotLiveActivityItem(
+function buildOpenBotLiveActivityItem(
   input: OpenBotLiveActivityInput,
   nowIso: string,
 ): ActivityItem {
@@ -145,60 +145,4 @@ export async function syncOpenBotLiveActivity(input: OpenBotLiveActivityInput): 
   } catch {
     // Non-fatal when Live Activities are unavailable or disabled by OS.
   }
-}
-
-async function publishRemainingOpenBotLiveActivity(
-  items: ReadonlyArray<ActivityItem>,
-): Promise<void> {
-  if (Platform.OS !== "ios" && Platform.OS !== "android") return;
-  const preferences = await loadPreferences().catch(() => null);
-  if (preferences?.liveActivitiesEnabled === false) return;
-  const nowIso = new Date().toISOString();
-  const m = await getMessages();
-  const staleDate = new Date(Date.now() + AGENT_ACTIVITY_WIDGET_STALE_AFTER_MS);
-  const payload = {
-    text: agentActivityText(items.length, m),
-    title: "Bud Code",
-    subtitle: items[0]!.status,
-    activeCount: items.length,
-    updatedAt: nowIso,
-    activities: [...items],
-  };
-  if (Platform.OS === "android") {
-    try {
-      publishAndroidLocalAgentActivity(JSON.stringify(payload), staleDate.getTime());
-    } catch {}
-    return;
-  }
-  try {
-    const existing = getAgentLiveActivities();
-    if (existing.length > 0) {
-      await existing[0]!.update(payload, staleDate);
-    }
-  } catch {}
-}
-
-export function clearOpenBotLiveActivityTarget(
-  environmentId: EnvironmentId,
-  kind: "channel" | "bot" | "voice",
-  targetId: string,
-): void {
-  const removed = activeOpenBotEntries.delete(entryKey({ environmentId, kind, targetId }));
-  if (!removed) return;
-  const remaining = [...activeOpenBotEntries.values()];
-  if (remaining.length === 0) {
-    if (Platform.OS === "android") {
-      try {
-        endAndroidLocalAgentActivity();
-      } catch {}
-    } else if (Platform.OS === "ios") {
-      try {
-        for (const activity of getAgentLiveActivities()) {
-          void activity.end("immediate").catch(() => undefined);
-        }
-      } catch {}
-    }
-    return;
-  }
-  void publishRemainingOpenBotLiveActivity(remaining).catch(() => undefined);
 }

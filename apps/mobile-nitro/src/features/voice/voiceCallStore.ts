@@ -77,7 +77,7 @@ export const shownVoiceCallScopesAtom = Atom.make<ReadonlyArray<string>>([]).pip
 const runtimes = new Map<string, VoiceCallRuntime>();
 let activeScope: string | null = null;
 
-export function parseVoiceCallTarget(
+function parseVoiceCallTarget(
   environmentId: EnvironmentId,
   scope: string,
   threadId?: ThreadId,

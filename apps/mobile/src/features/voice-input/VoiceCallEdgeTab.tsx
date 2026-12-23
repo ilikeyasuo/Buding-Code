@@ -5,13 +5,12 @@ import type { OpenBotBot, OpenBotChannel } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { msg, useMessages } from "gt-react-native";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   cancelAnimation,
   Easing,
-  type SharedValue,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
@@ -62,129 +61,14 @@ const FADE = { duration: 160, easing: Easing.out(Easing.quad) } as const;
 const EMPTY_BOTS: ReadonlyArray<OpenBotBot> = [];
 const NULL_THREAD_ATOM = Atom.make<EnvironmentThreadShell | null>(null).pipe(Atom.keepAlive);
 
+const createPanGesture = () => Gesture.Pan();
+const createTapGesture = () => Gesture.Tap();
+const combineRaceGestures = (...gestures: Parameters<typeof Gesture.Race>) =>
+  Gesture.Race(...gestures);
+
 function clamp(value: number, min: number, max: number): number {
   "worklet";
   return Math.min(max, Math.max(min, value));
-}
-
-function buildEdgeTabGestures(params: {
-  readonly width: number;
-  readonly minY: number;
-  readonly maxY: number;
-  readonly travel: number;
-  readonly sideValue: SharedValue<number>;
-  readonly tabX: SharedValue<number>;
-  readonly tabY: SharedValue<number>;
-  readonly reveal: SharedValue<number>;
-  readonly lift: SharedValue<number>;
-  readonly dragStartX: SharedValue<number>;
-  readonly dragStartY: SharedValue<number>;
-  readonly onLifted: () => void;
-  readonly onDropped: (edge: number, fraction: number) => void;
-  readonly onSettled: (open: boolean) => void;
-}) {
-  const {
-    width,
-    minY,
-    maxY,
-    travel,
-    sideValue,
-    tabX,
-    tabY,
-    reveal,
-    lift,
-    dragStartX,
-    dragStartY,
-    onLifted,
-    onDropped,
-    onSettled,
-  } = params;
-
-  const restX = (edge: number) => {
-    "worklet";
-    return edge === 1 ? width - TAB_WIDTH + TAB_TUCK : -TAB_TUCK;
-  };
-  const settle = (open: boolean, velocity: number) => {
-    "worklet";
-    reveal.set(withSpring(open ? 1 : 0, { ...SPRING, velocity }));
-    scheduleOnRN(onSettled, open);
-  };
-  const glide = (target: number, velocity: number) => {
-    "worklet";
-    return withSpring(target, { ...SPRING, velocity });
-  };
-
-  const pan = () => Gesture.Pan();
-  const tap = () => Gesture.Tap();
-
-  const tabGesture = Gesture.Race(
-    pan()
-      .activateAfterLongPress(LONG_PRESS_MS)
-      .onStart(() => {
-        cancelAnimation(tabX);
-        cancelAnimation(tabY);
-        dragStartX.set(tabX.get());
-        dragStartY.set(tabY.get());
-        lift.set(withTiming(1, FADE));
-        scheduleOnRN(onLifted);
-      })
-      .onUpdate((event) => {
-        tabX.set(
-          clamp(dragStartX.get() + event.translationX, -TAB_TUCK, width - TAB_WIDTH + TAB_TUCK),
-        );
-        tabY.set(clamp(dragStartY.get() + event.translationY, minY, maxY));
-      })
-      .onEnd((event) => {
-        const center = tabX.get() + TAB_WIDTH / 2 + event.velocityX * DROP_GLIDE;
-        const edge = center < width / 2 ? -1 : 1;
-        const y = clamp(tabY.get() + event.velocityY * DROP_GLIDE, minY, maxY);
-        sideValue.set(edge);
-        tabX.set(glide(restX(edge), event.velocityX));
-        tabY.set(glide(y, event.velocityY));
-        scheduleOnRN(onDropped, edge, maxY > minY ? (y - minY) / (maxY - minY) : 0.5);
-      })
-      .onFinalize(() => {
-        lift.set(withTiming(0, FADE));
-      }),
-    pan()
-      .activeOffsetX([-10, 10])
-      .failOffsetY([-12, 12])
-      .onStart(() => {
-        cancelAnimation(reveal);
-      })
-      .onUpdate((event) => {
-        reveal.set(clamp((-event.translationX * sideValue.get()) / travel, 0, 1));
-      })
-      .onEnd((event) => {
-        const speed = -event.velocityX * sideValue.get();
-        settle(speed > FLING || (speed > -FLING && reveal.get() > OPEN_THRESHOLD), speed / travel);
-      }),
-    tap()
-      .maxDuration(LONG_PRESS_MS)
-      .maxDistance(8)
-      .onEnd((_event, success) => {
-        if (success) settle(true, 0);
-      }),
-  );
-
-  const panelGesture = pan()
-    .activeOffsetX([-12, 12])
-    .failOffsetY([-14, 14])
-    .onStart(() => {
-      cancelAnimation(reveal);
-    })
-    .onUpdate((event) => {
-      reveal.set(clamp(1 - (event.translationX * sideValue.get()) / travel, 0, 1));
-    })
-    .onEnd((event) => {
-      const speed = event.velocityX * sideValue.get();
-      settle(
-        !(speed > FLING || (speed > -FLING && reveal.get() < 1 - OPEN_THRESHOLD)),
-        -speed / travel,
-      );
-    });
-
-  return { tabGesture, panelGesture };
 }
 
 function phaseLabel(
@@ -403,7 +287,14 @@ function ActiveVoiceCallEdgeOverlay({ call }: { readonly call: ActiveVoiceCallSn
   const dragStartX = useSharedValue(0);
   const dragStartY = useSharedValue(0);
   const [expanded, setExpanded] = useState(false);
-  const expandedRef = useRef(false);
+  const previousExpandedRef = useRef(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- triggers selection haptic when the expanded voice call panel opens or closes
+  useEffect(() => {
+    if (previousExpandedRef.current === expanded) return;
+    previousExpandedRef.current = expanded;
+    void Haptics.selectionAsync();
+  }, [expanded]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-dock the floating edge tab when screen dimensions or persisted edge placement change
   useEffect(() => {
@@ -424,10 +315,7 @@ function ActiveVoiceCallEdgeOverlay({ call }: { readonly call: ActiveVoiceCallSn
   }, []);
 
   const settled = useCallback((open: boolean) => {
-    if (expandedRef.current === open) return;
-    expandedRef.current = open;
     setExpanded(open);
-    void Haptics.selectionAsync();
   }, []);
 
   const moveTo = useCallback(
@@ -438,43 +326,82 @@ function ActiveVoiceCallEdgeOverlay({ call }: { readonly call: ActiveVoiceCallSn
     [reveal, settled],
   );
 
-  /* oxlint-disable react/refs -- Gesture worklets only read SharedValues and invoke callbacks when native gesture events fire, never during render. */
-  const { tabGesture, panelGesture } = useMemo(
-    () =>
-      buildEdgeTabGestures({
-        width,
-        minY,
-        maxY,
-        travel,
-        sideValue,
-        tabX,
-        tabY,
-        reveal,
-        lift,
-        dragStartX,
-        dragStartY,
-        onLifted: lifted,
-        onDropped: dropped,
-        onSettled: settled,
+  const settle = (open: boolean, velocity: number) => {
+    "worklet";
+    reveal.set(withSpring(open ? 1 : 0, { ...SPRING, velocity }));
+    scheduleOnRN(settled, open);
+  };
+  const glide = (target: number, velocity: number) => {
+    "worklet";
+    return withSpring(target, { ...SPRING, velocity });
+  };
+
+  const tabGesture = combineRaceGestures(
+    createPanGesture()
+      .activateAfterLongPress(LONG_PRESS_MS)
+      .onStart(() => {
+        cancelAnimation(tabX);
+        cancelAnimation(tabY);
+        dragStartX.set(tabX.get());
+        dragStartY.set(tabY.get());
+        lift.set(withTiming(1, FADE));
+        scheduleOnRN(lifted);
+      })
+      .onUpdate((event) => {
+        tabX.set(
+          clamp(dragStartX.get() + event.translationX, -TAB_TUCK, width - TAB_WIDTH + TAB_TUCK),
+        );
+        tabY.set(clamp(dragStartY.get() + event.translationY, minY, maxY));
+      })
+      .onEnd((event) => {
+        const center = tabX.get() + TAB_WIDTH / 2 + event.velocityX * DROP_GLIDE;
+        const edge = center < width / 2 ? -1 : 1;
+        const y = clamp(tabY.get() + event.velocityY * DROP_GLIDE, minY, maxY);
+        sideValue.set(edge);
+        tabX.set(glide(restX(edge), event.velocityX));
+        tabY.set(glide(y, event.velocityY));
+        scheduleOnRN(dropped, edge, maxY > minY ? (y - minY) / (maxY - minY) : 0.5);
+      })
+      .onFinalize(() => {
+        lift.set(withTiming(0, FADE));
       }),
-    [
-      width,
-      minY,
-      maxY,
-      travel,
-      sideValue,
-      tabX,
-      tabY,
-      reveal,
-      lift,
-      dragStartX,
-      dragStartY,
-      lifted,
-      dropped,
-      settled,
-    ],
+    createPanGesture()
+      .activeOffsetX([-10, 10])
+      .failOffsetY([-12, 12])
+      .onStart(() => {
+        cancelAnimation(reveal);
+      })
+      .onUpdate((event) => {
+        reveal.set(clamp((-event.translationX * sideValue.get()) / travel, 0, 1));
+      })
+      .onEnd((event) => {
+        const speed = -event.velocityX * sideValue.get();
+        settle(speed > FLING || (speed > -FLING && reveal.get() > OPEN_THRESHOLD), speed / travel);
+      }),
+    createTapGesture()
+      .maxDuration(LONG_PRESS_MS)
+      .maxDistance(8)
+      .onEnd((_event, success) => {
+        if (success) settle(true, 0);
+      }),
   );
-  /* oxlint-enable react/refs */
+
+  const panelGesture = createPanGesture()
+    .activeOffsetX([-12, 12])
+    .failOffsetY([-14, 14])
+    .onStart(() => {
+      cancelAnimation(reveal);
+    })
+    .onUpdate((event) => {
+      reveal.set(clamp(1 - (event.translationX * sideValue.get()) / travel, 0, 1));
+    })
+    .onEnd((event) => {
+      const speed = event.velocityX * sideValue.get();
+      settle(
+        !(speed > FLING || (speed > -FLING && reveal.get() < 1 - OPEN_THRESHOLD)),
+        -speed / travel,
+      );
+    });
 
   const tabContentStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: -sideValue.get() * (TAB_TUCK / 2) * (1 - lift.get()) }],

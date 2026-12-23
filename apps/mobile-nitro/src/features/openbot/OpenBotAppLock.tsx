@@ -59,7 +59,7 @@ const LOCK_TIMEOUTS = [
   { ms: 15 * 60_000, label: msg("15 min") },
 ] as const;
 
-export function biometricMethodLabel(
+function biometricMethodLabel(
   kind: OpenBotBiometricType,
   m: ReturnType<typeof useMessages>,
 ): string {

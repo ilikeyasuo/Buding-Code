@@ -293,7 +293,7 @@ function BotSession({
   );
 }
 
-export function BotWaits() {
+function BotWaits() {
   const chat = use(BotActions);
   const m = useMessages();
   const theme = useTheme();
@@ -360,7 +360,7 @@ export function BotWaits() {
   );
 }
 
-export function BotSkillQuestion() {
+function BotSkillQuestion() {
   const chat = use(BotActions);
   const suggestion = chat?.state.skillSuggestion;
   if (!chat?.canOperate || !suggestion) return null;
@@ -630,7 +630,7 @@ function dismissBotPinsSheet(session: number) {
   uikit().dismissSheet();
 }
 
-export function openBotPinsSheet(input: Omit<BotPinsSheetTarget, "session">): void {
+function openBotPinsSheet(input: Omit<BotPinsSheetTarget, "session">): void {
   const session = ++pinsSheetSessions;
   appAtomRegistry.set(pinsSheetTargetAtom, { session, ...input });
   if (pinsSheet === undefined) {
@@ -965,7 +965,7 @@ export function useBotPins(thread: ScopedThreadRef, projectId: ProjectId | null)
   };
 }
 
-export function BotPins({
+function BotPins({
   open,
   onJump,
 }: {

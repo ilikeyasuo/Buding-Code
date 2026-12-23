@@ -10,7 +10,7 @@ export interface SupportLogEntry {
 }
 
 const MAX_ENTRIES = 5_000;
-export const SUPPORT_LOG_CACHE_LINES = MAX_ENTRIES + MAX_ENTRIES / 2;
+const SUPPORT_LOG_CACHE_LINES = MAX_ENTRIES + MAX_ENTRIES / 2;
 const MAX_MESSAGE_LENGTH = 600;
 const EXCERPT_LINES = 60;
 const SERVER_ID_LENGTH = 8;
@@ -29,7 +29,7 @@ const REDACT_PATTERNS: readonly [RegExp, string][] = [
   [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/gu, "[redacted-jwt]"],
 ];
 
-export function redactSupportText(raw: string): string {
+function redactSupportText(raw: string): string {
   let out = raw;
   for (const [pattern, replacement] of REDACT_PATTERNS) {
     out = out.replace(pattern, replacement);
@@ -49,10 +49,6 @@ function supportLogMessage(text: string): string {
     .replace(/[\r\n]+\s*/gu, " | ")
     .replace(/\p{Cc}/gu, " ");
   return line.length > MAX_MESSAGE_LENGTH ? `${line.slice(0, MAX_MESSAGE_LENGTH)}…` : line;
-}
-
-export function supportLogUrl(url: string): string {
-  return url.replace(/[?#].*$/su, "").replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/iu, "$1");
 }
 
 export function supportLogValue(value: unknown): string {
@@ -127,7 +123,7 @@ function storedLine(entry: SupportLogEntry): string {
   return `${JSON.stringify({ time: entry.time, level: entry.level, source: entry.source, message: entry.message })}\n`;
 }
 
-export function supportLogCacheLines(entries: readonly SupportLogEntry[]): string {
+function supportLogCacheLines(entries: readonly SupportLogEntry[]): string {
   return entries.map(storedLine).join("");
 }
 

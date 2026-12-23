@@ -75,7 +75,7 @@ function asExtendedField(field: OpenBotAskUiField): ExtendedAskUiField {
   return field as unknown as ExtendedAskUiField;
 }
 
-export function isSecretAskUiField(field: OpenBotAskUiField): boolean {
+function isSecretAskUiField(field: OpenBotAskUiField): boolean {
   const ext = asExtendedField(field);
   const kind = ext.kind.trim().toLowerCase();
   return (
@@ -124,7 +124,7 @@ function formatChoiceDisplayValue(field: OpenBotAskUiField, rawVal: OpenBotAskUi
   return rawVal.map(labelFor).join(", ");
 }
 
-export function resolveRequestActions(req: OpenBotAskUiRequest): ReadonlyArray<OpenBotAskUiButton> {
+function resolveRequestActions(req: OpenBotAskUiRequest): ReadonlyArray<OpenBotAskUiButton> {
   const customSubmit = req.submitLabel?.trim();
   if (req.actions.length === 0) {
     return customSubmit ? [{ id: "submit", label: customSubmit, style: "primary" }] : [];
@@ -180,7 +180,7 @@ function serializeMultiValue(values: readonly string[]): string {
  * Serializes draft field values into canonical `OpenBotAskUiValue` payloads, emitting `string[]`
  * for multi-select fields instead of a JSON-encoded string.
  */
-export function buildAskUiSubmitValues(
+function buildAskUiSubmitValues(
   fields: ReadonlyArray<OpenBotAskUiField>,
   rawValues: Readonly<Record<string, string>>,
   confirmFields?: ReadonlyArray<OpenBotAskUiConfirmField>,
@@ -206,7 +206,7 @@ export function buildAskUiSubmitValues(
   return values;
 }
 
-export function autoAnswerRemainingSeconds(
+function autoAnswerRemainingSeconds(
   autoAnswer: OpenBotAskUiAutoAnswer | undefined,
   nowMs: number,
 ): number | null {
@@ -301,7 +301,7 @@ function isCancelAction(action: OpenBotAskUiButton): boolean {
   return normalized === "cancel" || normalized === "decline" || normalized === "dismiss";
 }
 
-export function toneFor(
+function toneFor(
   action: OpenBotAskUiButton,
   index: number,
 ): "primary" | "secondary" | "danger" | "text" {
@@ -312,7 +312,7 @@ export function toneFor(
   return index === 0 ? "primary" : "secondary";
 }
 
-export function requiresHoldConfirm(req: OpenBotAskUiRequest, action: OpenBotAskUiButton): boolean {
+function requiresHoldConfirm(req: OpenBotAskUiRequest, action: OpenBotAskUiButton): boolean {
   if (action.confirm === true) return true;
   if (action.confirm === false) return false;
   if (req.fields.length > 0) return false;

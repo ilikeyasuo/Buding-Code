@@ -12,7 +12,7 @@ export interface OpenBotNotificationFilterState {
 
 const STORAGE_KEY = "t3code.openbot.notification-filter.v1";
 
-export const DEFAULT_OPENBOT_NOTIFICATION_FILTER: OpenBotNotificationFilterState = {
+const DEFAULT_OPENBOT_NOTIFICATION_FILTER: OpenBotNotificationFilterState = {
   onlyMyAgents: false,
   otherMemberAgentKeys: [],
   myAgentKeys: [],
@@ -24,7 +24,7 @@ export function openbotAgentFilterKey(environmentId: string, botId: string): str
 
 const knownHiddenAgentKeys = new Set<string>();
 
-export function computeSuppressedOpenBotAgentKeys(
+function computeSuppressedOpenBotAgentKeys(
   state: OpenBotNotificationFilterState,
   hiddenKeys: ReadonlySet<string> = knownHiddenAgentKeys,
 ): string[] {
@@ -63,20 +63,6 @@ export function syncKnownHiddenOpenBotAgents(
   for (const botId of hiddenBotIds) {
     knownHiddenAgentKeys.add(openbotAgentFilterKey(environmentId, botId));
   }
-  if (currentFilter !== undefined) {
-    syncForegroundOpenBotNotificationFilterToNative(currentFilter);
-  }
-}
-
-export function setKnownHiddenOpenBotAgent(
-  environmentId: string,
-  botId: string,
-  hidden: boolean,
-  currentFilter?: OpenBotNotificationFilterState,
-): void {
-  const key = openbotAgentFilterKey(environmentId, botId);
-  if (hidden) knownHiddenAgentKeys.add(key);
-  else knownHiddenAgentKeys.delete(key);
   if (currentFilter !== undefined) {
     syncForegroundOpenBotNotificationFilterToNative(currentFilter);
   }

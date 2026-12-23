@@ -166,12 +166,3 @@ export async function cropOpenBotPicture(
     releaseOpenBotPictureSource(source);
   }
 }
-
-/** Picks and center-crops one photo from the library or camera; null when cancelled. */
-export async function pickOpenBotPicture(
-  kind: OpenBotPictureSourceKind = "library",
-): Promise<{ readonly mimeType: PictureMimeType; readonly base64: string } | null> {
-  const source = await pickOpenBotPictureSource(kind);
-  if (!source) return null;
-  return cropOpenBotPicture(source, computeOpenBotSquareCrop(source, 512, 1, 0, 0));
-}

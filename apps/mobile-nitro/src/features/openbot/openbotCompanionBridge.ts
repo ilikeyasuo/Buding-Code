@@ -1,6 +1,6 @@
 import type { EnvironmentId, OpenBotBot, OpenBotChannelSummary } from "@t3tools/contracts";
 
-export const WATCH_PROTOCOL_VERSION = 1;
+const WATCH_PROTOCOL_VERSION = 1;
 
 export interface CompanionAgentSummary {
   readonly serverId: string;

@@ -18,7 +18,7 @@ import { environmentThreadShells } from "../../state/threads.ts";
 
 const emptyMarkers: readonly OpenBotUnreadMarker[] = [];
 
-export function formatOpenBotUnreadBadge(
+function formatOpenBotUnreadBadge(
   unreadCount: number,
   hasManualUnread: boolean,
 ): string | undefined {
@@ -27,7 +27,7 @@ export function formatOpenBotUnreadBadge(
   return hasManualUnread ? "" : undefined;
 }
 
-export const openBotUnreadBadgeAtom = Atom.make((get): string | undefined => {
+const openBotUnreadBadgeAtom = Atom.make((get): string | undefined => {
   const connectedIds: EnvironmentId[] = [];
   for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
     if (

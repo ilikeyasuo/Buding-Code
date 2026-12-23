@@ -1,9 +1,29 @@
-import type { EnvironmentId, OpenBotBot, OpenBotChannelSummary } from "@t3tools/contracts";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  openBotDirectThreads,
+  openBotReadState,
+} from "@t3tools/client-runtime/state/thread-status";
+import {
+  EnvironmentId,
+  openBotChannelReadAll,
+  type OpenBotBot,
+  type OpenBotChannelSummary,
+} from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { requireOptionalNativeModule, type NativeModule } from "expo";
-import { useSyncExternalStore } from "react";
-import { Platform } from "react-native";
+import { getLocale } from "gt-react-native";
+import { AppState, Platform } from "react-native";
 
-export const WATCH_PROTOCOL_VERSION = 1;
+import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentPresentations } from "../../state/presentation";
+import { serverEnvironment } from "../../state/server";
+import { environmentThreadShells } from "../../state/threads";
+import { openbotShortcutHref } from "../shortcuts/appShortcuts";
+import { isOpenBotScopeLocked } from "./openbotAppLockLogic";
+import { openbotAppLockAtom } from "./openbotAppLockStore";
+
+const WATCH_PROTOCOL_VERSION = 1;
+const SNAPSHOT_DEBOUNCE_MS = 400;
 
 export interface WatchLinkState {
   readonly supported: boolean;
@@ -132,21 +152,8 @@ declare class OpenBotCarPlayNativeModule extends NativeModule<{
   ready?(): void;
 }
 
-const NO_WATCH: WatchLinkState = {
-  supported: false,
-  paired: false,
-  installed: false,
-  reachable: false,
-};
-
-let watchState: WatchLinkState = NO_WATCH;
-let carConnected = false;
-let watchInstalledFlag = false;
-let carInstalledFlag = false;
 let lastWatchKey: string | null = null;
 let lastCarKey: string | null = null;
-const watchListeners = new Set<() => void>();
-const carListeners = new Set<() => void>();
 let watchHandler: ((command: WatchBridgeCommand) => Promise<WatchBridgeResult>) | null = null;
 let carHandler: ((command: Record<string, unknown>) => void) | null = null;
 
@@ -167,7 +174,7 @@ function getCarModule(): OpenBotCarPlayNativeModule | null {
   }
 }
 
-export function decodeWatchBridgeCommand(raw: string): WatchBridgeCommand | null {
+function decodeWatchBridgeCommand(raw: string): WatchBridgeCommand | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -227,57 +234,7 @@ export function decodeWatchBridgeCommand(raw: string): WatchBridgeCommand | null
   return null;
 }
 
-export function buildCompanionWatchSnapshot(input: {
-  readonly environmentId: EnvironmentId;
-  readonly serverName: string;
-  readonly online: boolean;
-  readonly language: string;
-  readonly watchKey?: string;
-  readonly bots: ReadonlyArray<OpenBotBot>;
-  readonly channels: ReadonlyArray<OpenBotChannelSummary>;
-  readonly now?: number;
-}): CompanionWatchSnapshot {
-  return {
-    version: WATCH_PROTOCOL_VERSION,
-    state: "ready",
-    generatedAt: input.now ?? Date.now(),
-    live: input.online,
-    paused: false,
-    language: input.language,
-    servers: [
-      {
-        id: input.environmentId,
-        name: input.serverName,
-        online: input.online,
-        ...(input.watchKey ? { watchKey: input.watchKey } : {}),
-      },
-    ],
-    agents: input.bots.slice(0, 40).map((bot) => ({
-      serverId: input.environmentId,
-      id: bot.id,
-      name: bot.name,
-      server: input.serverName,
-      pinned: false,
-      unread: 0,
-      state: "idle",
-      detail: bot.title || null,
-    })),
-    channels: input.channels
-      .filter((ch) => !ch.archived)
-      .slice(0, 20)
-      .map((channel) => ({
-        serverId: input.environmentId,
-        id: channel.id,
-        name: channel.name,
-        server: input.serverName,
-        unread: channel.unreadCount,
-        working: channel.activeTasks > 0,
-        reply: channel.lastMessage?.text ?? null,
-      })),
-  };
-}
-
-export function buildCompanionCarSnapshot(watch: CompanionWatchSnapshot): CompanionCarSnapshot {
+function buildCompanionCarSnapshot(watch: CompanionWatchSnapshot): CompanionCarSnapshot {
   return {
     version: 1,
     generatedAt: watch.generatedAt,
@@ -292,15 +249,317 @@ export function buildCompanionCarSnapshot(watch: CompanionWatchSnapshot): Compan
   };
 }
 
-export function installOpenBotCompanions(): void {
+function publishCompanionSnapshots(snapshot: CompanionWatchSnapshot): void {
+  const { generatedAt: _ts, ...stableWatch } = snapshot;
+  const watchKey = JSON.stringify(stableWatch);
   const watchNative = getWatchModule();
-  if (watchNative && !watchInstalledFlag) {
-    watchInstalledFlag = true;
-    watchNative.addListener("onWatchState", (next) => {
-      watchState = next;
-      for (const listener of watchListeners) listener();
+  if (watchNative && watchKey !== lastWatchKey) {
+    lastWatchKey = watchKey;
+    try {
+      watchNative.updateContext(JSON.stringify(snapshot));
+    } catch {
+      // Ignore transient native failures on backgrounded sessions.
+    }
+  }
+  const carNative = getCarModule();
+  if (carNative) {
+    const carSnapshot = buildCompanionCarSnapshot(snapshot);
+    const { generatedAt: _carTs, ...stableCar } = carSnapshot;
+    const carKey = JSON.stringify(stableCar);
+    if (carKey !== lastCarKey) {
+      lastCarKey = carKey;
+      try {
+        carNative.update(JSON.stringify(carSnapshot));
+      } catch {
+        // Ignore transient native failures on backgrounded sessions.
+      }
+    }
+  }
+}
+
+interface CompanionEnvironmentSnapshotSource {
+  readonly environmentId: EnvironmentId;
+  readonly serverName: string;
+  readonly online: boolean;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly channels: ReadonlyArray<OpenBotChannelSummary>;
+}
+
+const companionSourcesAtom = Atom.make((get) => {
+  const lockState = get(openbotAppLockAtom);
+  const locked = isOpenBotScopeLocked(lockState, "app");
+  const sources: CompanionEnvironmentSnapshotSource[] = [];
+  for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
+    const online = presentation.connection.phase === "connected";
+    const botsResult = get(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+    const channelsResult = get(serverEnvironment.openbotChannelsLive({ environmentId, input: {} }));
+    const bots = AsyncResult.isSuccess(botsResult)
+      ? botsResult.value.bots.filter((bot) => bot.hiddenAt == null)
+      : [];
+    const channels = AsyncResult.isSuccess(channelsResult)
+      ? channelsResult.value.channels.filter((channel) => !channel.archived)
+      : [];
+    sources.push({
+      environmentId,
+      serverName: presentation.entry.target.label,
+      online,
+      bots,
+      channels,
     });
-    watchNative.addListener("onWatchCommand", ({ id, command }) => {
+  }
+  return { locked, sources };
+}).pipe(Atom.withLabel("mobile:openbot-companion-sources"));
+
+function currentCompanionSnapshot(now = Date.now()): CompanionWatchSnapshot {
+  const { locked, sources } = appAtomRegistry.get(companionSourcesAtom);
+  let language = "en";
+  try {
+    language = getLocale() || "en";
+  } catch {
+    language = "en";
+  }
+  if (locked) {
+    return {
+      version: WATCH_PROTOCOL_VERSION,
+      state: "locked",
+      generatedAt: now,
+      live: false,
+      paused: AppState.currentState !== "active",
+      language,
+      servers: [],
+      agents: [],
+      channels: [],
+    };
+  }
+  const agents: CompanionAgentSummary[] = [];
+  const channels: CompanionChannelSummary[] = [];
+  for (const source of sources) {
+    for (const bot of source.bots) {
+      if (agents.length >= 40) break;
+      agents.push({
+        serverId: source.environmentId,
+        id: bot.id,
+        name: bot.name,
+        server: source.serverName,
+        pinned: false,
+        unread: 0,
+        state: "idle",
+        detail: bot.title || null,
+      });
+    }
+    for (const channel of source.channels) {
+      if (channels.length >= 20) break;
+      channels.push({
+        serverId: source.environmentId,
+        id: channel.id,
+        name: channel.name,
+        server: source.serverName,
+        unread: channel.unreadCount,
+        working: channel.activeTasks > 0,
+        reply: channel.lastMessage?.text ?? null,
+      });
+    }
+  }
+  return {
+    version: WATCH_PROTOCOL_VERSION,
+    state: "ready",
+    generatedAt: now,
+    live: sources.some((source) => source.online),
+    paused: AppState.currentState !== "active",
+    language,
+    servers: sources.map((source) => ({
+      id: source.environmentId,
+      name: source.serverName,
+      online: source.online,
+    })),
+    agents,
+    channels,
+  };
+}
+
+function isEnvironmentOnline(environmentId: EnvironmentId): boolean {
+  const presentation = appAtomRegistry
+    .get(environmentPresentations.presentationsAtom)
+    .get(environmentId);
+  return presentation?.connection.phase === "connected";
+}
+
+function publishAndReturnSnapshot(): WatchBridgeResult {
+  const snapshot = currentCompanionSnapshot();
+  publishCompanionSnapshots(snapshot);
+  return { ok: true, snapshot: JSON.stringify(snapshot) };
+}
+
+async function handleWatchCommand(
+  command: WatchBridgeCommand,
+  navigate: (href: string) => void,
+): Promise<WatchBridgeResult> {
+  if (isOpenBotScopeLocked(appAtomRegistry.get(openbotAppLockAtom), "app")) {
+    return { ok: false, error: "locked" };
+  }
+  if (command.type === "refresh") {
+    return publishAndReturnSnapshot();
+  }
+  if (command.type === "widgetPush" || command.type === "wearPush") {
+    return { ok: false, error: "failed" };
+  }
+  const environmentId = EnvironmentId.make(command.serverId);
+  if (command.type === "open") {
+    navigate(
+      openbotShortcutHref({
+        kind: "bot",
+        environmentId,
+        id: command.agentId,
+        title: "",
+      }),
+    );
+    return { ok: true };
+  }
+  if (!isEnvironmentOnline(environmentId)) {
+    return { ok: false, error: "offline" };
+  }
+  if (command.type === "sendChannel") {
+    const outcome = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.sendOpenBotChannelMessage,
+      {
+        environmentId,
+        input: {
+          channelId: command.channelId,
+          text: command.text,
+          recipientAgentId: null,
+          replyToMessageId: null,
+          attachments: [],
+        },
+      },
+      { reportFailure: false },
+    );
+    if (outcome._tag === "Failure") {
+      return { ok: false, error: "failed", message: String(squashAtomCommandFailure(outcome)) };
+    }
+    return publishAndReturnSnapshot();
+  }
+  if (command.type === "readChannel") {
+    const channelsResult = appAtomRegistry.get(
+      serverEnvironment.openbotChannelsLive({ environmentId, input: {} }),
+    );
+    const channel = AsyncResult.isSuccess(channelsResult)
+      ? channelsResult.value.channels.find((item) => item.id === command.channelId)
+      : undefined;
+    if (!channel) return { ok: false, error: "inactive" };
+    const outcome = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.markOpenBotChannelRead,
+      { environmentId, input: openBotChannelReadAll(channel) },
+      { reportFailure: false },
+    );
+    if (outcome._tag === "Failure") {
+      return { ok: false, error: "failed", message: String(squashAtomCommandFailure(outcome)) };
+    }
+    return publishAndReturnSnapshot();
+  }
+  if (command.type === "read") {
+    const botsResult = appAtomRegistry.get(
+      serverEnvironment.openbotBotsLive({ environmentId, input: {} }),
+    );
+    const bot = AsyncResult.isSuccess(botsResult)
+      ? botsResult.value.bots.find((item) => item.id === command.agentId)
+      : undefined;
+    if (!bot) return { ok: false, error: "inactive" };
+    const shells = appAtomRegistry.get(environmentThreadShells.quietThreadShellsAtom);
+    const markersResult = appAtomRegistry.get(
+      serverEnvironment.openbotUnread({ environmentId, input: {} }),
+    );
+    const markers = AsyncResult.isSuccess(markersResult) ? markersResult.value : [];
+    const read = openBotReadState(
+      openBotDirectThreads(shells)(environmentId, bot),
+      bot.id,
+      markers,
+    );
+    for (const marker of read.marked) {
+      await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.changeOpenBotUnread,
+        {
+          environmentId,
+          input: {
+            _tag: "read",
+            botId: bot.id,
+            threadId: marker.threadId,
+            token: marker.token,
+            lastReadMessageId: marker.messageId,
+          },
+        },
+        { reportFailure: false },
+      );
+    }
+    return publishAndReturnSnapshot();
+  }
+  return { ok: false, error: "inactive" };
+}
+
+function handleCarCommand(
+  command: Record<string, unknown>,
+  navigate: (href: string) => void,
+): void {
+  if (command.type === "refresh") {
+    publishCompanionSnapshots(currentCompanionSnapshot());
+    return;
+  }
+  if (command.type !== "row" || typeof command.target !== "object" || command.target === null) {
+    return;
+  }
+  const target = command.target as Record<string, unknown>;
+  const serverId = typeof target.serverId === "string" ? target.serverId.trim() : "";
+  if (!serverId) return;
+  const environmentId = EnvironmentId.make(serverId);
+  if (target.kind === "channel" && typeof target.channelId === "string" && target.channelId) {
+    navigate(
+      openbotShortcutHref({
+        kind: "channel",
+        environmentId,
+        id: target.channelId,
+        title: "",
+      }),
+    );
+    return;
+  }
+  if (
+    (target.kind === "talk" || target.kind === "wait" || target.kind === "agent") &&
+    typeof target.agentId === "string" &&
+    target.agentId
+  ) {
+    navigate(
+      openbotShortcutHref({
+        kind: "bot",
+        environmentId,
+        id: target.agentId,
+        title: "",
+      }),
+    );
+  }
+}
+
+/**
+ * Connects Watch (watchOS / Wear OS) and Car (CarPlay / Android Auto) native modules to the
+ * mobile app lifecycle: streams OpenBot environment/bot/channel snapshots and dispatches commands.
+ */
+export function installOpenBotCompanionRuntime(navigate: (href: string) => void): () => void {
+  const watchNative = getWatchModule();
+  const carNative = getCarModule();
+  const disposers: Array<() => void> = [];
+
+  const nextWatchHandler = (command: WatchBridgeCommand) => handleWatchCommand(command, navigate);
+  const nextCarHandler = (command: Record<string, unknown>) => handleCarCommand(command, navigate);
+  watchHandler = nextWatchHandler;
+  carHandler = nextCarHandler;
+  disposers.push(() => {
+    if (watchHandler === nextWatchHandler) watchHandler = null;
+    if (carHandler === nextCarHandler) carHandler = null;
+  });
+
+  if (watchNative) {
+    const commandSub = watchNative.addListener("onWatchCommand", ({ id, command }) => {
       const decoded = decodeWatchBridgeCommand(command);
       if (!decoded || !watchHandler) {
         watchNative.respond(id, JSON.stringify({ ok: false, error: "failed", message: "" }));
@@ -310,21 +569,11 @@ export function installOpenBotCompanions(): void {
         .catch((): WatchBridgeResult => ({ ok: false, error: "failed", message: "" }))
         .then((result) => watchNative.respond(id, JSON.stringify(result)));
     });
-    try {
-      watchState = watchNative.state();
-    } catch {
-      watchState = NO_WATCH;
-    }
+    disposers.push(() => commandSub.remove());
   }
 
-  const carNative = getCarModule();
-  if (carNative && !carInstalledFlag) {
-    carInstalledFlag = true;
-    carNative.addListener("onCarPlayState", ({ connected }) => {
-      carConnected = connected;
-      for (const listener of carListeners) listener();
-    });
-    carNative.addListener("onCarPlayCommand", ({ command }) => {
+  if (carNative) {
+    const commandSub = carNative.addListener("onCarPlayCommand", ({ command }) => {
       if (!carHandler) return;
       try {
         const parsed: unknown = JSON.parse(command);
@@ -335,73 +584,35 @@ export function installOpenBotCompanions(): void {
         // Ignore malformed native commands.
       }
     });
+    disposers.push(() => commandSub.remove());
     try {
-      carConnected = carNative.connected();
       carNative.ready?.();
     } catch {
-      carConnected = false;
+      // Non-fatal if CarPlay / Android Auto is not connected yet.
     }
   }
-}
 
-export function setOpenBotWatchCommandHandler(
-  next: (command: WatchBridgeCommand) => Promise<WatchBridgeResult>,
-): () => void {
-  watchHandler = next;
-  return () => {
-    if (watchHandler === next) watchHandler = null;
-  };
-}
-
-export function setOpenBotCarCommandHandler(
-  next: (command: Record<string, unknown>) => void,
-): () => void {
-  carHandler = next;
-  return () => {
-    if (carHandler === next) carHandler = null;
-  };
-}
-
-export function publishCompanionSnapshots(snapshot: CompanionWatchSnapshot): void {
-  const { generatedAt: _ts, ...stableWatch } = snapshot;
-  const watchKey = JSON.stringify(stableWatch);
-  const watchNative = getWatchModule();
-  if (watchNative && watchKey !== lastWatchKey) {
-    lastWatchKey = watchKey;
-    watchNative.updateContext(JSON.stringify(snapshot));
+  if (watchNative || carNative) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedulePublish = () => {
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        publishCompanionSnapshots(currentCompanionSnapshot());
+      }, SNAPSHOT_DEBOUNCE_MS);
+    };
+    const unsubscribeSources = appAtomRegistry.subscribe(companionSourcesAtom, schedulePublish);
+    const appStateSub = AppState.addEventListener("change", schedulePublish);
+    schedulePublish();
+    disposers.push(() => {
+      unsubscribeSources();
+      appStateSub.remove();
+      if (timer !== undefined) clearTimeout(timer);
+    });
   }
-  const carNative = getCarModule();
-  if (carNative) {
-    const carSnapshot = buildCompanionCarSnapshot(snapshot);
-    const { generatedAt: _carTs, ...stableCar } = carSnapshot;
-    const carKey = JSON.stringify(stableCar);
-    if (carKey !== lastCarKey) {
-      lastCarKey = carKey;
-      carNative.update(JSON.stringify(carSnapshot));
-    }
-  }
-}
 
-export function useOpenBotWatchState(): WatchLinkState {
-  return useSyncExternalStore(
-    (listener) => {
-      watchListeners.add(listener);
-      return () => {
-        watchListeners.delete(listener);
-      };
-    },
-    () => watchState,
-  );
-}
-
-export function useOpenBotCarConnected(): boolean {
-  return useSyncExternalStore(
-    (listener) => {
-      carListeners.add(listener);
-      return () => {
-        carListeners.delete(listener);
-      };
-    },
-    () => carConnected,
-  );
+  return () => {
+    lastWatchKey = null;
+    lastCarKey = null;
+    for (const dispose of disposers) dispose();
+  };
 }

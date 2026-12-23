@@ -12,13 +12,7 @@ import {
 } from "./openbotNotificationSounds.logic.ts";
 
 export {
-  DEFAULT_OPENBOT_NOTIFICATION_SOUND_PREFERENCE,
-  isOpenBotNotificationSound,
-  OPENBOT_ANDROID_SOUND_FILES,
-  OPENBOT_NOTIFICATION_SOUND_FILES,
   OPENBOT_NOTIFICATION_SOUNDS,
-  openBotAndroidChannelId,
-  registeredOpenBotNotificationSound,
   type OpenBotNotificationSound,
   type OpenBotNotificationSoundPreference,
   type OpenBotPushNotificationSound,

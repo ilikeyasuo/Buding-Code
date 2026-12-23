@@ -101,7 +101,7 @@ const runtimes = new Map<string, VoiceCallRuntime>();
 let activeScope: string | null = null;
 let tabPlaceLoaded = false;
 
-export function parseVoiceCallTarget(
+function parseVoiceCallTarget(
   environmentId: EnvironmentId,
   scope: string,
   threadId?: ThreadId,

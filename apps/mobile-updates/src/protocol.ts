@@ -1,4 +1,4 @@
-export const UPDATE_PLATFORMS = ["ios", "android"] as const;
+const UPDATE_PLATFORMS = ["ios", "android"] as const;
 export type UpdatePlatform = (typeof UPDATE_PLATFORMS)[number];
 
 export const CHANNEL_PATTERN = /^[a-z][a-z0-9-]{0,31}$/u;
@@ -6,9 +6,6 @@ export const RUNTIME_VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/u;
 export const ASSET_HASH_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 export const UPDATE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const SIGNATURE_PATTERN = /^[\x20-\x7e]{1,2048}$/u;
-
-export const SIGNING_KEY_ID = "main";
-export const SIGNING_ALGORITHM = "rsa-v1_5-sha256";
 
 export function isUpdatePlatform(value: unknown): value is UpdatePlatform {
   return value === "ios" || value === "android";
