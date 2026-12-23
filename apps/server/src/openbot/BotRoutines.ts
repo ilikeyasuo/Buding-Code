@@ -1,7 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Routine hold persistence runs inside BotRoutines class lifecycle outside Effect service layers.
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import { MessageId, type OpenBotRoutineCard, type ThreadId } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   AgentRoutineStore,
   AgentWaitStore,
@@ -25,6 +27,35 @@ import * as Effect from "effect/Effect";
 export const ROUTINE_HOLD_FILE = "routine-hold.json";
 
 const PROVIDER_FAILURE_WARNING_AT = 3;
+const POWER_RESUME_WALL_DRIFT_MS = 60_000;
+const requireOptional = NodeModule.createRequire(import.meta.url);
+
+export interface RoutineProviderFailureNotice {
+  readonly id: string;
+  readonly author: "system";
+  readonly source: "system";
+  readonly status: "completed";
+  readonly createdAt: string;
+  readonly itemType: "turnFailureNotice";
+  readonly text: string;
+}
+
+export interface RoutinePowerEvents {
+  readonly on: (event: "suspend" | "resume", listener: () => void) => void;
+  readonly off?: (event: "suspend" | "resume", listener: () => void) => void;
+}
+
+const loadElectronPowerMonitor = (): RoutinePowerEvents | null => {
+  if (!process.versions.electron) return null;
+  try {
+    const electron = requireOptional("electron") as {
+      readonly powerMonitor?: RoutinePowerEvents;
+    };
+    return typeof electron.powerMonitor?.on === "function" ? electron.powerMonitor : null;
+  } catch {
+    return null;
+  }
+};
 const START_RETRY_DELAYS_MS: readonly number[] = [5 * 60_000, 15 * 60_000, 30 * 60_000];
 const SKIPPED_WITHOUT_KNOWN_CAUSE =
   "Skipped: OpenBot did not start the routine at the scheduled time. OpenBot does not know why.";
@@ -179,6 +210,14 @@ export class RoutineStartRetry {
     return false;
   }
 
+  agentsWaitingForProvider(provider: string): string[] {
+    const agents = new Set<string>();
+    for (const wait of this.#waits.values()) {
+      if (wait.provider === provider && wait.timer) agents.add(wait.agentId);
+    }
+    return [...agents];
+  }
+
   providerResumed(provider: string): void {
     for (const wait of this.#waits.values()) {
       if (wait.provider !== provider || !wait.timer) continue;
@@ -291,12 +330,31 @@ type Host = {
   readonly changed: (botId: string) => void;
   readonly stopDelivery?: (botId: string, deliveryId: string) => Effect.Effect<void>;
   readonly queueHold?: (botId: string, taskId: string | null) => string | null;
-  readonly onProviderFailureWarning?: (botId: string, run: Run, message: string) => void;
+  readonly isOnline?: () => boolean;
+  readonly platform?: NodeJS.Platform;
+  readonly powerEvents?: RoutinePowerEvents;
+  readonly wakePollMs?: number;
+  readonly wakeOnlineReads?: number;
+  readonly wakeMaxWaitMs?: number;
+  readonly onSuspendRoutines?: () => void;
+  readonly onResumeRoutines?: () => void;
+  readonly onProviderFailureWarning?: (
+    botId: string,
+    run: Run,
+    message: string,
+    notice: RoutineProviderFailureNotice,
+  ) => void;
+  readonly onSystemChatNotice?: (
+    botId: string,
+    notice: RoutineProviderFailureNotice,
+    run: Run,
+  ) => void;
 };
 
 export class BotRoutines extends AgentRoutineStore {
   readonly waits: AgentWaits;
   readonly startRetry: RoutineStartRetry;
+  readonly wake: RoutineWake;
   readonly #host: Host;
   readonly #checking = new Set<string>();
   readonly #holdFile: string;
@@ -305,6 +363,8 @@ export class BotRoutines extends AgentRoutineStore {
   #holdConsumed = false;
   #holdWriteChain: Promise<void> = Promise.resolve();
   #suspendedSince: Date | null = null;
+  #lastTick: { readonly wallMs: number; readonly monoMs: number } | null = null;
+  readonly #unbindPowerEvents: (() => void) | null;
 
   waitDeliveryEnded(agentId: string, deliveryId: string) {
     this.startRetry.forget(deliveryId);
@@ -320,7 +380,10 @@ export class BotRoutines extends AgentRoutineStore {
   }
 
   suspendRoutines(now = DateTime.toDateUtc(DateTime.nowUnsafe())): void {
-    if (!this.#suspendedSince) this.#suspendedSince = now;
+    if (!this.#suspendedSince) {
+      this.#suspendedSince = now;
+      this.#host.onSuspendRoutines?.();
+    }
   }
 
   resumeRoutines(now = DateTime.toDateUtc(DateTime.nowUnsafe())): void {
@@ -328,7 +391,28 @@ export class BotRoutines extends AgentRoutineStore {
     this.#suspendedSince = null;
     if (since) {
       this.skipMissed(now, { since, until: now });
+      this.#host.onResumeRoutines?.();
     }
+  }
+
+  onPowerSuspend(): void {
+    this.wake.suspend();
+  }
+
+  onPowerResume(): void {
+    this.wake.resume();
+  }
+
+  providerResumed(provider: string): void {
+    const affected = this.startRetry.agentsWaitingForProvider(provider);
+    this.startRetry.providerResumed(provider);
+    for (const agentId of affected) {
+      if (this.#host.known(agentId)) this.#host.schedule(agentId);
+    }
+  }
+
+  forgetAgent(agentId: string): void {
+    this.startRetry.forgetAgent(agentId);
   }
 
   takeHold(): RoutineHoldWindow | undefined {
@@ -360,6 +444,8 @@ export class BotRoutines extends AgentRoutineStore {
   }
 
   dispose(): void {
+    this.#unbindPowerEvents?.();
+    this.wake.dispose();
     this.startRetry.dispose();
   }
 
@@ -385,6 +471,30 @@ export class BotRoutines extends AgentRoutineStore {
     this.startRetry = new RoutineStartRetry((_deliveryId, agentId) => {
       this.#host.schedule(agentId);
     });
+    this.wake = new RoutineWake({
+      routines: {
+        suspendRoutines: () => this.suspendRoutines(),
+        resumeRoutines: () => this.resumeRoutines(),
+      },
+      isOnline: host.isOnline ?? (() => true),
+      platform: host.platform ?? HostProcess.Platform.defaultValue(),
+      ...(host.wakePollMs !== undefined ? { pollMs: host.wakePollMs } : {}),
+      ...(host.wakeOnlineReads !== undefined ? { onlineReads: host.wakeOnlineReads } : {}),
+      ...(host.wakeMaxWaitMs !== undefined ? { maxWaitMs: host.wakeMaxWaitMs } : {}),
+    });
+    const powerSource = host.powerEvents ?? loadElectronPowerMonitor();
+    if (powerSource) {
+      const onSuspend = () => this.wake.suspend();
+      const onResume = () => this.wake.resume();
+      powerSource.on("suspend", onSuspend);
+      powerSource.on("resume", onResume);
+      this.#unbindPowerEvents = () => {
+        powerSource.off?.("suspend", onSuspend);
+        powerSource.off?.("resume", onResume);
+      };
+    } else {
+      this.#unbindPowerEvents = null;
+    }
     // Retrying an interrupted script dispatch must not wake every wait on the routine.
     database.connection.exec(`CREATE TABLE IF NOT EXISTS t3_routine_wait_target (
       run_id TEXT PRIMARY KEY REFERENCES projection_routine_runs(run_id) ON DELETE CASCADE,
@@ -603,6 +713,10 @@ export class BotRoutines extends AgentRoutineStore {
   }
 
   reconcile(botId: string) {
+    if (!this.#host.known(botId)) {
+      this.forgetAgent(botId);
+      return;
+    }
     for (const run of this.openRunRows(botId)) {
       if (!run.handleId) continue;
       const delivery = this.#host.mailbox.getDelivery(run.handleId)?.delivery;
@@ -625,11 +739,19 @@ export class BotRoutines extends AgentRoutineStore {
       this.updateRunStatus(run.id, status, delivery.error, providerFailures);
       if (providerFailures === PROVIDER_FAILURE_WARNING_AT && fullRun) {
         const name = redactRoutineError(fullRun.routineName);
-        this.#host.onProviderFailureWarning?.(
-          botId,
-          fullRun,
-          `Routine "${name}" failed ${PROVIDER_FAILURE_WARNING_AT} times in a row due to provider errors.`,
-        );
+        const text = `Provider requests failed in the last three scheduled runs of “${name}”. The schedule is still active. Check the run history and the agent’s model.`;
+        const notice: RoutineProviderFailureNotice = {
+          id: `routine-provider-failure:${fullRun.id}`,
+          author: "system",
+          source: "system",
+          status: "completed",
+          createdAt: DateTime.formatIso(DateTime.nowUnsafe()),
+          itemType: "turnFailureNotice",
+          text,
+        };
+        this.#host.onSystemChatNotice?.(botId, notice, fullRun);
+        this.#host.onProviderFailureWarning?.(botId, fullRun, text, notice);
+        this.#host.messagesChanged(botId);
       }
       this.#host.changed(botId);
     }
@@ -954,11 +1076,32 @@ export class BotRoutines extends AgentRoutineStore {
     this: BotRoutines,
     now: Date,
   ) {
+    const wallMs = now.getTime();
+    const monoMs = performance.now();
+    const previousTick = this.#lastTick;
+    this.#lastTick = { wallMs, monoMs };
     if (this.#suspendedSince !== null) return;
+    if (previousTick) {
+      const wallDelta = wallMs - previousTick.wallMs;
+      const monoDelta = monoMs - previousTick.monoMs;
+      if (
+        wallDelta > POWER_RESUME_WALL_DRIFT_MS &&
+        wallDelta - monoDelta > POWER_RESUME_WALL_DRIFT_MS
+      ) {
+        this.skipMissed(now, {
+          since: DateTime.toDateUtc(DateTime.makeUnsafe(previousTick.wallMs)),
+          until: now,
+        });
+        this.#host.onResumeRoutines?.();
+      }
+    }
     const agentsWithOpenRuns = new Set<string>();
     for (const { routine } of this.due(now)) {
       const id = routine.agentId;
-      if (!this.#host.known(id)) continue;
+      if (!this.#host.known(id)) {
+        this.forgetAgent(id);
+        continue;
+      }
       if (routine.trigger.schedule.kind === "once") {
         this.recordDue(routine, now, null);
         this.#host.changed(id);

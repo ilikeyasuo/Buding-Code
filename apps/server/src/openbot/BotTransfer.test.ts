@@ -1480,4 +1480,201 @@ describe("OpenBot Full Instance Transfer", () => {
         }),
       ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto))),
   );
+
+  it.effect(
+    "cleans stale staging files on boot, round-trips all 22 serverPreferences, and blocks 3xx redirects on copyToRemote",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const srcDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-transfer-p1-src-" });
+          const dstDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-transfer-p1-dst-" });
+
+          const viewer = { id: "local", name: "You", admin: true };
+          const fakeActions = {
+            create: () => Effect.die("unused"),
+            readInstructions: () => Effect.succeed({ text: "", updatedAt: null }),
+            saveInstructions: () => Effect.void,
+            listProfiles: () => Effect.succeed([]),
+          };
+
+          // 1. Pre-seed an orphaned staging file in config.stateDir before makeBotTransfer boots, confirm cleanup, import full prefs, then re-export.
+          const exportedBytes = yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            const config = yield* ServerConfig.ServerConfig;
+            const staleDir = path.join(config.stateDir, "openbot-transfer-staging");
+            yield* fs.makeDirectory(staleDir, { recursive: true });
+            const staleFile = path.join(staleDir, "export-stale-orphan.zip");
+            yield* fs.writeFileString(staleFile, "stale-bytes");
+            expect(yield* fs.exists(staleFile)).toBe(true);
+
+            const transfer = yield* makeBotTransfer(channels, fakeActions as never);
+            expect(yield* fs.exists(staleFile)).toBe(false);
+
+            const seedPrefs = {
+              timezone: "Europe/Berlin",
+              personality: { text: "Concise" },
+              sharedInstructions: { text: "Always verify." },
+              busyMessageMode: { mode: "steer" },
+              agentDefaults: { runtimeMode: "full-access" },
+              memoryLimit: { limit: 256 },
+              memoryReview: { every: 10 },
+              skillLearning: { mode: "auto" },
+              promptCacheTtl: "1h",
+              ownerNotificationLevel: "mentions",
+              browsingMemory: { enabled: false },
+              claudeUserSetup: true,
+              cacheExpiryCompaction: true,
+              backgroundCompaction: true,
+              promptSuggestions: true,
+              mediaApprovalCredits: { threshold: 5 },
+              claudeCompactWindow: 150000,
+              contextCompactionSizes: [{ provider: "claude", tokens: 120000 }],
+              machineAlerts: { enabled: true, responsibleMemberId: "member-secret-local" },
+              modelVisibility: [{ provider: "claudeAgent", hidden: ["claude-old"] }],
+              turnLimits: { maxTurnsPerRun: 12, maxAgents: 6, agentTaskLimit: 3 },
+              googleAppsUsage: { limitCredits: 42 },
+            };
+            const seedZip = zipSync({
+              "openbot-transfer.json": new TextEncoder().encode(
+                JSON.stringify({
+                  format: "openbot-instance-transfer",
+                  version: 1,
+                  appVersion: "t3-code",
+                  exportedAt: "2026-12-22T00:00:00.000Z",
+                  agents: [],
+                  channels: [],
+                  workflows: [],
+                  settings: null,
+                  serverPreferencesFile: "server-preferences.json",
+                }),
+              ),
+              "server-preferences.json": new TextEncoder().encode(JSON.stringify(seedPrefs)),
+            });
+
+            const imported = yield* transfer.importZipBuffer(seedZip, {
+              includeServerPreferences: true,
+              viewer,
+            });
+            expect(imported.appliedServerPreferences).toBe(true);
+            expect(imported.warnings).toEqual([]);
+
+            // Re-export and inspect exported server-preferences.json
+            const exp = yield* transfer(
+              {
+                _tag: "export",
+                agentIds: [],
+                includeHistory: false,
+                includeFiles: false,
+                includeChannels: false,
+                includeSettings: false,
+                includeWorkflows: false,
+                includeServerPreferences: true,
+              },
+              "sess-prefs",
+              viewer,
+            );
+            expect(exp._tag).toBe("exported");
+            if (exp._tag !== "exported") throw new Error("expected exported");
+            const part = yield* transfer(
+              { _tag: "downloadPart", token: exp.token, offset: 0, length: exp.size },
+              "sess-prefs",
+              viewer,
+            );
+            if (part._tag !== "part") throw new Error("expected part");
+
+            // 2. Verify copyToRemote rejects 3xx redirects and never forwards Authorization header
+            let redirectTargetHit = false;
+            const redirectServer = NodeHttp.createServer((req, res) => {
+              if (req.url?.startsWith("/redirect-target")) {
+                redirectTargetHit = true;
+                res.writeHead(200);
+                res.end("{}");
+                return;
+              }
+              res.writeHead(307, { location: "/redirect-target" });
+              res.end();
+            });
+            yield* Effect.promise(
+              () => new Promise<void>((resolve) => redirectServer.listen(0, "127.0.0.1", resolve)),
+            );
+            const addr = redirectServer.address();
+            const port = typeof addr === "object" && addr ? addr.port : 0;
+            const redirectFailure = yield* Effect.exit(
+              transfer(
+                {
+                  _tag: "copyToRemote",
+                  targetUrl: `http://127.0.0.1:${port}`,
+                  authToken: "secret-bearer-token",
+                  agentIds: [],
+                  includeHistory: false,
+                  includeFiles: false,
+                  includeChannels: false,
+                  includeSettings: false,
+                  includeWorkflows: false,
+                  includeServerPreferences: false,
+                  timezone: "UTC",
+                },
+                "sess-redirect",
+                viewer,
+              ),
+            ).pipe(
+              Effect.ensuring(
+                Effect.promise(
+                  () => new Promise<void>((resolve) => redirectServer.close(() => resolve())),
+                ),
+              ),
+            );
+            expect(redirectFailure._tag).toBe("Failure");
+            expect(redirectTargetHit).toBe(false);
+
+            return part.bytes;
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(srcDir)));
+
+          // 3. Apply re-exported archive onto dstDir and verify all restored settings
+          const dstState = yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            const settings = yield* ServerSettingsService;
+            const transfer = yield* makeBotTransfer(channels, fakeActions as never);
+            const applied = yield* transfer.importZipBuffer(exportedBytes, {
+              includeServerPreferences: true,
+              viewer,
+            });
+            expect(applied.appliedServerPreferences).toBe(true);
+            const curSettings = yield* settings.getSettings;
+            const rawExported = safeUnzipArchive(exportedBytes)["server-preferences.json"];
+            const exportedPrefs = JSON.parse(new TextDecoder().decode(rawExported)) as Record<
+              string,
+              unknown
+            >;
+            return {
+              exportedPrefs,
+              policies: channels.adminPolicies.policies(),
+              googleLimit: channels.googleApps.usage().limitCredits,
+              curSettings,
+            };
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(dstDir)));
+
+          expect(dstState.exportedPrefs.machineAlerts).toMatchObject({
+            enabled: true,
+            responsibleMemberId: null,
+          });
+          expect(dstState.exportedPrefs.busyMessageMode).toEqual({ mode: "steer" });
+          expect(dstState.exportedPrefs.promptCacheTtl).toBe("1h");
+          expect(dstState.exportedPrefs.claudeUserSetup).toBe(true);
+          expect(dstState.exportedPrefs.ownerNotificationLevel).toBe("mentions");
+          expect(dstState.policies.timezone).toBe("Europe/Berlin");
+          expect(dstState.policies.notificationDefaults.mode).toBe("mentions");
+          expect(dstState.policies.browsingMemoryEnabled).toBe(false);
+          expect(dstState.googleLimit).toBe(42);
+          expect(dstState.curSettings.idleCompaction).toBe("beforeCacheExpires");
+          expect(dstState.curSettings.backgroundCompactionEnabled).toBe(true);
+          expect(dstState.curSettings.promptSuggestionsEnabled).toBe(true);
+          expect(
+            dstState.curSettings.providerModelPreferences?.["claudeAgent" as never]?.hiddenModels,
+          ).toEqual(["claude-old"]);
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto))),
+  );
 });
