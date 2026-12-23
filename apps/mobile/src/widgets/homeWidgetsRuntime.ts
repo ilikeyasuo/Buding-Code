@@ -4,6 +4,7 @@ import * as Cause from "effect/Cause";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { msg } from "gt-react-native";
 
 import type { MessageResolver } from "../i18n/messages";
 import { appScheme } from "../lib/appScheme";
@@ -27,6 +28,7 @@ import type { WidgetTheme } from "./widgetTheme";
 
 const CACHE_FILENAME = "home-widgets.json";
 const EDITS_FILENAME = "home-widget-edits.json";
+const SELECTION_FILENAME = "home-widget-selection.json";
 const decodeCache = Schema.decodeUnknownOption(Schema.fromJsonString(HomeWidgetCache));
 const encodeCache = Schema.encodeSync(Schema.fromJsonString(HomeWidgetCache));
 const decodeEdits = Schema.decodeUnknownOption(Schema.fromJsonString(HomeWidgetEdits));
@@ -98,6 +100,7 @@ export const homeWidgetSourcesAtom = Atom.make((get): HomeWidgetSources => {
 let cache: HomeWidgetCache | undefined;
 let lastCacheJson: string | undefined;
 let editsCache: HomeWidgetEdits | undefined;
+let selectedWidgetIdCache: string | null | undefined;
 let liveEnvironments: ReadonlySet<string> = new Set();
 let lastPublishedTheme: WidgetTheme | undefined;
 let lastPublishedResolve: MessageResolver | undefined;
@@ -144,6 +147,30 @@ async function loadEdits(): Promise<HomeWidgetEdits> {
 function saveEdits(next: HomeWidgetEdits): void {
   editsCache = next;
   void writeJsonFile(EDITS_FILENAME, encodeEdits(next));
+}
+
+async function loadSelectedWidgetId(): Promise<string | null> {
+  if (selectedWidgetIdCache !== undefined) return selectedWidgetIdCache;
+  const raw = await readJsonFile(SELECTION_FILENAME);
+  if (!raw) {
+    selectedWidgetIdCache = null;
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    selectedWidgetIdCache = typeof parsed === "string" && parsed.length > 0 ? parsed : null;
+  } catch {
+    selectedWidgetIdCache = null;
+  }
+  return selectedWidgetIdCache;
+}
+
+/** Persists the user's selected Home Screen widget id and refreshes the native widget snapshot. */
+export async function setSelectedHomeWidgetId(widgetId: string | null): Promise<void> {
+  const normalized = widgetId && widgetId.trim().length > 0 ? widgetId.trim() : null;
+  selectedWidgetIdCache = normalized;
+  await writeJsonFile(SELECTION_FILENAME, JSON.stringify(normalized));
+  await pushCurrentSnapshotToNative();
 }
 
 export function deleteHomeWidget(environmentId: EnvironmentId, id: HomeWidgetId) {
@@ -294,12 +321,17 @@ async function pushCurrentSnapshotToNative(): Promise<void> {
     return;
   }
   if (!requireOptionalNativeModule("ExpoWidgets")) return;
-  const [currentCache, edits] = await Promise.all([loadCache(), loadEdits()]);
+  const [currentCache, edits, selectedWidgetId] = await Promise.all([
+    loadCache(),
+    loadEdits(),
+    loadSelectedWidgetId(),
+  ]);
   const widgets: ReadonlyArray<HomeWidgetEntry> = homeWidgetPayloadWidgets(currentCache).map(
     (entry) => applyLocalHomeWidgetEdits(entry, edits[entry.key]),
   );
   const payload: HomeWidgetSnapshotProps = {
     ...(lastPublishedTheme ? { theme: lastPublishedTheme } : {}),
+    ...(selectedWidgetId ? { selectedWidgetId } : {}),
     text: homeWidgetText(lastPublishedResolve),
     widgets,
   };
@@ -314,6 +346,16 @@ async function pushCurrentSnapshotToNative(): Promise<void> {
         handleWidgetInteractionTarget(event.target);
       }
     });
+  }
+  if (typeof widget.setConfigurationParameterEnum === "function") {
+    widget.setConfigurationParameterEnum("widgetId", [
+      { name: lastPublishedResolve(msg("Automatic (Latest)")), value: "auto" },
+      ...widgets.map((entry) => ({
+        name: entry.title,
+        value: entry.key,
+        subtitle: entry.environmentLabel,
+      })),
+    ]);
   }
   widget.updateSnapshot(payload);
 }

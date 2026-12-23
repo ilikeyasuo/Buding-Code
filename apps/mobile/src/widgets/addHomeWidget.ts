@@ -4,16 +4,18 @@ import { Platform } from "react-native";
 
 import * as Dialog from "../components/ui/Dialog";
 import type { MessageResolver } from "../i18n/messages";
+import { setSelectedHomeWidgetId } from "./homeWidgetsRuntime";
 
 /**
  * Guides the user to place a custom widget on their Home Screen.
  */
 export function addHomeWidgetToHomeScreen(
   m: MessageResolver,
-  _environmentId: EnvironmentId,
+  environmentId: EnvironmentId,
   widget: HomeWidget,
 ): void {
   const title = widget.title;
+  void setSelectedHomeWidgetId(`${environmentId}/${widget.id}`);
   Dialog.alert(
     m(msg("Add to Home Screen")),
     Platform.OS === "android"

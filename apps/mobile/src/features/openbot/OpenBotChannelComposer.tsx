@@ -334,6 +334,7 @@ export function OpenBotChannelComposer(props: {
       void syncOpenBotLiveActivity({
         environmentId,
         kind: "voice",
+        targetKind: "channel",
         targetId: channel.id,
         targetName: channel.name,
         statusText: m(msg("Voice ended")),
@@ -350,6 +351,7 @@ export function OpenBotChannelComposer(props: {
     void syncOpenBotLiveActivity({
       environmentId,
       kind: "voice",
+      targetKind: "channel",
       targetId: channel.id,
       targetName: channel.name,
       statusText,

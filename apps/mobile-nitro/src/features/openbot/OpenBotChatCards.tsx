@@ -26,7 +26,7 @@ import type {
   OpenBotTraceWaterfallCardData,
   SunburstNode,
 } from "@t3tools/shared/openbotChatCards";
-import { msg } from "gt-i18n";
+import { msg, type Msg } from "gt-i18n";
 import { Image, Text, View } from "nitro-ui-renderer";
 import { useState, type ReactNode } from "react";
 
@@ -233,12 +233,12 @@ const TRACE_KIND_COLORS: Readonly<Record<string, string>> = {
   handoff: "#9085e9",
 };
 
-const VAULT_SKIP_NOTES: Readonly<Record<string, string>> = {
-  "agent-script": "Skipped vault auto-fill because the page uses a custom sign-in script.",
-  "field-kind": "Skipped vault auto-fill because the field type requires manual verification.",
-  "login-choice": "Multiple vault entries matched this origin; enter the credential once.",
-  "no-secret": "No saved credential found in the vault for this origin.",
-  "vault-unreadable": "The credential vault is currently locked or unreadable.",
+const VAULT_SKIP_NOTES: Readonly<Record<string, string | Msg>> = {
+  "agent-script": msg("Skipped vault auto-fill because the page uses a custom sign-in script."),
+  "field-kind": msg("Skipped vault auto-fill because the field type requires manual verification."),
+  "login-choice": msg("Multiple vault entries matched this origin; enter the credential once."),
+  "no-secret": msg("No saved credential found in the vault for this origin."),
+  "vault-unreadable": msg("The credential vault is currently locked or unreadable."),
 };
 
 function openExternalUrl(url: string, onOpenLink?: (url: string) => void): void {
@@ -575,7 +575,10 @@ function SkillSuggestionCard({
       }
       return;
     }
-    const ok = await sendReplyConfirmation(onReply, `Approve skill suggestion: ${card.skillName}`);
+    const ok = await sendReplyConfirmation(
+      onReply,
+      m(msg`Approve skill suggestion: ${{ name: card.skillName }}`),
+    );
     setPending(false);
     if (ok) {
       setSettled("accepted");
@@ -609,7 +612,10 @@ function SkillSuggestionCard({
       }
       return;
     }
-    const ok = await sendReplyConfirmation(onReply, `Dismiss skill suggestion: ${card.skillName}`);
+    const ok = await sendReplyConfirmation(
+      onReply,
+      m(msg`Dismiss skill suggestion: ${{ name: card.skillName }}`),
+    );
     setPending(false);
     if (ok) {
       setSettled("dismissed");
@@ -767,7 +773,8 @@ function BrowserSecretCard({
         : card.method === "code"
           ? m(msg("Enter verification code"))
           : card.method;
-  const skipNote = card.vaultSkip ? (VAULT_SKIP_NOTES[card.vaultSkip] ?? card.vaultSkip) : null;
+  const skipNoteEntry = card.vaultSkip ? VAULT_SKIP_NOTES[card.vaultSkip] : undefined;
+  const skipNote = skipNoteEntry ? m(skipNoteEntry) : (card.vaultSkip ?? null);
 
   const handleSubmitSecret = async () => {
     if (pending || settled) return;
@@ -833,7 +840,7 @@ function BrowserSecretCard({
     }
     const ok = await sendReplyConfirmation(
       onReply,
-      `Cancel browser secret request ${card.requestId}`,
+      m(msg`Cancel browser secret request ${{ requestId: card.requestId }}`),
     );
     setPending(false);
     if (ok) {
@@ -1299,10 +1306,19 @@ function MediaApprovalCard({
     if (pending || settled || !onReply) return;
     setPending(true);
     setErrorText(null);
+    const requestId = card.requestId ?? "";
     const replyText =
       decision === "approved"
-        ? `Approve media request ${card.requestId ?? ""}${selectedModel ? ` using ${selectedModel}` : ""}`.trim()
-        : `Decline media request ${card.requestId ?? ""}`.trim();
+        ? selectedModel
+          ? requestId
+            ? m(msg`Approve media request ${{ requestId }} using ${{ model: selectedModel }}`)
+            : m(msg`Approve media request using ${{ model: selectedModel }}`)
+          : requestId
+            ? m(msg`Approve media request ${{ requestId }}`)
+            : m(msg("Approve media request"))
+        : requestId
+          ? m(msg`Decline media request ${{ requestId }}`)
+          : m(msg("Decline media request"));
     const ok = await sendReplyConfirmation(onReply, replyText);
     setPending(false);
     if (ok) {
@@ -1497,7 +1513,9 @@ function InstructionsChangeCard({
     }
     const ok = await sendReplyConfirmation(
       onReply,
-      `Apply instructions change${card.filePath ? ` to ${card.filePath}` : ""}`,
+      card.filePath
+        ? m(msg`Apply instructions change to ${{ filePath: card.filePath }}`)
+        : m(msg("Apply instructions change")),
     );
     setPending(false);
     if (ok) {
@@ -1513,7 +1531,9 @@ function InstructionsChangeCard({
     setErrorText(null);
     const ok = await sendReplyConfirmation(
       onReply,
-      `Reject instructions change${card.filePath ? ` to ${card.filePath}` : ""}`,
+      card.filePath
+        ? m(msg`Reject instructions change to ${{ filePath: card.filePath }}`)
+        : m(msg("Reject instructions change")),
     );
     setPending(false);
     if (ok) {
@@ -1551,7 +1571,9 @@ function InstructionsChangeCard({
     }
     const ok = await sendReplyConfirmation(
       onReply,
-      `Reverted instructions update${card.filePath ? ` to ${card.filePath}` : ""}`,
+      card.filePath
+        ? m(msg`Reverted instructions update to ${{ filePath: card.filePath }}`)
+        : m(msg("Reverted instructions update")),
     );
     setPending(false);
     if (ok) {
@@ -1803,7 +1825,9 @@ function HealthRequestCard({
     }
     const ok = await sendReplyConfirmation(
       onReply,
-      `Declined health request${card.requestId ? ` (${card.requestId})` : ""}.`,
+      card.requestId
+        ? m(msg`Declined health request (${{ requestId: card.requestId }}).`)
+        : m(msg("Declined health request.")),
     );
     setPending(false);
     if (ok) {

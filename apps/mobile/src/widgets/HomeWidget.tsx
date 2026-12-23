@@ -32,9 +32,13 @@ import type {
   HomeWidgetSnapshotProps,
 } from "./homeWidgets";
 
+export type HomeWidgetConfiguration = {
+  widgetId?: string;
+};
+
 export function HomeWidget(
   publishedProps: Partial<HomeWidgetSnapshotProps> | undefined,
-  environment: WidgetEnvironment,
+  environment: WidgetEnvironment<HomeWidgetConfiguration>,
 ) {
   "widget";
   // Evaluated in the WidgetKit extension without app module scope.
@@ -88,7 +92,17 @@ export function HomeWidget(
   };
 
   const widgets = props.widgets ?? [];
-  const item: HomeWidgetEntry | undefined = widgets[0];
+  const rawConfiguredId = environment.configuration?.widgetId ?? props.selectedWidgetId ?? "";
+  const configuredId = rawConfiguredId && rawConfiguredId !== "auto" ? rawConfiguredId : "";
+  const item: HomeWidgetEntry | undefined =
+    (configuredId
+      ? widgets.find(
+          (entry) =>
+            entry.key === configuredId ||
+            entry.widgetId === configuredId ||
+            entry.title === configuredId,
+        )
+      : undefined) ?? widgets[0];
   const emptyText = props.text?.empty ?? "Ask an agent in Bud Code to make a widget";
 
   const defaultBg = palette ? palette.background : isLight ? "#ffffff" : "#1c1c1e";
@@ -601,4 +615,7 @@ export function HomeWidget(
   );
 }
 
-export default createWidget<Partial<HomeWidgetSnapshotProps>>("HomeWidget", HomeWidget);
+export default createWidget<Partial<HomeWidgetSnapshotProps>, HomeWidgetConfiguration>(
+  "HomeWidget",
+  HomeWidget,
+);

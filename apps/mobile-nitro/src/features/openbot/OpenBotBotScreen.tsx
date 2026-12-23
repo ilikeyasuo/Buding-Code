@@ -1,5 +1,6 @@
 import { BotContextControls } from "./BotContextControls.tsx";
 import { BotRoutineFeed } from "./BotRoutineFeed.tsx";
+import { BotRoutineFlows } from "./BotRoutineFlows.tsx";
 import { BotSharedTables } from "./BotSharedTables.tsx";
 import { BotMarketplace } from "./BotMarketplace.tsx";
 import { OpenBotShareCardButton } from "./OpenBotShareCard.tsx";
@@ -215,6 +216,38 @@ function BotEditorForm({
     latestBotThread?.id,
   );
   const pendingVoiceLaunch = useAtomValue(pendingOpenBotVoiceLaunchAtom);
+  useEffect(() => {
+    if (!bot) return;
+    if (!botVoice.open) {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "voice",
+        targetKind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: m(msg("Voice ended")),
+        phase: "completed",
+      });
+      return;
+    }
+    const statusText =
+      botVoice.state.phase === "starting"
+        ? m(msg("Connecting voice…"))
+        : botVoice.state.phase === "speaking"
+          ? m(msg("Speaking"))
+          : m(msg("Listening"));
+    void syncOpenBotLiveActivity({
+      environmentId,
+      kind: "voice",
+      targetKind: "bot",
+      targetId: bot.id,
+      targetName: bot.name,
+      botName: bot.name,
+      statusText,
+      phase: botVoice.state.phase === "starting" ? "starting" : "running",
+    });
+  }, [bot, botVoice.open, botVoice.state.phase, environmentId, m]);
   useEffect(() => {
     if (
       !bot ||
@@ -530,6 +563,14 @@ function BotEditorForm({
         onInstall={() => navigation.goBack()}
       />
       {bot ? <BotRoutineFeed environmentId={environmentId} bots={bots} /> : null}
+      {bot ? (
+        <BotRoutineFlows
+          environmentId={environmentId}
+          bots={bots}
+          initialBotId={bot.id}
+          collapsible
+        />
+      ) : null}
       {bot ? <BotSharedTables environmentId={environmentId} bots={bots} /> : null}
       {bot ? <BotPictureSection environmentId={environmentId} bot={bot} /> : null}
       {bot ? (

@@ -80,6 +80,7 @@ import { useVoiceConversation, VoiceConversationBar } from "../voice-input/Voice
 import { BotContextControls } from "./BotContextControls";
 import { BotMarketplace } from "./BotMarketplace";
 import { BotRoutineFeed } from "./BotRoutineFeed";
+import { BotRoutineFlows } from "./BotRoutineFlows";
 import { BotSharedTables } from "./BotSharedTables";
 import { MemberAvatar } from "./OpenBotAvatars";
 import { clearBotRuntimePicks, useBotRuntime } from "./OpenBotBotModelPicker";
@@ -108,6 +109,7 @@ type BotSubPage =
   | "skills"
   | "tables"
   | "routines"
+  | "routineFlows"
   | "routineFeed"
   | "fileAccess"
   | "folders"
@@ -427,6 +429,8 @@ function BotEditorForm({
         return gt`Shared tables`;
       case "routines":
         return gt`Routines`;
+      case "routineFlows":
+        return gt`Routine flows`;
       case "routineFeed":
         return gt`Routine feed`;
       case "fileAccess":
@@ -515,6 +519,40 @@ function BotEditorForm({
   const [memorySheetOpen, setMemorySheetOpen] = useState(false);
   const [contextSheetOpen, setContextSheetOpen] = useState(false);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs active Bot DM voice session to iOS Live Activities
+  useEffect(() => {
+    if (!bot) return;
+    if (!botVoice.open) {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "voice",
+        targetKind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: gt`Voice ended`,
+        phase: "completed",
+      });
+      return;
+    }
+    const statusText =
+      botVoice.state.phase === "starting"
+        ? gt`Connecting voice…`
+        : botVoice.state.phase === "speaking"
+          ? gt`Speaking`
+          : gt`Listening`;
+    void syncOpenBotLiveActivity({
+      environmentId,
+      kind: "voice",
+      targetKind: "bot",
+      targetId: bot.id,
+      targetName: bot.name,
+      botName: bot.name,
+      statusText,
+      phase: botVoice.state.phase === "starting" ? "starting" : "running",
+    });
+  }, [bot, botVoice.open, botVoice.state.phase, environmentId, gt]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes Bot DM thread execution status to iOS Live Activities
   useEffect(() => {
     if (!bot || !activeBotThreadStatus) return;
@@ -586,7 +624,7 @@ function BotEditorForm({
   }, [bot, activeBotThreadStatus, environmentId, gt]);
 
   const showSkillsRow = Boolean(bot?.workspacePath && canReadFilesystem && canEditSkills);
-  const showAutomationSection = Boolean(bot && (canManageRoutines || canManageRoutineFeed));
+  const showAutomationSection = Boolean(bot);
 
   return (
     <SettingsScreen
@@ -857,21 +895,29 @@ function BotEditorForm({
             {showAutomationSection ? (
               <SettingsSection title={gt`Automation`}>
                 {canManageRoutines ? (
-                  <ListRow
-                    icon="calendar.badge.clock"
-                    label={gt`Routines`}
-                    onPress={() => openSubPage("routines")}
-                  />
+                  <>
+                    <ListRow
+                      icon="calendar.badge.clock"
+                      label={gt`Routines`}
+                      onPress={() => openSubPage("routines")}
+                    />
+                    <View className="ml-4 h-px bg-border-subtle" />
+                  </>
                 ) : null}
-                {canManageRoutines && canManageRoutineFeed ? (
-                  <View className="ml-4 h-px bg-border-subtle" />
-                ) : null}
+                <ListRow
+                  icon="arrow.triangle.branch"
+                  label={gt`Routine flows`}
+                  onPress={() => openSubPage("routineFlows")}
+                />
                 {canManageRoutineFeed ? (
-                  <ListRow
-                    icon="link"
-                    label={gt`Routine feed`}
-                    onPress={() => openSubPage("routineFeed")}
-                  />
+                  <>
+                    <View className="ml-4 h-px bg-border-subtle" />
+                    <ListRow
+                      icon="link"
+                      label={gt`Routine feed`}
+                      onPress={() => openSubPage("routineFeed")}
+                    />
+                  </>
                 ) : null}
               </SettingsSection>
             ) : null}
@@ -1064,6 +1110,10 @@ function BotEditorForm({
 
         {subPage === "routines" && bot && canManageRoutines ? (
           <ChannelRoutinesSection environmentId={environmentId} target={{ botId: bot.id }} />
+        ) : null}
+
+        {subPage === "routineFlows" && bot ? (
+          <BotRoutineFlows environmentId={environmentId} bots={bots} initialBotId={bot.id} />
         ) : null}
 
         {subPage === "routineFeed" && bot && canManageRoutineFeed ? (

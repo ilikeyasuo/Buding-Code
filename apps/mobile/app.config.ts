@@ -208,6 +208,19 @@ const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
         displayName: "Custom Widget",
         description: "Show an interactive custom widget created by an agent or OpenBot.",
         ios: {
+          configuration: {
+            title: "Custom Widget",
+            description: "Choose which custom widget to display on your Home Screen.",
+            parameters: {
+              widgetId: {
+                title: "Widget",
+                type: "enum",
+                dynamic: true,
+                default: "auto",
+                values: [{ name: "Automatic (Latest)", value: "auto" }],
+              },
+            },
+          },
           supportedFamilies: ["systemSmall", "systemMedium", "systemLarge"],
           initialLayout: "./src/widgets/HomeWidget.tsx",
         },
