@@ -4,7 +4,7 @@ import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import type { DesktopBotDisplay, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,
   ExternalLinkIcon,
@@ -12,6 +12,8 @@ import {
   GripHorizontalIcon,
   InboxIcon,
   MessageSquareIcon,
+  PanelRightCloseIcon,
+  PanelRightOpenIcon,
   PanelsTopLeftIcon,
   PinIcon,
   PinOffIcon,
@@ -24,6 +26,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNewThreadHandler } from "../../../hooks/useHandleNewThread";
 import { useViewportSize } from "../../../hooks/useViewportSize";
+import { useOwnerWindow } from "../../../lib/ownerWindow";
 import { cn } from "../../../lib/utils";
 import { ChannelAvatar, MemberAvatar } from "../../channels/ChannelAvatar";
 import { useOpenBotMessage } from "../../chat/citationProcedure";
@@ -40,6 +43,104 @@ import { dockDisplays, dockOffset, type DockPreference, useDockSeats } from "./p
 import { openScreenAsk } from "./screenAskStore";
 
 const DockChat = lazy(() => import("./DockChat"));
+
+const FLOATING_SHELF_SHOWN = 3;
+const FLOATING_SHELF_LIFE_MS = 8_000;
+
+function FloatingResultsShelf({
+  environment,
+  conversations,
+  hovered,
+  hidden,
+  open,
+}: {
+  readonly environment: PanelEnvironment;
+  readonly conversations: readonly {
+    seat: Extract<DockSeat, { kind: "bot" }>;
+    thread: BotActivity["thread"];
+  }[];
+  readonly hovered: boolean;
+  readonly hidden: boolean;
+  readonly open: (seat: DockSeat, threadId: ThreadId) => void;
+}) {
+  const gt = useGT();
+  const ownerWindow = useOwnerWindow();
+  const [expanded, setExpanded] = useState(false);
+  const [dismissedIds, setDismissedIds] = useState<readonly string[]>([]);
+  const [expiredIds, setExpiredIds] = useState<readonly string[]>([]);
+
+  const items = conversations.map(({ seat, thread }) => {
+    const id = `${seat.key}:${thread.id}:${thread.updatedAt}`;
+    return { id, seat, thread };
+  });
+  const dismissedSet = new Set(dismissedIds);
+  const expiredSet = new Set(expiredIds);
+  const live = items.filter((item) => !dismissedSet.has(item.id) && !expiredSet.has(item.id));
+  const liveIdsKey = live.map((item) => item.id).join("\n");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Auto-fade floating result chips after 8 seconds unless the user is hovering the dock or shelf.
+  useEffect(() => {
+    if (hidden || hovered || liveIdsKey.length === 0) return;
+    const ids = liveIdsKey.split("\n");
+    const timer = ownerWindow.setTimeout(() => {
+      setExpiredIds((prev) => [...new Set([...prev, ...ids])]);
+    }, FLOATING_SHELF_LIFE_MS);
+    return () => ownerWindow.clearTimeout(timer);
+  }, [hidden, hovered, liveIdsKey, ownerWindow]);
+
+  if (hidden || live.length === 0) return null;
+
+  const shownItems =
+    expanded && live.length > FLOATING_SHELF_SHOWN ? live : live.slice(0, FLOATING_SHELF_SHOWN);
+  const foldedCount = live.length - shownItems.length;
+
+  return (
+    <ul
+      data-dock-region
+      aria-label={gt`Recent replies`}
+      className="pointer-events-auto flex max-w-48 flex-col gap-1"
+    >
+      {foldedCount > 0 ? (
+        <li>
+          <Button type="button" size="xs" variant="outline" onClick={() => setExpanded(true)}>
+            <T>
+              +<Var>{foldedCount}</Var> more
+            </T>
+          </Button>
+        </li>
+      ) : null}
+      {shownItems.map(({ id, seat, thread }) => (
+        <li
+          key={id}
+          className="flex items-center gap-1 rounded-xl border bg-background/95 p-1 shadow-sm"
+        >
+          <button
+            type="button"
+            onClick={() => open(seat, thread.id)}
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1 py-0.5 text-start text-xs hover:bg-muted"
+          >
+            <SeatAvatar seat={seat} environment={environment} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-medium">{seat.name}</span>
+              <span className="block truncate text-2xs text-muted-foreground">
+                {thread.title || gt`New reply`}
+              </span>
+            </span>
+          </button>
+          <Button
+            type="button"
+            size="icon-micro"
+            variant="ghost"
+            aria-label={gt`Dismiss reply`}
+            onClick={() => setDismissedIds((prev) => [...prev, id])}
+          >
+            <XIcon className="size-3" aria-hidden />
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 type View = { readonly displayId: number | null } & (
   | { readonly kind: "manage" | "results" }
@@ -229,6 +330,7 @@ function DockSurface({
   const m = useMessages();
   const navigate = useNavigate();
   const startDraft = useNewThreadHandler();
+  const ownerWindow = useOwnerWindow();
   const displayId = display ? display.id : null;
   const viewport = useViewportSize();
   const [hovered, setHovered] = useState(false);
@@ -388,10 +490,21 @@ function DockSurface({
         contextSeat.threads[0]?.id ??
         null)
       : null;
+  const toggleEdgeStrip = () => {
+    const nextEdgeStrip = !preference.edgeStrip;
+    update({
+      edgeStrip: nextEdgeStrip,
+      autoHide: nextEdgeStrip ? true : preference.autoHide,
+    });
+  };
+  const toggleFloatingShelf = () => {
+    update({ results: !preference.results });
+  };
   const summary = gt`Agent Dock`;
   const manage = gt`Manage shortcuts`;
   const resultsTitle = gt`Unread replies`;
   const screenAskTitle = gt`Screen Ask`;
+  const edgeStripTitle = preference.edgeStrip ? gt`Disable edge strip` : gt`Collapse to edge strip`;
   const dock = (
     <div
       ref={surface}
@@ -502,7 +615,29 @@ function DockSurface({
                   </div>
                 </>
               )}
-              <footer className="flex justify-between gap-1 border-t p-2">
+              <footer className="flex flex-wrap items-center justify-between gap-1 border-t p-2">
+                <Button
+                  size="xs"
+                  variant={preference.edgeStrip ? "secondary" : "ghost"}
+                  aria-pressed={preference.edgeStrip}
+                  onClick={toggleEdgeStrip}
+                >
+                  {preference.edgeStrip ? (
+                    <PanelRightOpenIcon aria-hidden />
+                  ) : (
+                    <PanelRightCloseIcon aria-hidden />
+                  )}
+                  <T>Edge strip</T>
+                </Button>
+                <Button
+                  size="xs"
+                  variant={preference.results ? "secondary" : "ghost"}
+                  aria-pressed={preference.results}
+                  onClick={toggleFloatingShelf}
+                >
+                  <InboxIcon aria-hidden />
+                  <T>Shelf</T>
+                </Button>
                 <Button
                   size="xs"
                   variant="ghost"
@@ -528,8 +663,8 @@ function DockSurface({
       {!view && !collapsed && (
         <div
           className={cn(
-            "pointer-events-none flex w-48 shrink-0 items-center",
-            preference.edge == "left" ? "justify-start" : "justify-end",
+            "pointer-events-none flex w-48 shrink-0 flex-col justify-center gap-1.5",
+            preference.edge == "left" ? "items-start" : "items-end",
           )}
         >
           {!drag && hint ? (
@@ -540,6 +675,14 @@ function DockSurface({
             >
               {hint.label}
             </span>
+          ) : preference.results ? (
+            <FloatingResultsShelf
+              environment={environment}
+              conversations={results}
+              hovered={hovered}
+              hidden={Boolean(drag)}
+              open={(seat, threadId) => open(seat, threadId)}
+            />
           ) : null}
         </div>
       )}
@@ -707,6 +850,21 @@ function DockSurface({
           </Button>
           <Button
             size="icon-sm"
+            variant={preference.edgeStrip ? "secondary" : "ghost"}
+            onPointerEnter={(event) => showHint(event.currentTarget, edgeStripTitle)}
+            onPointerLeave={() => setHint(null)}
+            aria-label={edgeStripTitle}
+            aria-pressed={preference.edgeStrip}
+            onClick={toggleEdgeStrip}
+          >
+            {preference.edgeStrip ? (
+              <PanelRightOpenIcon aria-hidden />
+            ) : (
+              <PanelRightCloseIcon aria-hidden />
+            )}
+          </Button>
+          <Button
+            size="icon-sm"
             variant="ghost"
             onPointerEnter={(event) => showHint(event.currentTarget, manage)}
             onPointerLeave={() => setHint(null)}
@@ -801,6 +959,24 @@ function DockSurface({
             <MenuItem
               onClick={() => {
                 setSeatMenu(null);
+                toggleEdgeStrip();
+              }}
+            >
+              {preference.edgeStrip ? (
+                <>
+                  <PanelRightOpenIcon aria-hidden />
+                  <T>Disable edge strip</T>
+                </>
+              ) : (
+                <>
+                  <PanelRightCloseIcon aria-hidden />
+                  <T>Collapse to edge strip</T>
+                </>
+              )}
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                setSeatMenu(null);
                 hide();
               }}
             >
@@ -828,7 +1004,7 @@ function DockSurface({
       {dock}
     </BotPanelWindow>
   ) : (
-    createPortal(dock, document.body)
+    createPortal(dock, ownerWindow.document.body)
   );
 }
 

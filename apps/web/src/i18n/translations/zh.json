@@ -240,6 +240,7 @@
   "01f591cca48d38b4": "将编辑器升级到新 API",
   "01fbee32560fd36f": "移除了一个标签",
   "0209fe80b56525fa": "尚未配置任何互连服务器。",
+  "964c6a9fa9c10179": "Third-Party MCP Server Access (RBAC)",
   "020ad88a80ac8aa5": [
     "已连接为 ",
     ["account"],
@@ -597,6 +598,7 @@
   "055397924b82a7fb": "无法更新该频道。",
   "055d31a92a3431ab": [["projects"], " · ", ["environments"]],
   "055ee2b070db4f97": "发送反馈",
+  "0ea40bd142176cd9": "Close pop-out",
   "0560ebfc532595a2": "推荐先建总控「老A」统筹全局、一句话帮你按项目搭建专属研发团队，也可以直接挑选下方任意研发岗位。",
   "05687ad16a38bd2d": "PR 合并 压缩 变基 上次选择",
   "05692a3eebb4c9d1": "已收到 MCP OAuth 回调",
@@ -832,6 +834,7 @@
   "0763552418368d2a": "打开仪表盘页面",
   "0765135698602fa1": "纬度",
   "077205f7885739ca": ["发送反馈或让 ", ["agent"], " 更新此页面…"],
+  "e1de35a22b52ea96": "Model for page refresh and feedback",
   "077259073ec2e2e7": "暂无定时任务",
   "0785604fd303f9fd": ["每 ", ["count"], " 小时"],
   "0785d19a6f4077ec": "橙色",
@@ -8343,6 +8346,22 @@
   "2ead2468bc3f10ab": "无法发送审批响应。",
   "dbc1403735a55804": "正在提交决定…",
   "594d3241c4247f16": "媒体模型",
+  "0b1af444ea9c171f": "Choose model…",
+  "4e7e60c5a95f4842": ["Media settings: ", ["value"]],
+  "5f57f3ac58f21b31": "Mode",
+  "aa3157c9e84e34ba": "Transparent background",
+  "54faa96386bef1fd": "Batch takes",
+  "85852bd4b2665f53": "Estimate cost",
+  "c02b43ef03fa985c": "Generated takes",
+  "5de178c0c38393d6": "Video composer",
+  "5729e09740fe0a60": "Image composer",
+  "08fdbb55c3e2c3fe": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " takes"
+  ],
   "d1048ca11e041a74": [
     "审批请求发起人：",
     {
@@ -8360,6 +8379,33 @@
     },
     " 积分"
   ],
+  "3ee9f5e88e327989": "Credits unavailable",
+  "de4700b6798897ea": "Reference inputs",
+  "6af3b30604820829": "Models",
+  "84170b19fab51ab0": "Custom dimensions (px)",
+  "473eeef1e20fe572": "Transparent background",
+  "4db0ebc1049b5ce5": [
+    "Generate ×",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5ed8dee5d0dc0a58": "Generate",
+  "75832934d5cc6286": [
+    "Takes (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "9d09a11ff4697af5": "Expand",
   "5b41f9020954dc84": [
     "你的个人余额还有 ",
     {
@@ -8535,6 +8581,7 @@
   "dceb9f6689b20e74": "错误",
   "008c234126fecfe1": "步骤",
   "47b22fde4f71da36": "没有匹配的跨度",
+  "7d29e49ea13570d7": "Recent replies",
   "44d69927a8fbc618": "转写语言",
   "44d7113eb4f526a3": [
     "主机：",
@@ -9551,6 +9598,19 @@
   "4bfb3ba9eef46659": "数据表",
   "4bfcc5874edbfbc4": "负载均衡",
   "4bfe603b7dcac995": "连接",
+  "a8978fc1f8e1eb5c": "Narrator",
+  "8ad2986aa144ad48": "Conversational",
+  "2a85011d1c2b1a55": "Cinematic",
+  "c1df3b24390bc974": "First",
+  "c8edf3590aa5633e": "Last",
+  "9d349f6b480173bd": "Video composer",
+  "6bbd9ea03ffa2d0e": "Image composer",
+  "4cb685803a33d7c7": "Reference inputs",
+  "9aa78403141723bd": ["Click to cycle frame role for ", ["name"]],
+  "00d6f0703cc34fb8": "Video prompt",
+  "caa00886fb823915": "Image prompt",
+  "cf8f619525975b7d": "Describe the motion, camera movement, and scene…",
+  "73431b9c26a6c80b": "Describe the image to generate…",
   "4c021f76b1e2d51b": [
     [
       "count",
@@ -11407,6 +11467,11 @@
   "e76998017eb2c3e7": "自动归档不活跃的机器人会话，保持智能体工作区整洁。",
   "7bb3da4aae3ac3d2": "立即执行扫描",
   "0846be9859422699": "保存策略",
+  "68e1a505a3d7eda5": "Default access (everyone)",
+  "cf3a32e1fb69c439": "No bots available on this environment.",
+  "e105a8b7f485540b": "Every bot on this host may invoke this server.",
+  "a2b2a0ae0a5a6434": "Role & member overrides",
+  "17e0124a63ac80f9": "No role or member overrides. Everyone uses the default level above.",
   "1d2ddf7fc8adb064": "启用空闲会话自动归档",
   "284c47dff876f9f2": "空闲多少天后归档（1–365）",
   "ec8d56ac8c02debb": "每个机器人的最大打开会话数（5–500）",
@@ -12378,6 +12443,7 @@
   "668fb6a958fc31ba": "移除语气词",
   "66900542779613c5": ["“", ["font"], "”不是等宽字体"],
   "6692a969ad185d9e": "无法关闭确认请求",
+  "eb84517c95dccad2": "Submit",
   "6695b76e97426e7a": "这会将会话移出置顶区域。",
   "669c523c18fcea29": [
     [
@@ -19968,6 +20034,7 @@
   "a64cd4ce499fb678": "已启用",
   "7f39495e52b98d11": "开始输入以搜索频道、消息、机器人私聊、任务对话、文件、附件和例程。",
   "870561906726e7b1": "无权限",
+  "68caf3ac51881d9a": "Use",
   "559b9c2584333c37": "查看",
   "86a99c2fdac34df7": "管理",
   "5c695edfd5abe2bf": "已更新计划续行上限",
@@ -20036,6 +20103,18 @@
       "v": "v"
     }
   ],
+  "d4cb60d279a2366f": "Control which roles, members, and bots can use or manage each configured third-party MCP server.",
+  "66b2c4027022fc83": "Add server rule",
+  "25ef90f182112194": "No third-party MCP servers configured yet. Add an MCP server in Tools or enter a server ID above to configure access rules.",
+  "7363ef85bdb09031": [
+    "You: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "853535ea067bda06": "Custom policy",
+  "e09a36ef3ffd9115": "Unsaved",
   "7ebc0dae25ba66dc": "保存访问权限",
   "ba0bfbde996c10de": "默认访问权限（所有人）",
   "1dd405c70138af0a": "此主机上尚未注册任何机器人。",
@@ -20269,6 +20348,7 @@
   "0595d8fe13735b45": ["已复制 ", ["range"]],
   "5f35ba1b9cea221a": "机器人工作区",
   "ded19836e94fd193": ".xlsx 文件的相对路径（例如 reports/budget.xlsx）",
+  "a66015eaebd1c004": "Spreadsheet view mode",
   "8a417426ab26d6c9": ["单元格 ", ["cell"], " 的公式或数值"],
   "98e9769cfa79ae03": "输入数值或公式（=SUM(A1:A5)）",
   "1b09847cba6ce80f": "选择全部单元格",
@@ -20298,6 +20378,8 @@
     },
     " 列"
   ],
+  "de0698240cf48a86": "Styled",
+  "01447c9fa5d431e8": "Grid",
   "3ffb44e31ade0d2e": "添加行",
   "d4d700558808e357": "在上方插入行",
   "86fe59227d57a969": "插入列",
@@ -20643,6 +20725,7 @@
   "a98430e73239726f": "添加项目",
   "a9858ffe9d15995e": "留空则保留原密钥",
   "a994151152d2472b": "没有可用于更新此页面的机器人",
+  "1b5f9a014d0b214f": ["Opened refresh draft with ", ["agent"]],
   "a995ac8a302b6845": "颜色与主题",
   "a9985abc10c7d5b5": "请输入可执行文件。",
   "a99a4d9b381db58c": "未能保存到所有 Expo 主机位置",
@@ -20858,6 +20941,8 @@
   "362b7799d9c8c177": "弹出独立窗口",
   "e709cf1dd528b8b6": "从 Dock 中移除",
   "8d712634891e2eb5": "保留在 Dock 中",
+  "20777780965db5ba": "Disable edge strip",
+  "0f46eb9534d81270": "Collapse to edge strip",
   "aba7671e39196e96": "无法加载 T3 Connect 环境",
   "aba7794d3615402e": [["tokens"], " token 没有已知价格"],
   "abac141768d80661": "继续编辑",
@@ -24134,6 +24219,8 @@
   "c69ca82ad4a29793": "银行转账",
   "c69da6dbee24f395": "已询问",
   "c6a197edb8699a23": ["已向 ", ["agent"], " 发送反馈"],
+  "40a26763f7ecc755": "Could not open pop-out window",
+  "fee72a0973e7164c": "Selected text",
   "c6a62a801b7b9054": "推送到默认分支？",
   "c6ab5df45811c818": "删除",
   "c6acf88eaa6bb6a3": "请输入配对码。",
@@ -25031,6 +25118,8 @@
   "ce02217e83bceb77": "此磁盘映像已损坏。",
   "ce06b7428ff19084": "此页面暂无内容。",
   "4d25254b06677a81": "解决",
+  "462f73fb87c74f97": "Ask about selection",
+  "76e1cf48bb53d3d1": "Pin quote",
   "acea4dc4bc8f7c81": "添加空间批注标记",
   "6ba55c3b8e8d2351": "放置标记",
   "ce06f2664d54ec51": ["模型标识不能超过 ", ["max"], " 个字符。"],
@@ -26669,6 +26758,7 @@
   "daaf231245542f3e": "在预览浏览器中打开页面",
   "daafb41c2b3c066f": "在工作区文件中",
   "daafcd8343c662a4": "已过时",
+  "bf78a8ec935d8566": "Pop out",
   "56165ac6a361e78b": "复制公开链接",
   "dab69f6cfba4d487": "请在此环境中更新 Bud Code 以直接配对。",
   "dabb89229d3981c7": "已安装 Xcode，但没有可用的 iOS 模拟器。请在 Xcode 设置 → Components 中安装运行时。",
@@ -26880,6 +26970,8 @@
   "dc86c8aff6df73a3": ["在当前项目中新建会话：Shift+点击（", ["shortcut"], "）"],
   "dc87902396b8ade4": "字母、数字、“-”或“_”。",
   "dc921bb502b69a4f": "未读回复",
+  "a01d5b799bc00518": "Disable edge strip",
+  "a9316a8a8795e218": "Collapse to edge strip",
   "dc9a0b68d101e904": "已关联。再次关联将使用你选择的访问权限续期。",
   "dca14d90e7fef651": ["无法加载会话：", ["cause"]],
   "dca8f89a23f9ac8b": "尚未配置消息连接。",
@@ -26908,6 +27000,8 @@
   "dce445a544fbf185": "此频道的所有消息和文件都会被删除，成员也会忘记它们。此操作无法撤销。成员、指令、记忆、自动化任务和任务不会改变。",
   "dce85eef4a49db6c": [["host"], " 上可以使用 Xcode 和 iOS 模拟器。"],
   "dcf55cd38bb08261": "请先添加机器人或频道。",
+  "e109017c3d3a4664": "Edge strip",
+  "a9520b7cea31d73f": "Shelf",
   "dcf7fd3cc178c7d3": "任务已暂停",
   "dcfb78b72269e855": ["继续工作了 ", ["duration"]],
   "dd01bbc535f0b6b5": "发消息到频道",
@@ -27920,6 +28014,14 @@
   "e78e2b3c49707388": "未连接",
   "e78f574e0e98f656": "隐藏终端",
   "e7900751e2742393": ["切换互连服务器 ", ["name"]],
+  "1dc8d58b1ec85814": "Add rule for MCP server ID (e.g. github, linear)",
+  "e846fda3a68c7693": "MCP server ID for access rule",
+  "e6c40b45fda25772": ["Default access for ", ["server"]],
+  "9ac65d8dc2cd58f0": ["Access level for ", ["role"]],
+  "c96f7fa56594dd10": ["Remove override for ", ["role"]],
+  "d51b3cf69eab8bf6": "Role or member ID (e.g. admin, viewer)",
+  "df1f14775adb1cdb": ["Role or member ID for ", ["server"]],
+  "85371380d6bfe1a0": ["Override level for ", ["server"]],
   "e79128045796685d": "侧边面板",
   "e7948a6f2bea1555": "无法撤销归档",
   "e79772e814ec4365": [
@@ -29469,6 +29571,12 @@
   "f3f28e2408689268": "自定义",
   "f3f29ccae09535b0": "需要备份",
   "f3f8606fb1e16c74": "无法移除已关联服务器",
+  "5f5ab74353d89bb2": "Refreshed MCP server access rules",
+  "5e611c10dea68cd3": "Could not refresh MCP server access",
+  "d25e86426d30466a": ["Saved access policy for ", ["server"]],
+  "9f8da344a63dc2f2": "Could not save MCP server access policy",
+  "a2baf2d601df992b": ["Reset access policy for ", ["server"]],
+  "5b6d27c9d21718c4": "Could not reset MCP server access policy",
   "f41625bd9dbab266": "已标记为可审查",
   "f41a5bab17ea98eb": "我已经准备好了。直接点下面任意一项快速开聊，或直接告诉我你的需求。",
   "f41c35d5ff8f3efe": "已关闭，未发送",
@@ -30083,6 +30191,7 @@
   "7472e0c1c0ab5fb5": "断开 Proton Pass？机器人将无法再从 Proton Pass 读取登录凭据。",
   "f94c2d5136c941af": "资源监测器重试失败。",
   "f94dba7dd80a7125": "发送反馈以更新此页面",
+  "50c5f751095dd276": "Default model",
   "f94fbc833a41a38e": [
     "在",
     " ",

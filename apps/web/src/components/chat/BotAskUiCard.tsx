@@ -2,6 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
   OpenBotAskUiButton,
+  OpenBotAskUiChoiceOption,
+  OpenBotAskUiConfirmField,
   OpenBotAskUiField,
   OpenBotAskUiRequest,
   ThreadId,
@@ -117,9 +119,78 @@ function askUiAllowanceKey(
   return `${environmentId}:${request.agentId}:${scope}:${title}`;
 }
 
+function normalizeChoiceOptions(field: OpenBotAskUiField): readonly OpenBotAskUiChoiceOption[] {
+  if (field.choiceOptions && field.choiceOptions.length > 0) {
+    return field.choiceOptions;
+  }
+  return (field.options ?? []).map((option) => ({
+    id: option,
+    label: option,
+  }));
+}
+
+function initialFieldValue(field: OpenBotAskUiField): string {
+  if (field.kind === "choice" || field.kind === "quick_replies") {
+    const choiceOptions = field.choiceOptions;
+    if (choiceOptions && choiceOptions.length > 0) {
+      const preselected = choiceOptions.filter((option) => option.selected).map((o) => o.id);
+      if (preselected.length > 0) {
+        return field.kind === "choice" && field.multiple === true
+          ? serializeMultiChoiceValue(preselected)
+          : (preselected[0] ?? "");
+      }
+    }
+  }
+  return field.value ?? "";
+}
+
+function initialConfirmFieldValue(
+  field: Extract<OpenBotAskUiConfirmField, { readonly select: string }>,
+): string {
+  return field.options[0] ?? "";
+}
+
+function formatChoiceDisplayValue(
+  field: OpenBotAskUiField,
+  raw: string | readonly string[],
+): string {
+  const options = normalizeChoiceOptions(field);
+  const labelFor = (id: string) => options.find((opt) => opt.id === id)?.label ?? id;
+  if (typeof raw === "string") {
+    if (field.kind === "choice" && field.multiple) {
+      return parseMultiChoiceValue(raw).map(labelFor).join(", ");
+    }
+    return labelFor(raw);
+  }
+  return raw.map(labelFor).join(", ");
+}
+
 function primaryConfirmAction(request: OpenBotAskUiRequest): OpenBotAskUiButton | null {
   return (
     request.actions.find((action) => !isCancelAction(action) && action.style !== "danger") ?? null
+  );
+}
+
+function effectiveActionsForRequest(
+  request: OpenBotAskUiRequest,
+  fallbackSubmitLabel: string,
+): readonly OpenBotAskUiButton[] {
+  const customSubmit = request.submitLabel?.trim();
+  if (request.actions.length === 0) {
+    if (request.fields.length === 0 && !customSubmit) return [];
+    return [
+      {
+        id: "submit",
+        label: customSubmit || fallbackSubmitLabel,
+        style: "primary",
+      },
+    ];
+  }
+  if (!customSubmit) return request.actions;
+  const primary = primaryConfirmAction(request);
+  if (!primary) return request.actions;
+  return request.actions.map((action) =>
+    action.id === primary.id ? { ...action, label: customSubmit } : action,
   );
 }
 
@@ -300,21 +371,41 @@ function SettledAskUiSummary({
   readonly onDismiss: () => void;
 }) {
   const gt = useGT();
-  const answerRows = entry.request.fields.flatMap((field) => {
+  const fieldAnswerRows = entry.request.fields.flatMap((field) => {
     if (isSecretFormField(field)) {
       return [{ id: field.id, label: field.label || field.id, secret: true, value: "" }];
     }
     const raw = entry.values[field.id];
     if (raw === undefined) return [];
     const displayValue =
-      typeof raw === "string"
-        ? field.kind === "choice" && field.multiple
-          ? parseMultiChoiceValue(raw).join(", ")
-          : raw
-        : raw.join(", ");
+      field.kind === "choice" || field.kind === "quick_replies"
+        ? formatChoiceDisplayValue(field, raw)
+        : typeof raw === "string"
+          ? raw
+          : raw.join(", ");
     if (displayValue.trim().length === 0) return [];
     return [{ id: field.id, label: field.label || field.id, secret: false, value: displayValue }];
   });
+  const confirmAnswerRows = (entry.request.confirmFields ?? []).flatMap((field, index) => {
+    if ("value" in field) {
+      return field.value.trim().length > 0
+        ? [
+            {
+              id: `confirm:${index}:${field.label}`,
+              label: field.label,
+              secret: false,
+              value: field.value,
+            },
+          ]
+        : [];
+    }
+    const raw = entry.values[field.select];
+    const displayValue = typeof raw === "string" ? raw : Array.isArray(raw) ? raw.join(", ") : "";
+    return displayValue.trim().length > 0
+      ? [{ id: `confirm:${field.select}`, label: field.label, secret: false, value: displayValue }]
+      : [];
+  });
+  const answerRows = [...confirmAnswerRows, ...fieldAnswerRows];
 
   const statusBadge =
     entry.status === "answered" ? (
@@ -417,26 +508,26 @@ function ChoiceFieldControl({
   readonly value: string;
   readonly disabled: boolean;
   readonly onChange: (nextValue: string) => void;
-  readonly onQuickActivate?: (option: string) => void;
+  readonly onQuickActivate?: (optionId: string) => void;
 }) {
   const gt = useGT();
-  const options = field.options ?? [];
+  const options = normalizeChoiceOptions(field);
   const multi = field.kind === "choice" && field.multiple === true;
   const quick = field.kind === "quick_replies";
   const selectedSet = new Set(multi ? parseMultiChoiceValue(value) : value ? [value] : []);
 
-  const toggleOption = (option: string) => {
+  const toggleOption = (optionId: string) => {
     if (disabled) return;
     if (multi) {
-      const next = selectedSet.has(option)
-        ? [...selectedSet].filter((entry) => entry !== option)
-        : [...selectedSet, option];
+      const next = selectedSet.has(optionId)
+        ? [...selectedSet].filter((entry) => entry !== optionId)
+        : [...selectedSet, optionId];
       onChange(serializeMultiChoiceValue(next));
       return;
     }
-    onChange(option);
+    onChange(optionId);
     if (quick) {
-      onQuickActivate?.(option);
+      onQuickActivate?.(optionId);
     }
   };
 
@@ -450,7 +541,7 @@ function ChoiceFieldControl({
         const target = options[pos];
         if (target) {
           event.preventDefault();
-          toggleOption(target);
+          toggleOption(target.id);
         }
       }}
     >
@@ -468,12 +559,12 @@ function ChoiceFieldControl({
         ) : null}
       </legend>
       {options.map((option, index) => {
-        const checked = selectedSet.has(option);
+        const checked = selectedSet.has(option.id);
         return (
           <label
-            key={option}
+            key={option.id}
             className={cn(
-              "flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors",
+              "flex cursor-pointer items-start gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors",
               checked
                 ? "border-primary bg-primary/8 text-foreground"
                 : "border-border bg-background hover:bg-muted/40",
@@ -485,11 +576,20 @@ function ChoiceFieldControl({
               name={`${inputId}-choice`}
               checked={checked}
               disabled={disabled}
-              onChange={() => toggleOption(option)}
-              className="accent-primary"
+              onChange={() => toggleOption(option.id)}
+              className="mt-0.5 accent-primary"
             />
-            <Kbd aria-hidden>{optionLetter(index)}</Kbd>
-            <span className="min-w-0 flex-1 wrap-anywhere">{option}</span>
+            <Kbd aria-hidden className="mt-0.5 shrink-0">
+              {optionLetter(index)}
+            </Kbd>
+            <span className="min-w-0 flex-1 space-y-0.5">
+              <span className="block wrap-anywhere">{option.label}</span>
+              {option.meta ? (
+                <span className="block text-2xs text-muted-foreground wrap-anywhere">
+                  {option.meta}
+                </span>
+              ) : null}
+            </span>
           </label>
         );
       })}
@@ -680,6 +780,25 @@ export function BotAskUiCard({
     ]);
   };
 
+  const resolvedFieldValue = (req: OpenBotAskUiRequest, field: OpenBotAskUiField): string => {
+    const draft = draftFor(req.requestId);
+    if (Object.hasOwn(draft.values, field.id)) {
+      return draft.values[field.id] ?? "";
+    }
+    return initialFieldValue(field);
+  };
+
+  const resolvedConfirmSelectValue = (
+    req: OpenBotAskUiRequest,
+    field: Extract<OpenBotAskUiConfirmField, { readonly select: string }>,
+  ): string => {
+    const draft = draftFor(req.requestId);
+    if (Object.hasOwn(draft.values, field.select)) {
+      return draft.values[field.select] ?? "";
+    }
+    return initialConfirmFieldValue(field);
+  };
+
   const respond = async (
     req: OpenBotAskUiRequest,
     action: OpenBotAskUiButton,
@@ -689,9 +808,21 @@ export function BotAskUiCard({
     },
   ) => {
     const draft = draftFor(req.requestId);
+    const defaultValues: Record<string, string> = {};
+    for (const confirmField of req.confirmFields ?? []) {
+      if ("select" in confirmField) {
+        defaultValues[confirmField.select] = initialConfirmFieldValue(confirmField);
+      }
+    }
+    for (const field of req.fields) {
+      const initial = initialFieldValue(field);
+      if (initial.length > 0) {
+        defaultValues[field.id] = initial;
+      }
+    }
     const mergedDraftValues: Readonly<Record<string, string>> = options?.overrideValues
-      ? { ...draft.values, ...options.overrideValues }
-      : draft.values;
+      ? { ...defaultValues, ...draft.values, ...options.overrideValues }
+      : { ...defaultValues, ...draft.values };
     if (!isCancelAction(action)) {
       const missingField = req.fields.find(
         (field) => field.required && (mergedDraftValues[field.id] ?? "").trim().length === 0,
@@ -706,6 +837,14 @@ export function BotAskUiCard({
     }
 
     const values: Record<string, string> = {};
+    for (const confirmField of req.confirmFields ?? []) {
+      if ("select" in confirmField) {
+        const value = mergedDraftValues[confirmField.select];
+        if (value !== undefined && value.length > 0) {
+          values[confirmField.select] = value;
+        }
+      }
+    }
     for (const field of req.fields) {
       const value = mergedDraftValues[field.id];
       if (value !== undefined && value.length > 0) {
@@ -812,15 +951,17 @@ export function BotAskUiCard({
           const validationError = validationErrors[req.requestId] ?? null;
           const asksSecret = req.fields.some(isSecretFormField);
           const reqHoldHintId = `${holdHintId}-${req.requestId}`;
+          const actions = effectiveActionsForRequest(req, gt`Submit`);
           const isConfirmingThis =
             confirmingAction?.requestId === req.requestId ? confirmingAction.action : null;
           const hasHoldAction =
-            !isConfirmingThis && req.actions.some((action) => needsHoldConfirmation(req, action));
+            !isConfirmingThis && actions.some((action) => needsHoldConfirmation(req, action));
           const isQuickReplyActions =
             req.fields.length === 0 &&
-            req.actions.length >= 2 &&
+            (req.confirmFields?.length ?? 0) === 0 &&
+            actions.length >= 2 &&
             !req.danger &&
-            req.actions.every((action) => !needsHoldConfirmation(req, action));
+            actions.every((action) => !needsHoldConfirmation(req, action));
 
           return (
             <section
@@ -852,7 +993,7 @@ export function BotAskUiCard({
                   return;
                 }
                 const pos = optionIndexForKey(event.key);
-                const matchedAction = req.actions[pos];
+                const matchedAction = actions[pos];
                 if (matchedAction) {
                   event.preventDefault();
                   void respond(req, matchedAction);
@@ -903,6 +1044,53 @@ export function BotAskUiCard({
                 </Button>
               </div>
 
+              {req.confirmFields && req.confirmFields.length > 0 ? (
+                <dl className="grid gap-2 rounded-md border bg-muted/25 p-2.5 text-xs">
+                  {req.confirmFields.map((confirmField, index) => (
+                    <div
+                      key={
+                        "select" in confirmField
+                          ? `confirm-select:${confirmField.select}`
+                          : `confirm-value:${index}:${confirmField.label}`
+                      }
+                      className="grid gap-1 sm:grid-cols-[minmax(6rem,auto)_minmax(0,1fr)] sm:items-center sm:gap-3"
+                    >
+                      <dt className="font-medium text-muted-foreground">{confirmField.label}</dt>
+                      <dd className="min-w-0 text-foreground">
+                        {"value" in confirmField ? (
+                          <span className="whitespace-pre-wrap wrap-anywhere">
+                            {confirmField.value}
+                          </span>
+                        ) : (
+                          <Select
+                            value={resolvedConfirmSelectValue(req, confirmField)}
+                            disabled={!canRespond || busy}
+                            onValueChange={(nextValue) => {
+                              if (nextValue != null) {
+                                updateFieldValue(req.requestId, confirmField.select, nextValue);
+                              }
+                            }}
+                          >
+                            <SelectTrigger size="sm" aria-label={confirmField.label}>
+                              <SelectValue>
+                                {(selected: string) => selected || confirmField.options[0] || ""}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup>
+                              {confirmField.options.map((option) => (
+                                <SelectItem key={option} value={option}>
+                                  {option}
+                                </SelectItem>
+                              ))}
+                            </SelectPopup>
+                          </Select>
+                        )}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : null}
+
               {req.preview ? (
                 <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/40 p-2 font-mono text-2xs text-foreground wrap-anywhere">
                   {req.preview}
@@ -922,12 +1110,12 @@ export function BotAskUiCard({
               {req.fields.length > 0 ? (
                 <div className="flex flex-col gap-2.5">
                   {req.fields.map((field) => {
-                    const value = draft.values[field.id] ?? "";
+                    const value = resolvedFieldValue(req, field);
                     const inputId = `ask-ui-${req.requestId}-${field.id}`;
                     const secret = isSecretFormField(field);
 
                     if (field.kind === "choice" || field.kind === "quick_replies") {
-                      const submitAction = primaryConfirmAction(req) ?? req.actions[0];
+                      const submitAction = primaryConfirmAction(req) ?? actions[0];
                       return (
                         <ChoiceFieldControl
                           key={field.id}
@@ -940,9 +1128,9 @@ export function BotAskUiCard({
                           }
                           {...(field.kind === "quick_replies" && submitAction
                             ? {
-                                onQuickActivate: (option: string) =>
+                                onQuickActivate: (optionId: string) =>
                                   void respond(req, submitAction, {
-                                    overrideValues: { [field.id]: option },
+                                    overrideValues: { [field.id]: optionId },
                                   }),
                               }
                             : {})}
@@ -1154,7 +1342,7 @@ export function BotAskUiCard({
                       </Button>
                     );
                   })()}
-                  {req.actions.map((action, index) => {
+                  {actions.map((action, index) => {
                     const variant = buttonVariantFor(action, index);
                     if (needsHoldConfirmation(req, action)) {
                       return (

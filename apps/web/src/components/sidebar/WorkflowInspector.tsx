@@ -57,6 +57,7 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { WorkflowAnswerRows } from "./WorkflowAnswerRows";
 import { WorkflowAssetPicker } from "./WorkflowFiles";
+import { WorkflowMediaComposer } from "./WorkflowMediaComposer";
 
 const conditionSyntax = "score >= 80";
 const FILTER_TEXT_LIMIT = 200;
@@ -969,6 +970,18 @@ export function WorkflowInspector({
         })}
         {node.kind == "image" ? (
           <>
+            <WorkflowMediaComposer
+              environmentId={environmentId}
+              node={node}
+              graph={graph}
+              onUpdateNode={update}
+              onRunStep={() => run(true)}
+              act={act}
+              models={models}
+              onModelsLoaded={setModels}
+              disabled={Boolean(node.locked)}
+              compact
+            />
             {node.fields.media == "video" &&
             !fields.some((entry) => entry.key == "options:mode") ? (
               <div className="grid min-w-0 gap-1">

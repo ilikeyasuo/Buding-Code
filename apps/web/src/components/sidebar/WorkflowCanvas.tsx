@@ -64,10 +64,13 @@ import {
 import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { observeResize } from "../../lib/observeResize";
 import { cn, randomUUID } from "../../lib/utils";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { WorkflowMediaPreview } from "./WorkflowAssets";
+import { WorkflowMediaComposer } from "./WorkflowMediaComposer";
 import { buildSmoothInkPath, WorkflowMinimap, type CanvasBox } from "./WorkflowMinimap";
 
 const CARD_WIDTH = 202;
@@ -718,6 +721,9 @@ export function WorkflowCanvas({
   const gt = useGT();
   const m = useMessages();
   const arrow = useId().replaceAll(":", "");
+  const runWorkflowAction = useAtomCommand(serverEnvironment.openbotWorkflowAction, {
+    reportFailure: false,
+  });
   const canvas = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<Offset>({ x: 26, y: 32, zoom: 1 });
   const [nodeSearchOpen, setNodeSearchOpen] = useState(false);
@@ -2037,6 +2043,51 @@ export function WorkflowCanvas({
       {!shown.nodes.length ? (
         <div className="pointer-events-none absolute inset-0 grid place-content-center px-6 text-center text-sm text-muted-foreground">{gt`Add a step to start your workflow.`}</div>
       ) : null}
+      {(() => {
+        if (!environmentId || activeSelection.size !== 1 || !selected) return null;
+        const selectedMediaNode = shown.nodes.find(
+          (candidate) => candidate.id === selected && candidate.kind === "image",
+        );
+        if (!selectedMediaNode) return null;
+        const nodeTakes = mediaTakesByNode.get(selectedMediaNode.id) ?? [];
+        return (
+          <div className="absolute right-3 bottom-16 left-3 z-20 mx-auto max-w-xl">
+            <WorkflowMediaComposer
+              environmentId={environmentId}
+              node={selectedMediaNode}
+              graph={shown}
+              takes={nodeTakes}
+              takesByNode={mediaTakesByNode}
+              pickedTakeId={pickedTakeByNode[selectedMediaNode.id]}
+              onPickTake={(stepId) =>
+                setPickedTakeByNode((prev) => ({ ...prev, [selectedMediaNode.id]: stepId }))
+              }
+              onUpdateNode={(nextNode) =>
+                change({
+                  ...graph,
+                  nodes: graph.nodes.map((item) => (item.id === nextNode.id ? nextNode : item)),
+                })
+              }
+              {...(workflowId
+                ? {
+                    onRunStep: () => {
+                      void runWorkflowAction({
+                        environmentId,
+                        input: {
+                          _tag: "step",
+                          workflowId,
+                          nodeId: selectedMediaNode.id,
+                          requestId: randomUUID(),
+                        },
+                      });
+                    },
+                  }
+                : {})}
+              disabled={locked}
+            />
+          </div>
+        );
+      })()}
       <WorkflowMinimap
         boxes={[
           ...visibleNodes.map((n) => ({

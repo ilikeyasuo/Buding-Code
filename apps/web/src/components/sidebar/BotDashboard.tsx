@@ -8,6 +8,7 @@ import {
   type OpenBotDashboardPageAction,
   type OpenBotDashboardPageIcon,
   type OpenBotDashboardPageSummary,
+  type ProviderInstanceId,
 } from "@t3tools/contracts";
 import {
   dashboardActions,
@@ -18,6 +19,7 @@ import { dashboardChart } from "@t3tools/shared/openbotDashboardChart";
 import { AsyncResult } from "effect/reactivity";
 import { part, plural, T, useGT, useLocale, useMessages } from "gt-react";
 import {
+  AppWindowIcon,
   ArrowDownIcon,
   ArrowUpIcon,
   BarChart3Icon,
@@ -28,6 +30,7 @@ import {
   CheckIcon,
   Code2Icon,
   CopyIcon,
+  CpuIcon,
   CreditCardIcon,
   ExternalLinkIcon,
   FileTextIcon,
@@ -46,6 +49,7 @@ import {
   PencilIcon,
   PinIcon,
   PlusIcon,
+  RefreshCwIcon,
   SearchIcon,
   SendIcon,
   Share2Icon,
@@ -61,17 +65,21 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useTheme } from "../../hooks/useTheme";
+import { OwnerWindowContext, useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "../../lib/utils";
 import { readOpenBotDesktopBridge } from "../../openbotDesktopBridge";
 import { type OpenBotEnvironment } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { readAppliedThemeCss, subscribeThemeCss } from "../../themeCss";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChatVisualReply } from "../chat/openbot/ChatVisualReply";
 import { useBotDirectMessages } from "./botDirectMessages";
@@ -81,6 +89,7 @@ import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { PortalContainerContext } from "../ui/portal-container";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
@@ -2233,6 +2242,138 @@ function formatPageUpdatedAt(iso: string, locale: string): string {
   }).format(new Date(timestamp));
 }
 
+const DEFAULT_MODEL_CHOICE = "__default__";
+
+interface DashboardPageModelChoice {
+  readonly key: string;
+  readonly instanceId: ProviderInstanceId;
+  readonly model: string;
+  readonly label: string;
+}
+
+interface DashboardPopoutHandle {
+  readonly pageId: string;
+  readonly win: Window;
+  readonly root: HTMLElement;
+  readonly cleanup: () => void;
+}
+
+interface DashboardSelectionQuote {
+  readonly text: string;
+  readonly left: number;
+  readonly top: number;
+}
+
+function openDashboardPagePopout(
+  ownerWindow: Window,
+  pageId: string,
+  title: string,
+  onClosed: () => void,
+): DashboardPopoutHandle | null {
+  const popup = ownerWindow.open(
+    "about:blank",
+    `t3-dashboard-page-${pageId}-${Date.now()}`,
+    "popup,width=1080,height=780,resizable=yes,scrollbars=yes",
+  );
+  if (!popup) return null;
+  const sourceDoc = ownerWindow.document;
+  const childDoc = popup.document;
+  childDoc.title = title;
+
+  const syncStyles = () => {
+    const rootAttrNames = sourceDoc.documentElement.getAttributeNames();
+    for (const name of childDoc.documentElement.getAttributeNames()) {
+      if (!sourceDoc.documentElement.hasAttribute(name)) {
+        childDoc.documentElement.removeAttribute(name);
+      }
+    }
+    for (const name of rootAttrNames) {
+      childDoc.documentElement.setAttribute(
+        name,
+        sourceDoc.documentElement.getAttribute(name) ?? "",
+      );
+    }
+  };
+
+  for (const node of sourceDoc.head.querySelectorAll('style, link[rel="stylesheet"]')) {
+    childDoc.head.appendChild(childDoc.importNode(node, true));
+  }
+  syncStyles();
+  const themeStyle = childDoc.createElement("style");
+  const syncThemeCss = () => {
+    themeStyle.textContent = readAppliedThemeCss();
+  };
+  childDoc.head.appendChild(themeStyle);
+  syncThemeCss();
+  const stopThemeCss = subscribeThemeCss(syncThemeCss);
+  const rootObserver = new MutationObserver(syncStyles);
+  rootObserver.observe(sourceDoc.documentElement, { attributes: true });
+
+  childDoc.body.className = "bg-background text-foreground antialiased";
+  childDoc.body.style.margin = "0";
+  const root = childDoc.createElement("div");
+  childDoc.body.appendChild(root);
+
+  let disposed = false;
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    rootObserver.disconnect();
+    stopThemeCss();
+    popup.removeEventListener("beforeunload", handleUnload);
+    if (!popup.closed) popup.close();
+  };
+  const handleUnload = () => {
+    if (disposed) return;
+    disposed = true;
+    rootObserver.disconnect();
+    stopThemeCss();
+    onClosed();
+  };
+  popup.addEventListener("beforeunload", handleUnload);
+
+  return { pageId, win: popup, root, cleanup };
+}
+
+function readDashboardSelectionQuote(
+  ownerWindow: Window,
+  container: HTMLElement | null,
+): DashboardSelectionQuote | null {
+  if (!container) return null;
+  const selection = ownerWindow.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  const startElement =
+    range.startContainer instanceof Element
+      ? range.startContainer
+      : range.startContainer.parentElement;
+  const endElement =
+    range.endContainer instanceof Element ? range.endContainer : range.endContainer.parentElement;
+  if (!startElement || !endElement) return null;
+  if (!container.contains(startElement) || !container.contains(endElement)) return null;
+  if (
+    startElement.closest("[data-comment-ui],[data-spatial-pin],input,textarea,button") ||
+    endElement.closest("[data-comment-ui],[data-spatial-pin],input,textarea,button")
+  ) {
+    return null;
+  }
+  const text = selection.toString().replaceAll(/\s+/gu, " ").trim();
+  if (!text) return null;
+  const rects = [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+  const firstRect = rects[0];
+  if (!firstRect) return null;
+  const box = container.getBoundingClientRect();
+  const left = Math.max(
+    8,
+    Math.min(
+      Math.max(8, container.clientWidth - 196),
+      firstRect.left - box.left + container.scrollLeft,
+    ),
+  );
+  const top = Math.max(8, firstRect.top - box.top + container.scrollTop - 36);
+  return { text: text.slice(0, 600), left, top };
+}
+
 function DashboardPagesSection({
   environment,
   showLabel,
@@ -2256,7 +2397,9 @@ function DashboardPagesSection({
   const askPromptId = useId();
   const pinInputId = useId();
   const renameInputId = useId();
+  const ownerWindow = useOwnerWindow();
   const botDms = useBotDirectMessages();
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const { copyToClipboard, isCopied: isPublicLinkCopied } = useCopyToClipboard({
     onCopy: () => toastManager.add({ type: "success", title: gt`Public link copied` }),
   });
@@ -2312,12 +2455,19 @@ function DashboardPagesSection({
   >([]);
   const [updatePrompt, setUpdatePrompt] = useState("");
   const [askingUpdate, setAskingUpdate] = useState(false);
+  const [modelChoiceByPage, setModelChoiceByPage] = useState<Readonly<Record<string, string>>>({});
+  const [selectionQuote, setSelectionQuote] = useState<DashboardSelectionQuote | null>(null);
+  const [popout, setPopout] = useState<DashboardPopoutHandle | null>(null);
   const [protectionDraft, setProtectionDraft] = useState<{
     readonly pageId: string;
     readonly mode: "public" | "password";
     readonly password: string;
   } | null>(null);
   const readSeq = useRef(0);
+  const pageContentRef = useRef<HTMLDivElement | null>(null);
+  const askInputRef = useRef<HTMLInputElement | null>(null);
+  const selectingQuoteRef = useRef(false);
+  const popoutRef = useRef<DashboardPopoutHandle | null>(null);
 
   const list = AsyncResult.isSuccess(snapshot) ? snapshot.value : null;
   const orderedPages = list
@@ -2357,6 +2507,51 @@ function DashboardPagesSection({
     fetchSelectedPage(selectedId, selectedUpdatedAt);
   }, [selectedId, selectedUpdatedAt]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track text selection inside the dashboard page document via ownerWindow to position the floating quote popover.
+  useEffect(() => {
+    const doc = ownerWindow.document;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest("[data-quote-popover]")) return;
+      selectingQuoteRef.current = true;
+      setSelectionQuote(null);
+    };
+    const onPointerUp = () => {
+      if (!selectingQuoteRef.current) return;
+      selectingQuoteRef.current = false;
+      setSelectionQuote(readDashboardSelectionQuote(ownerWindow, pageContentRef.current));
+    };
+    const onSelectionChange = () => {
+      const sel = ownerWindow.getSelection();
+      if (!sel || sel.isCollapsed) {
+        setSelectionQuote(null);
+      } else if (!selectingQuoteRef.current) {
+        setSelectionQuote(readDashboardSelectionQuote(ownerWindow, pageContentRef.current));
+      }
+    };
+    doc.addEventListener("pointerdown", onPointerDown, true);
+    doc.addEventListener("pointerup", onPointerUp, true);
+    doc.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      doc.removeEventListener("pointerdown", onPointerDown, true);
+      doc.removeEventListener("pointerup", onPointerUp, true);
+      doc.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [ownerWindow]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Sync active pop-out window ref so unmount can close it cleanly.
+  useEffect(() => {
+    popoutRef.current = popout;
+  }, [popout]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close any popped-out dashboard page window when the dashboard modal unmounts.
+  useEffect(
+    () => () => {
+      popoutRef.current?.cleanup();
+      popoutRef.current = null;
+    },
+    [],
+  );
+
   if (AsyncResult.isFailure(snapshot)) {
     return <p role="alert">{formatEnvironmentQueryError(snapshot.cause, m)}</p>;
   }
@@ -2369,6 +2564,24 @@ function DashboardPagesSection({
   }
 
   const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
+  const modelChoices: readonly DashboardPageModelChoice[] = (serverConfig?.providers ?? []).flatMap(
+    (provider) => {
+      if (!provider.enabled) return [];
+      return provider.models.map((model) => ({
+        key: `${provider.instanceId}\u0000${model.slug}`,
+        instanceId: provider.instanceId,
+        model: model.slug,
+        label: `${model.name} (${provider.displayName ?? provider.driver})`,
+      }));
+    },
+  );
+  const selectedModelKey = selectedSummary
+    ? (modelChoiceByPage[selectedSummary.id] ?? DEFAULT_MODEL_CHOICE)
+    : DEFAULT_MODEL_CHOICE;
+  const selectedModelChoice =
+    selectedModelKey !== DEFAULT_MODEL_CHOICE
+      ? (modelChoices.find((choice) => choice.key === selectedModelKey) ?? null)
+      : null;
   const ownerOptions = [
     ...bots.map((bot) => ({ id: bot.id, name: bot.name })),
     ...(bots.some((bot) => bot.id === "code") ? [] : [{ id: "code", name: gt`Code` }]),
@@ -2499,8 +2712,9 @@ function DashboardPagesSection({
     }
   };
 
-  const handleSendFeedback = async (page: OpenBotDashboardPageSummary) => {
-    const trimmed = updatePrompt.trim();
+  const handleSendFeedback = async (page: OpenBotDashboardPageSummary, overridePrompt?: string) => {
+    const trimmed = (overridePrompt ?? updatePrompt).trim();
+    const isManualRefresh = overridePrompt !== undefined;
     if (
       (trimmed.length === 0 && pinnedNotes.length === 0 && batchedChoices.length === 0) ||
       askingUpdate
@@ -2516,41 +2730,110 @@ function DashboardPagesSection({
       return;
     }
     const segments: string[] = [];
-    for (const choice of batchedChoices) {
-      segments.push(
-        `Action "${choice.label}" (action:${choice.actionId}):\n> ${choice.blockContext.replaceAll("\n", "\n> ")}`,
-      );
-    }
-    for (const note of pinnedNotes) {
-      segments.push(
-        `Section "${note.label}":\n> ${note.context.replaceAll("\n", "\n> ")}\nNote: ${note.note}`,
-      );
+    if (!isManualRefresh) {
+      for (const choice of batchedChoices) {
+        segments.push(
+          `Action "${choice.label}" (action:${choice.actionId}):\n> ${choice.blockContext.replaceAll("\n", "\n> ")}`,
+        );
+      }
+      for (const note of pinnedNotes) {
+        segments.push(
+          `Section "${note.label}":\n> ${note.context.replaceAll("\n", "\n> ")}\nNote: ${note.note}`,
+        );
+      }
     }
     if (trimmed.length > 0) {
       segments.push(trimmed);
     }
-    const prompt =
-      pinnedNotes.length > 0 || batchedChoices.length > 0
+    const prompt = isManualRefresh
+      ? trimmed
+      : pinnedNotes.length > 0 || batchedChoices.length > 0
         ? `Feedback on dashboard page "${page.title}" (${page.id}):\n\n${segments.join("\n\n")}`
         : `Update the dashboard page "${page.title}" (${page.id}): ${trimmed}`;
+    const pageModelKey = modelChoiceByPage[page.id] ?? DEFAULT_MODEL_CHOICE;
+    const pickedModel =
+      pageModelKey !== DEFAULT_MODEL_CHOICE
+        ? (modelChoices.find((choice) => choice.key === pageModelKey) ?? null)
+        : null;
     setAskingUpdate(true);
     const draft = await createThread(scopeProjectRef(environmentId, ownerBot.projectId), {
       prompt,
     }).catch(() => null);
     setAskingUpdate(false);
     if (draft) {
-      setUpdatePrompt("");
-      setPinnedNotes([]);
-      setBatchedChoices([]);
-      setSpatialPins((current) => current.filter((pin) => pin.pageId !== page.id));
-      setPinDraftTarget(null);
-      setPinDraftText("");
+      if (pickedModel) {
+        useComposerDraftStore.getState().setModelSelection(
+          draft.draftId,
+          {
+            instanceId: pickedModel.instanceId,
+            model: pickedModel.model,
+          },
+          { explicit: true },
+        );
+      }
+      if (!isManualRefresh) {
+        setUpdatePrompt("");
+        setPinnedNotes([]);
+        setBatchedChoices([]);
+        setSpatialPins((current) => current.filter((pin) => pin.pageId !== page.id));
+        setPinDraftTarget(null);
+        setPinDraftText("");
+      }
       toastManager.add({
         type: "success",
-        title: gt`Sent feedback to ${{ agent: ownerBot.name }}`,
+        title: isManualRefresh
+          ? gt`Opened refresh draft with ${{ agent: ownerBot.name }}`
+          : gt`Sent feedback to ${{ agent: ownerBot.name }}`,
       });
       close();
     }
+  };
+
+  const handleRefreshPage = (page: OpenBotDashboardPageSummary) => {
+    void handleSendFeedback(
+      page,
+      `Refresh and regenerate the dashboard page "${page.title}" (${page.id}) with the latest data.`,
+    );
+  };
+
+  const handlePopoutPage = (page: OpenBotDashboardPageSummary) => {
+    if (popout && popout.pageId === page.id && !popout.win.closed) {
+      popout.win.focus();
+      return;
+    }
+    popout?.cleanup();
+    const opened = openDashboardPagePopout(ownerWindow, page.id, page.title, () => {
+      setPopout((current) => (current?.pageId === page.id ? null : current));
+    });
+    if (!opened) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not open pop-out window`,
+      });
+      return;
+    }
+    setPopout(opened);
+  };
+
+  const handleAskAboutSelection = () => {
+    if (!selectionQuote) return;
+    const quoted = `“${selectionQuote.text}” `;
+    setUpdatePrompt((current) => (current.trim() ? `${current.trimEnd()}\n${quoted}` : quoted));
+    setSelectionQuote(null);
+    ownerWindow.getSelection()?.removeAllRanges();
+    askInputRef.current?.focus({ preventScroll: true });
+  };
+
+  const handlePinSelectionQuote = () => {
+    if (!selectionQuote || !selectedSummary) return;
+    setPinDraftTarget({
+      partId: `quote:${selectedSummary.id}:${Date.now()}`,
+      label: gt`Selected text`,
+      context: selectionQuote.text,
+    });
+    setPinDraftText("");
+    setSelectionQuote(null);
+    ownerWindow.getSelection()?.removeAllRanges();
   };
 
   const handleToggleMarkdownAction = (
@@ -3053,6 +3336,28 @@ function DashboardPagesSection({
                   </Button>
                 ) : null;
               })()}
+              <Button
+                type="button"
+                size="xs"
+                variant={popout?.pageId === selectedSummary.id ? "secondary" : "outline"}
+                disabled={activePage === null}
+                onClick={() => handlePopoutPage(selectedSummary)}
+              >
+                <AppWindowIcon aria-hidden />
+                <T>Pop out</T>
+              </Button>
+              {bots.length > 0 ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={askingUpdate}
+                  onClick={() => handleRefreshPage(selectedSummary)}
+                >
+                  <RefreshCwIcon aria-hidden />
+                  <T>Refresh</T>
+                </Button>
+              ) : null}
               {selectedSummary.publicUrl ? (
                 <Button
                   type="button"
@@ -3271,6 +3576,7 @@ function DashboardPagesSection({
             />
           ) : (
             <div
+              ref={pageContentRef}
               className={cn(
                 "relative max-h-[34rem] overflow-auto rounded-lg border bg-background p-4",
                 annotateMode && "cursor-crosshair ring-1 ring-primary/40",
@@ -3392,6 +3698,33 @@ function DashboardPagesSection({
                     </div>
                   );
                 })}
+
+              {selectionQuote && bots.length > 0 ? (
+                <div
+                  data-quote-popover=""
+                  data-comment-ui=""
+                  role="toolbar"
+                  aria-label={gt`Selection actions`}
+                  className="absolute z-30 flex items-center gap-1 rounded-lg border bg-popover p-1 shadow-md"
+                  style={{ left: selectionQuote.left, top: selectionQuote.top }}
+                  onPointerDown={(event) => event.preventDefault()}
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    onClick={handleAskAboutSelection}
+                  >
+                    <MessageSquarePlusIcon className="size-3" aria-hidden />
+                    <T>Ask about selection</T>
+                  </Button>
+                  <Button type="button" size="xs" variant="ghost" onClick={handlePinSelectionQuote}>
+                    <PinIcon className="size-3" aria-hidden />
+                    <T>Pin quote</T>
+                  </Button>
+                </div>
+              ) : null}
 
               {draftSpatialCoords && selectedSummary ? (
                 <form
@@ -3583,19 +3916,54 @@ function DashboardPagesSection({
                 <Label htmlFor={askPromptId} className="sr-only">
                   <T>Send feedback to update this page</T>
                 </Label>
-                <Input
-                  id={askPromptId}
-                  size="sm"
-                  className="min-w-48 flex-1"
-                  value={updatePrompt}
-                  disabled={askingUpdate}
-                  placeholder={
-                    pinnedNotes.length > 0 || batchedChoices.length > 0
-                      ? gt`Add overall feedback for ${{ agent: botNameOf(selectedSummary.agentId) }} (optional)…`
-                      : gt`Send feedback or ask ${{ agent: botNameOf(selectedSummary.agentId) }} to update this page…`
-                  }
-                  onChange={(event) => setUpdatePrompt(event.target.value)}
-                />
+                <div className="min-w-48 flex-1">
+                  <Input
+                    ref={askInputRef}
+                    id={askPromptId}
+                    size="sm"
+                    value={updatePrompt}
+                    disabled={askingUpdate}
+                    placeholder={
+                      pinnedNotes.length > 0 || batchedChoices.length > 0
+                        ? gt`Add overall feedback for ${{ agent: botNameOf(selectedSummary.agentId) }} (optional)…`
+                        : gt`Send feedback or ask ${{ agent: botNameOf(selectedSummary.agentId) }} to update this page…`
+                    }
+                    onChange={(event) => setUpdatePrompt(event.target.value)}
+                  />
+                </div>
+                {modelChoices.length > 0 ? (
+                  <div className="w-48">
+                    <Select
+                      value={selectedModelKey}
+                      disabled={askingUpdate}
+                      onValueChange={(nextValue) => {
+                        if (nextValue != null) {
+                          setModelChoiceByPage((prev) => ({
+                            ...prev,
+                            [selectedSummary.id]: nextValue,
+                          }));
+                        }
+                      }}
+                    >
+                      <SelectTrigger size="sm" aria-label={gt`Model for page refresh and feedback`}>
+                        <CpuIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                        <SelectValue>
+                          {selectedModelChoice ? selectedModelChoice.label : gt`Default model`}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="end">
+                        <SelectItem value={DEFAULT_MODEL_CHOICE}>
+                          <T>Default model</T>
+                        </SelectItem>
+                        {modelChoices.map((choice) => (
+                          <SelectItem key={choice.key} value={choice.key}>
+                            {choice.label}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                ) : null}
                 {!pinDraftTarget ? (
                   <Button
                     type="button"
@@ -3632,6 +4000,68 @@ function DashboardPagesSection({
           ) : null}
         </div>
       )}
+
+      {popout && activePage && popout.pageId === activePage.id
+        ? createPortal(
+            <OwnerWindowContext.Provider value={popout.win}>
+              <PortalContainerContext.Provider value={popout.root}>
+                <div className="min-h-screen bg-background p-5 text-foreground">
+                  <header className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <DashboardPageGlyph
+                        icon={activePage.icon}
+                        className="size-4 shrink-0 text-muted-foreground"
+                      />
+                      <h1 className="truncate text-base font-semibold">{activePage.title}</h1>
+                      <span className="text-xs text-muted-foreground">
+                        {botNameOf(activePage.agentId)}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        popout.cleanup();
+                        setPopout(null);
+                      }}
+                    >
+                      <XIcon aria-hidden />
+                      <T>Close pop-out</T>
+                    </Button>
+                  </header>
+                  {activePage.html !== undefined ? (
+                    <ChatVisualReply
+                      data={{
+                        kind: "chat-visual",
+                        title: activePage.title,
+                        html: activePage.html,
+                        height: 640,
+                      }}
+                      onOpenLink={openVisualLink}
+                    />
+                  ) : activePage.markdown && activePage.markdown.length > 0 ? (
+                    <DashboardRichPageView
+                      markdown={activePage.markdown}
+                      locale={locale}
+                      dark={resolvedTheme === "dark"}
+                      annotateMode={false}
+                      pinnedNotes={[]}
+                      dispatchedActions={new Set()}
+                      onPinTarget={() => undefined}
+                      onRunAction={() => undefined}
+                    />
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      <T>This page has no content yet.</T>
+                    </p>
+                  )}
+                </div>
+              </PortalContainerContext.Provider>
+            </OwnerWindowContext.Provider>,
+            popout.root,
+          )
+        : null}
     </section>
   );
 }
