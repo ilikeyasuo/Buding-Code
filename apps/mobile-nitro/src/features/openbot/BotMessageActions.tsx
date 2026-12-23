@@ -291,45 +291,6 @@ function BotSession({
   );
 }
 
-export function BotRuntimeQuickActions() {
-  const chat = use(BotActions);
-  const m = useMessages();
-  if (!chat?.canOperate) return null;
-  const agents = [{ id: chat.botId, name: chat.botName }];
-  return (
-    <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-      <Button
-        compact
-        tone="secondary"
-        label={m(msg("Side question"))}
-        onPress={() =>
-          openSideQuestionSheet({
-            environmentId: chat.thread.environmentId,
-            agents,
-            threadId: chat.thread.threadId,
-          })
-        }
-      />
-      <Button
-        compact
-        tone="secondary"
-        label={m(msg("Queue"))}
-        onPress={() =>
-          openChannelQueueSheet({
-            environmentId: chat.thread.environmentId,
-            agents,
-            tasks: [],
-            waits: [],
-            nameOf: () => chat.botName,
-            stopping: false,
-            onStopTask: () => {},
-          })
-        }
-      />
-    </View>
-  );
-}
-
 export function BotWaits() {
   const chat = use(BotActions);
   const m = useMessages();
@@ -778,15 +739,33 @@ export function useBotHeaderInspectors(thread: ScopedThreadRef, projectId: Proje
       ? undefined
       : bots?.find((entry) => entry.projectId == projectId),
   );
+  const canOperate = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   if (!bot) return null;
   const agents = [{ id: bot.id, name: bot.name }];
   return {
     botId: bot.id,
     botName: bot.name,
+    canOperate,
     openTurnThinking: () => openThreadTurnThinkingSheet({ threadRef: thread, botName: bot.name }),
     openMemoryChanges: () =>
       openMemoryChangesSheet({ environmentId: thread.environmentId, agents }),
     openContextUsage: () => openContextUsageSheet({ environmentId: thread.environmentId, agents }),
+    openSideQuestion: () =>
+      openSideQuestionSheet({
+        environmentId: thread.environmentId,
+        agents,
+        threadId: thread.threadId,
+      }),
+    openQueue: () =>
+      openChannelQueueSheet({
+        environmentId: thread.environmentId,
+        agents,
+        tasks: [],
+        waits: [],
+        nameOf: () => bot.name,
+        stopping: false,
+        onStopTask: () => {},
+      }),
   };
 }
 

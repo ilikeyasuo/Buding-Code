@@ -468,10 +468,12 @@ export function OpenBotQueueBar({
   environmentId,
   bots,
   defaultAgentId,
+  queuedCountHint = 0,
 }: {
   readonly environmentId: EnvironmentId;
   readonly bots: ReadonlyArray<Pick<OpenBotBot, "id" | "name">>;
   readonly defaultAgentId?: string | null | undefined;
+  readonly queuedCountHint?: number | undefined;
 }) {
   const gt = useGT();
   const runQueue = useAtomCommand(serverEnvironment.openbotQueueAction, {
@@ -480,6 +482,7 @@ export function OpenBotQueueBar({
   const [expanded, setExpanded] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState("");
   const [deliveries, setDeliveries] = useState<readonly OpenBotQueueItem[]>([]);
+  const [loadedOnce, setLoadedOnce] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busyDeliveryId, setBusyDeliveryId] = useState<string | null>(null);
 
@@ -501,6 +504,7 @@ export function OpenBotQueueBar({
       input: { _tag: "list", agentId },
     });
     setLoading(false);
+    setLoadedOnce(true);
     if (result._tag === "Success") {
       setDeliveries(result.value.snapshot.deliveries);
     }
@@ -509,6 +513,9 @@ export function OpenBotQueueBar({
   const activeCount = deliveries.filter(
     (item) => item.status === "queued" || item.status === "starting",
   ).length;
+  const displayCount = loadedOnce ? activeCount : Math.max(activeCount, queuedCountHint);
+
+  if (!expanded && displayCount === 0) return null;
 
   const handleToggle = () => {
     const next = !expanded;
@@ -534,9 +541,9 @@ export function OpenBotQueueBar({
           <span>
             <T>Queued messages</T>
           </span>
-          {activeCount > 0 ? (
+          {displayCount > 0 ? (
             <Badge size="sm" variant="secondary">
-              {activeCount}
+              {displayCount}
             </Badge>
           ) : null}
           {expanded ? (
@@ -574,18 +581,37 @@ export function OpenBotQueueBar({
 export function OpenBotQueueHeaderButton({
   environmentId,
   bot,
+  bots,
+  defaultAgentId,
+  size = "icon-xs",
 }: {
   readonly environmentId: EnvironmentId;
-  readonly bot: Pick<OpenBotBot, "id" | "name">;
+  readonly bot?: Pick<OpenBotBot, "id" | "name"> | undefined;
+  readonly bots?: ReadonlyArray<Pick<OpenBotBot, "id" | "name">> | undefined;
+  readonly defaultAgentId?: string | null | undefined;
+  readonly size?: "icon-xs" | "icon-sm" | undefined;
 }) {
   const gt = useGT();
   const runQueue = useAtomCommand(serverEnvironment.openbotQueueAction, {
     reportFailure: false,
   });
   const [open, setOpen] = useState(false);
+  const [selectedAgentId, setSelectedAgentId] = useState("");
   const [deliveries, setDeliveries] = useState<readonly OpenBotQueueItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyDeliveryId, setBusyDeliveryId] = useState<string | null>(null);
+
+  const resolvedBots = bots && bots.length > 0 ? bots : bot ? [bot] : [];
+  const fallbackAgentId =
+    defaultAgentId && resolvedBots.some((item) => item.id === defaultAgentId)
+      ? defaultAgentId
+      : (resolvedBots[0]?.id ?? "");
+  const effectiveAgentId = resolvedBots.some((item) => item.id === selectedAgentId)
+    ? selectedAgentId
+    : fallbackAgentId;
+  const activeBot = resolvedBots.find((item) => item.id === effectiveAgentId) ?? resolvedBots[0];
+
+  if (!effectiveAgentId || !activeBot) return null;
 
   const loadQueue = async (agentId: string) => {
     setLoading(true);
@@ -605,12 +631,16 @@ export function OpenBotQueueHeaderButton({
         render={
           <Button
             type="button"
-            size="icon-xs"
+            size={size}
             variant="ghost"
-            aria-label={gt`Queued messages for ${{ name: bot.name }}`}
+            aria-label={
+              resolvedBots.length === 1
+                ? gt`Queued messages for ${{ name: activeBot.name }}`
+                : gt`Queued messages`
+            }
             onClick={() => {
               setOpen(true);
-              void loadQueue(bot.id);
+              void loadQueue(effectiveAgentId);
             }}
           />
         }
@@ -632,20 +662,23 @@ export function OpenBotQueueHeaderButton({
             <SheetDescription>
               <T>
                 Edit, reorder, steer, promote to task, or cancel pending messages for{" "}
-                <Var>{bot.name}</Var>.
+                <Var>{activeBot.name}</Var>.
               </T>
             </SheetDescription>
           </SheetHeader>
           <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
             <QueueControlsContent
               environmentId={environmentId}
-              bots={[bot]}
-              defaultAgentId={bot.id}
+              bots={resolvedBots}
+              defaultAgentId={fallbackAgentId}
               deliveries={deliveries}
-              selectedAgentId={bot.id}
+              selectedAgentId={effectiveAgentId}
               loading={loading}
               busyDeliveryId={busyDeliveryId}
-              onSelectAgent={() => {}}
+              onSelectAgent={(agentId) => {
+                setSelectedAgentId(agentId);
+                void loadQueue(agentId);
+              }}
               onRefresh={loadQueue}
               onSetDeliveries={setDeliveries}
               onSetBusyDeliveryId={setBusyDeliveryId}

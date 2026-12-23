@@ -756,7 +756,7 @@ export function ChannelComposer(props: {
   const channelId = props.directTo ? null : channelIdFromDraftKey(draftKey, props.environmentId);
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 pb-4 [--chat-composer-drawer-inset:1.375rem]">
+    <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1.5 pb-4 [--chat-composer-drawer-inset:1.375rem]">
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ReadAloudBar />
@@ -766,7 +766,7 @@ export function ChannelComposer(props: {
         <div
           role="group"
           aria-label={gt`Quick mention members`}
-          className="mb-1.5 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5"
         >
           <span
             aria-hidden
@@ -1178,7 +1178,7 @@ function ChannelComposerStatusLine(props: {
     decisionConfigured && props.decisionRoutingEnabled !== false && props.members.length >= 2;
   const memberCount = props.members.length;
   return (
-    <div className="mt-1.5 flex items-center justify-between gap-3 px-1 text-xs text-muted-foreground">
+    <div className="mt-1.5 flex min-h-5 items-center justify-between gap-3 px-1 text-xs leading-5 text-muted-foreground">
       <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
         {decisionActive ? (
           <>

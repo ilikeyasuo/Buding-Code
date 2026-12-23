@@ -83,7 +83,7 @@ import { splitTransferredFiles } from "../chat/workspaceFileDrop";
 import { ChatVisualBackdropLayer } from "../chat/openbot/ChatVisualBackdropLayer";
 import { CreditsHoldCard, type OpenBotCreditsHoldCardData } from "../chat/openbot/CreditsHoldCard";
 import { OpenBotContextMenuButton } from "../chat/openbot/OpenBotContextMenuButton";
-import { OpenBotQueueBar } from "../chat/openbot/OpenBotQueueBar";
+import { OpenBotQueueBar, OpenBotQueueHeaderButton } from "../chat/openbot/OpenBotQueueBar";
 import { OpenBotSideQuestionSheet } from "../chat/openbot/OpenBotSideQuestionSheet";
 import { parseOpenBotMessageCards } from "../chat/openbot/parseOpenBotChatCards";
 import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
@@ -1337,6 +1337,17 @@ function ChannelView(props: {
   };
   const working = channel.archived ? [] : openBotChannelWorkerIds(page);
   const awaiting = channel.archived ? [] : awaitingChannelReplies(page.tasks);
+  const queuedTaskCount = (() => {
+    if (channel.archived) return 0;
+    const queuedIds = new Set<string>();
+    for (const item of page.tasks) {
+      if (item.state === "queued") queuedIds.add(item.id);
+    }
+    for (const wait of page.waits ?? []) {
+      if (wait.reason === "agent-busy") queuedIds.add(wait.taskId);
+    }
+    return queuedIds.size;
+  })();
   const canQueryUsageLimits = useAtomValue(
     serverEnvironment.openbotAdminPoliciesAction.permissionAtom(environmentId),
   );
@@ -1713,6 +1724,12 @@ function ChannelView(props: {
                   channelId={channel.id}
                   size="icon-sm"
                 />
+                <OpenBotQueueHeaderButton
+                  environmentId={environmentId}
+                  bots={members}
+                  defaultAgentId={channel.leadAgentId ?? members[0]?.id ?? null}
+                  size="icon-sm"
+                />
               </>
             ) : null}
             <Button
@@ -1902,7 +1919,7 @@ function ChannelView(props: {
           />
         ) : null}
 
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 empty:hidden">
+        <div className="mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-1.5 px-4 pt-1 pb-2 empty:hidden">
           {!channel.archived && memberIds.length == 0 ? (
             <p className="text-xs text-muted-foreground">
               <T>Add bots in the channel settings to start working.</T>
@@ -1971,11 +1988,12 @@ function ChannelView(props: {
             stopping={stopping}
             onStop={() => void stop(activeRuns)}
           />
-          {!channel.archived && members.length > 0 ? (
+          {!channel.archived && members.length > 0 && queuedTaskCount > 0 ? (
             <OpenBotQueueBar
               environmentId={environmentId}
               bots={members}
               defaultAgentId={channel.leadAgentId ?? members[0]?.id ?? null}
+              queuedCountHint={queuedTaskCount}
             />
           ) : null}
           {[...notes].map((note) => (

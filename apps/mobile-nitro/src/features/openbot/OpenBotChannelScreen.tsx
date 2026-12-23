@@ -1387,20 +1387,13 @@ function ChannelView(props: {
             : null}
         </View>
       ) : null}
-      {workingSteps.length > 0 ||
-      commentaryMessages.length > 0 ||
-      queuedTasks.length > 0 ||
-      pinnedMessages.length > 0 ? (
+      {workingSteps.length > 0 || queuedTasks.length > 0 ? (
         <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {workingSteps.length > 0 || commentaryMessages.length > 0 ? (
+          {workingSteps.length > 0 ? (
             <Button
               compact
               tone="secondary"
-              label={
-                workingSteps.length > 0
-                  ? m(msg`Thinking (${{ count: workingSteps.length }})`)
-                  : m(msg("Thinking"))
-              }
+              label={m(msg`Thinking (${{ count: workingSteps.length }})`)}
               onPress={() =>
                 openChannelThinkingSheet({
                   steps: workingSteps,
@@ -1426,20 +1419,6 @@ function ChannelView(props: {
                   onStopTask: (taskId) => void stop([taskId]),
                   onContinueTask: (taskId) => void onTask(taskId, "resume"),
                   onJumpToMessage: triggerJumpToMessage,
-                })
-              }
-            />
-          ) : null}
-          {pinnedMessages.length > 0 ? (
-            <Button
-              compact
-              tone="secondary"
-              label={m(msg`Pinned (${{ count: pinnedMessages.length }})`)}
-              onPress={() =>
-                openChannelPinsSheet({
-                  pinnedMessages,
-                  onJumpToMessage: triggerJumpToMessage,
-                  onUnpin: unpinMessage,
                 })
               }
             />
@@ -1495,6 +1474,15 @@ function ChannelView(props: {
                         },
                       ]
                     : []),
+                  ...(pinnedMessages.length > 0
+                    ? [
+                        {
+                          id: "pins",
+                          title: m(msg`Pinned (${{ count: pinnedMessages.length }})`),
+                          systemImage: "pin",
+                        },
+                      ]
+                    : []),
                   { id: "settings", title: m(msg("Channel settings")), systemImage: "gearshape" },
                 ],
                 onSelect: (id) => {
@@ -1540,6 +1528,14 @@ function ChannelView(props: {
                       onStopTask: (taskId) => void stop([taskId]),
                       onContinueTask: (taskId) => void onTask(taskId, "resume"),
                       onJumpToMessage: triggerJumpToMessage,
+                    });
+                    return;
+                  }
+                  if (id === "pins") {
+                    openChannelPinsSheet({
+                      pinnedMessages,
+                      onJumpToMessage: triggerJumpToMessage,
+                      onUnpin: unpinMessage,
                     });
                     return;
                   }

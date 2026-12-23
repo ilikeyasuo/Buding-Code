@@ -449,7 +449,6 @@ function TaskThreadExpanded({
   };
 
   const isClosed = task.state === "closed";
-  const isActive = task.state === "running" || task.state === "queued";
   const canSendReply =
     canOperate &&
     !busy &&
@@ -568,11 +567,12 @@ function TaskThreadExpanded({
         </div>
       ) : null}
 
-      {isActive || task.queuedCount > 0 ? (
+      {task.queuedCount > 0 ? (
         <OpenBotQueueBar
           environmentId={environmentId}
           bots={bot ? [bot] : [{ id: task.agentId, name: task.agentId }]}
           defaultAgentId={task.agentId}
+          queuedCountHint={task.queuedCount}
         />
       ) : null}
 

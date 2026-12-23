@@ -1,7 +1,6 @@
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import {
   BotMessageProvider,
-  BotRuntimeQuickActions,
   BotSkillQuestion,
   BotWaits,
   takePendingBotPinJump,
@@ -804,6 +803,22 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             icon: "gauge",
             onPress: botInspectors.openContextUsage,
           },
+          ...(botInspectors.canOperate
+            ? [
+                {
+                  id: "thread-bot-side-question",
+                  title: m(msg("Side question")),
+                  icon: "questionmark.bubble",
+                  onPress: botInspectors.openSideQuestion,
+                },
+                {
+                  id: "thread-bot-queue",
+                  title: m(msg("Queued messages")),
+                  icon: "list.bullet",
+                  onPress: botInspectors.openQueue,
+                },
+              ]
+            : []),
         ]
       : []),
     ...(botPins !== null && botPins.totalCount > 0
@@ -1326,7 +1341,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       <>
         <BotSkillQuestion />
         <BotWaits />
-        <BotRuntimeQuickActions />
         {shell && missingWorkspace ? (
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
         ) : null}

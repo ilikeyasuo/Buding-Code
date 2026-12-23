@@ -179,7 +179,9 @@ function ChannelView(props: {
   const keyboardInset = useKeyboardState((state) =>
     state.isVisible ? Math.max(0, state.height - composerBottomInset) : 0,
   );
-  const scrollBottomInset = bottomOverlayHeight + keyboardInset;
+  const effectiveBottomOverlayHeight =
+    bottomOverlayHeight > 0 ? bottomOverlayHeight : composerBottomInset + 108;
+  const scrollBottomInset = effectiveBottomOverlayHeight + keyboardInset;
   const screenAreaHeight = screenHeight ?? windowHeight;
   const mentionPopoverStyle = useAnimatedStyle(() => {
     const keyboardOffset = keyboardTranslation.value + keyboardProgress.value * composerBottomInset;
@@ -941,6 +943,15 @@ function ChannelView(props: {
                       },
                     ]
                   : []),
+                ...(pinnedMessages.length > 0
+                  ? [
+                      {
+                        icon: "pin" as AppSymbolName,
+                        accessibilityLabel: gt`Pinned messages (${{ count: pinnedMessages.length }})`,
+                        onPress: () => setPinsModalOpen(true),
+                      },
+                    ]
+                  : []),
                 {
                   icon: "gearshape",
                   accessibilityLabel: gt`Channel settings`,
@@ -1375,20 +1386,13 @@ function ChannelView(props: {
                 </View>
               ) : null}
 
-              {workingSteps.length > 0 ||
-              commentaryMessages.length > 0 ||
-              queuedTasks.length > 0 ||
-              pinnedMessages.length > 0 ? (
-                <View className="mx-3 mb-1 flex-row flex-wrap items-center gap-1.5">
-                  {workingSteps.length > 0 || commentaryMessages.length > 0 ? (
+              {workingSteps.length > 0 || queuedTasks.length > 0 ? (
+                <View className="mx-3 mb-1.5 flex-row flex-wrap items-center gap-1.5">
+                  {workingSteps.length > 0 ? (
                     <Button
                       size="compact"
                       tone="secondary"
-                      label={
-                        workingSteps.length > 0
-                          ? gt`Thinking (${{ count: workingSteps.length }})`
-                          : gt`Thinking`
-                      }
+                      label={gt`Thinking (${{ count: workingSteps.length }})`}
                       onPress={() => setThinkingModalOpen(true)}
                     />
                   ) : null}
@@ -1398,14 +1402,6 @@ function ChannelView(props: {
                       tone="secondary"
                       label={gt`Queue (${{ count: queuedTasks.length }})`}
                       onPress={() => setQueueModalOpen(true)}
-                    />
-                  ) : null}
-                  {pinnedMessages.length > 0 ? (
-                    <Button
-                      size="compact"
-                      tone="secondary"
-                      label={gt`Pinned (${{ count: pinnedMessages.length }})`}
-                      onPress={() => setPinsModalOpen(true)}
                     />
                   ) : null}
                 </View>

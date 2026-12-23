@@ -14,7 +14,7 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 
 import { Button } from "../../components/ui/Button";
 import {
@@ -395,10 +395,15 @@ function SkillQuestion({
   );
 }
 
+const EMPTY_QUEUED_COUNT_ATOM = Atom.make(0);
+
 export function BotThreadBanners({ topInset = 0 }: { readonly topInset?: number }) {
   const chat = use(BotActions);
   const gt = useGT();
   const canRead = useEnvironmentScope(chat?.thread.environmentId ?? null, AuthFilesystemReadScope);
+  const queuedCount = useAtomValue(
+    chat ? environmentThreadDetails.queuedCountAtom(chat.thread) : EMPTY_QUEUED_COUNT_ATOM,
+  );
   const [sideQuestionOpen, setSideQuestionOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [thinkingOpen, setThinkingOpen] = useState(false);
@@ -458,12 +463,14 @@ export function BotThreadBanners({ topInset = 0 }: { readonly topInset?: number 
                     label={gt`Side question`}
                     onPress={() => setSideQuestionOpen(true)}
                   />
-                  <Button
-                    size="compact"
-                    tone="secondary"
-                    label={gt`Queue`}
-                    onPress={() => setQueueOpen(true)}
-                  />
+                  {queuedCount > 0 ? (
+                    <Button
+                      size="compact"
+                      tone="secondary"
+                      label={gt`Queue (${{ count: queuedCount }})`}
+                      onPress={() => setQueueOpen(true)}
+                    />
+                  ) : null}
                 </>
               ) : null}
               <OpenBotThreadTurnThinkingSheet
