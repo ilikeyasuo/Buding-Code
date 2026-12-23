@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import {
   fileAttachmentTooLargeMessage,
@@ -637,7 +638,7 @@ export function ChannelComposer(props: {
         key === "Enter" &&
         !event.altKey &&
         !event.shiftKey &&
-        (sendShortcut === "mod-enter"
+        (composerRequiresModifier(sendShortcut, readChannelDraft(draftKey).body.text)
           ? event.metaKey || event.ctrlKey
           : !event.metaKey && !event.ctrlKey);
       if (wantsSend) {

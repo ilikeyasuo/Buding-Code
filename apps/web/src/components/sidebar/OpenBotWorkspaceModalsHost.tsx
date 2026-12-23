@@ -3,7 +3,7 @@ import { openBotMarketLink, type OpenBotMarketLink } from "@t3tools/shared/openb
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { T } from "gt-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { type ComponentType, lazy, Suspense, useEffect, useState } from "react";
 import { create } from "zustand";
 
 import { subscribeOpenBotDeepLink } from "../../openBotDeepLinkStore";
@@ -101,6 +101,10 @@ export function useActiveOpenBotWorkspaceModal(): OpenBotWorkspaceModal | null {
   return useOpenBotWorkspaceModalStore((state) => state.modal);
 }
 
+export function useActiveOpenBotWorkspaceModalItemId(): string | null {
+  return useOpenBotWorkspaceModalStore((state) => resolveModalItemId(state.options));
+}
+
 const useOpenBotWorkspaceModalStore = create<OpenBotWorkspaceModalRequest>(() => ({
   modal: null,
   options: null,
@@ -133,7 +137,14 @@ const BotArchivedThreads = lazy(() => import("./BotArchivedThreads.tsx"));
 const BotSpreadsheetEditor = lazy(() => import("./BotSpreadsheetEditor.tsx"));
 const BotMeet = lazy(() => import("./BotMeetPanel.tsx"));
 const OpenBotGlobalSearchModal = lazy(() => import("../channels/OpenBotGlobalSearchModal.tsx"));
-const BotSchedule = lazy(() => import("./BotSchedule.tsx"));
+type ModalWithActiveItem = ComponentType<{
+  readonly environments: readonly OpenBotEnvironment[];
+  readonly activeItemId?: string | null | undefined;
+  readonly close: () => void;
+}>;
+const BotSchedule = lazy<ModalWithActiveItem>(() =>
+  import("./BotSchedule.tsx").then((mod) => ({ default: mod.default as ModalWithActiveItem })),
+);
 const BotWorkflows = lazy(() => import("./BotWorkflows.tsx"));
 const BotEmail = lazy(() => import("./BotEmail.tsx"));
 const BotCrm = lazy(() => import("./BotCrm.tsx"));
@@ -145,7 +156,9 @@ const BotSharedTables = lazy(() =>
 const BotRoutineFeed = lazy(() =>
   import("../settings/BotRoutineFeed.tsx").then((mod) => ({ default: mod.BotRoutineFeed })),
 );
-const BotLibrary = lazy(() => import("./BotLibrary.tsx"));
+const BotLibrary = lazy<ModalWithActiveItem>(() =>
+  import("./BotLibrary.tsx").then((mod) => ({ default: mod.default as ModalWithActiveItem })),
+);
 const WrappedDialog = lazy(() => import("./WrappedDialog.tsx"));
 
 function SharedTablesModal({
@@ -446,7 +459,12 @@ export function OpenBotWorkspaceModalsHost() {
           close={closeOpenBotWorkspaceModal}
         />
       ) : modal === "schedule" ? (
-        <BotSchedule key={session} environments={environments} close={closeOpenBotWorkspaceModal} />
+        <BotSchedule
+          key={session}
+          environments={environments}
+          activeItemId={activeItemId}
+          close={closeOpenBotWorkspaceModal}
+        />
       ) : modal === "workflows" ? (
         <BotWorkflows
           key={session}
@@ -479,7 +497,12 @@ export function OpenBotWorkspaceModalsHost() {
           close={closeOpenBotWorkspaceModal}
         />
       ) : modal === "library" ? (
-        <BotLibrary key={session} environments={environments} close={closeOpenBotWorkspaceModal} />
+        <BotLibrary
+          key={session}
+          environments={environments}
+          activeItemId={activeItemId}
+          close={closeOpenBotWorkspaceModal}
+        />
       ) : modal === "wrapped" ? (
         <WrappedDialog
           key={session}

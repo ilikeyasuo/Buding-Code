@@ -19,8 +19,10 @@ import { toastManager } from "../../ui/toast";
 import { BrowserSecretCard, type BrowserSecretDecisionPayload } from "./BrowserSecretCard";
 import { ChatChartView } from "./ChatChartView";
 import { ChatVisualReply } from "./ChatVisualReply";
+import { ComparisonTable } from "./ComparisonTable";
 import { CreditsHoldCard } from "./CreditsHoldCard";
 import { DashboardPageChatCard } from "./DashboardPageChatCard";
+import { FeedbackSentCard, type WithdrawFeedbackStatus } from "./FeedbackSentCard";
 import { GoogleAppsStopChatCard } from "./GoogleAppsStopChatCard";
 import { HealthRequestCard } from "./HealthRequestCard";
 import { InlineMediaCard } from "./InlineMediaCards";
@@ -34,6 +36,7 @@ import { MediaApprovalCard } from "./MediaApprovalCard";
 import { MeetTranscriptCard } from "./MeetTranscriptCard";
 import { NearPaymentRecordCard } from "./NearPaymentRecordCard";
 import { RoutineChatCard } from "./RoutineChatCard";
+import { RoutineRunCard, type OpenBotRoutineRunEntry } from "./RoutineRunCard";
 import { RoutineWebhookChatCard } from "./RoutineWebhookChatCard";
 import { ServerInstallChatCard } from "./ServerInstallChatCard";
 import { SettingLinkChatCard } from "./SettingLinkChatCard";
@@ -75,6 +78,11 @@ export interface OpenBotMessageCardsProps {
     | ((action: "reconnect" | "leave", callId?: string) => Promise<void> | void)
     | undefined;
   readonly onTraceSelectSpan?: ((spanId: string) => void) | undefined;
+  readonly onFeedbackWithdraw?:
+    | ((input: { messageId?: string; number: number }) => Promise<WithdrawFeedbackStatus>)
+    | undefined;
+  readonly onRoutineRunOpenThread?: ((run: OpenBotRoutineRunEntry) => void) | undefined;
+  readonly onRoutineRunStop?: ((run: OpenBotRoutineRunEntry) => Promise<void> | void) | undefined;
 }
 
 export function useOpenBotMessageCardHandlers({
@@ -464,7 +472,11 @@ export function OpenBotMessageCards({
   onMeetOpen,
   onMeetControl,
   onTraceSelectSpan,
+  onFeedbackWithdraw,
+  onRoutineRunOpenThread,
+  onRoutineRunStop,
 }: OpenBotMessageCardsProps) {
+  const gt = useGT();
   if (cards.length === 0) return null;
 
   return (
@@ -503,6 +515,47 @@ export function OpenBotMessageCards({
                 channelId={channelId}
               />
             );
+          case "routine-run":
+            return (
+              <RoutineRunCard
+                key={key}
+                environmentId={environmentId}
+                data={card}
+                botId={botId}
+                channelId={channelId}
+                onOpenThread={onRoutineRunOpenThread}
+                onStopRun={onRoutineRunStop}
+              />
+            );
+          case "comparison-table":
+            return <ComparisonTable key={key} data={card} />;
+          case "feedback-sent": {
+            const fillTarget =
+              onVisualQuote ?? (onReply ? (text: string) => void onReply(text) : undefined);
+            const fixPrompt = gt`Remove my report #${{ number: String(card.number) }} from GitHub, and send it again without this:`;
+            const removePrompt = gt`Remove my report #${{ number: String(card.number) }} from GitHub.`;
+            return (
+              <FeedbackSentCard
+                key={key}
+                title={card.title}
+                number={card.number}
+                url={card.url}
+                withdrawn={card.withdrawn}
+                onOpenLink={onVisualOpenLink}
+                onFix={fillTarget ? () => fillTarget(fixPrompt) : undefined}
+                onWithdraw={
+                  onFeedbackWithdraw
+                    ? () =>
+                        onFeedbackWithdraw({
+                          ...(card.messageId ? { messageId: card.messageId } : {}),
+                          number: card.number,
+                        })
+                    : undefined
+                }
+                onAskRemove={fillTarget ? () => fillTarget(removePrompt) : undefined}
+              />
+            );
+          }
           case "routine-webhook":
             return (
               <RoutineWebhookChatCard

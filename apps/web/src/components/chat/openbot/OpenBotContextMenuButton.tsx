@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, OpenBotBot, OpenBotContextResult } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
 import { GaugeIcon, Minimize2Icon, RefreshCwIcon, RotateCcwIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../../confirmDialog";
 import { serverEnvironment } from "../../../state/server";
@@ -63,8 +63,10 @@ function OpenBotContextControlsInner({
     ? selectedAgentId
     : fallbackAgentId;
 
+  const latestStatusAgentRef = useRef("");
   const fetchStatus = async (agentId: string) => {
     if (!agentId) return;
+    latestStatusAgentRef.current = agentId;
     setBusyAction("status");
     const result = await runContext({
       environmentId,
@@ -74,11 +76,24 @@ function OpenBotContextControlsInner({
         ...(channelId ? { channelId } : {}),
       },
     });
+    if (latestStatusAgentRef.current !== agentId) return;
     setBusyAction(null);
     if (result._tag === "Success") {
       setContextResult(result.value);
     }
   };
+
+  const loadStatus = useEffectEvent((agentId: string) => void fetchStatus(agentId));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Opening the controls (or switching bot) loads live server context status so the cache-expiry switch never shows a false OFF.
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (active) loadStatus(effectiveAgentId);
+    });
+    return () => {
+      active = false;
+    };
+  }, [effectiveAgentId]);
 
   const handleCompact = async () => {
     if (!effectiveAgentId || !canOperate) return;
@@ -183,7 +198,6 @@ function OpenBotContextControlsInner({
             if (value) {
               setSelectedAgentId(value);
               setContextResult(null);
-              void fetchStatus(value);
             }
           }}
         >
@@ -254,6 +268,11 @@ function OpenBotContextControlsInner({
             </div>
           ) : null}
         </div>
+      ) : busyAction === "status" ? (
+        <div className="flex items-center gap-2 text-2xs text-muted-foreground">
+          <Spinner className="size-3" />
+          <T>Loading context status…</T>
+        </div>
       ) : (
         <p className="text-2xs text-muted-foreground">
           <T>Click Status to inspect token usage, or compact/reset the bot context directly.</T>
@@ -303,7 +322,7 @@ function OpenBotContextControlsInner({
           </div>
           <Switch
             checked={contextResult?.cacheExpiryEnabled ?? false}
-            disabled={!canOperate || busyAction !== null}
+            disabled={!canOperate || busyAction !== null || contextResult === null}
             aria-label={gt`Auto-compact on cache expiry`}
             onCheckedChange={(checked) =>
               void handleCacheExpiryChange(Boolean(checked), cacheDelayMs)

@@ -85,6 +85,9 @@ import { CreditsHoldCard, type OpenBotCreditsHoldCardData } from "../chat/openbo
 import { OpenBotContextMenuButton } from "../chat/openbot/OpenBotContextMenuButton";
 import { OpenBotQueueBar, OpenBotQueueHeaderButton } from "../chat/openbot/OpenBotQueueBar";
 import { OpenBotSideQuestionSheet } from "../chat/openbot/OpenBotSideQuestionSheet";
+import { SendToChannelDialog } from "../chat/openbot/SendToChannelDialog";
+import { noteSocialFollowMessageSent } from "../chat/openbot/SocialFollowToast";
+import { noteAgentRequest } from "../chat/openbot/agentRequests";
 import { parseOpenBotMessageCards } from "../chat/openbot/parseOpenBotChatCards";
 import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
 import { ExternalBridgeBadges } from "../sidebar/ExternalBridgeBadges";
@@ -360,9 +363,12 @@ function ChannelView(props: {
   const channel = page.channel;
   const bots = useEnvironmentBots(environmentId);
   const listed = useOpenBotEnvironments().find((entry) => entry.environmentId === environmentId);
-  const summary = (
-    listed ? AsyncResult.getOrElse(listed.channels, () => null) : null
-  )?.channels.find((entry) => entry.id === channel.id);
+  const allChannels =
+    (listed ? AsyncResult.getOrElse(listed.channels, () => null) : null)?.channels ?? [];
+  const summary = allChannels.find((entry) => entry.id === channel.id);
+  const forwardTargetChannels = allChannels.filter(
+    (entry) => !entry.archived && entry.id !== channel.id,
+  );
   const settingsOpen = useChannelSettingsOpen(environmentId, channel.id);
   const lifecycle = useChannelLifecycle();
   const send = useAtomCommand(serverEnvironment.sendOpenBotChannelMessage, {
@@ -403,6 +409,8 @@ function ChannelView(props: {
     readonly scrollTop: number;
   } | null>(null);
   const [unreadBannerDismissed, setUnreadBannerDismissed] = useState(false);
+  const [manualUnreadFromId, setManualUnreadFromId] = useState<string | null>(null);
+  const [forwardText, setForwardText] = useState<string | null>(null);
   const [markingRead, setMarkingRead] = useState(false);
   const [continuingAll, setContinuingAll] = useState(false);
   const [showRetryHistory, setShowRetryHistory] = useState(false);
@@ -591,14 +599,22 @@ function ChannelView(props: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server the person has seen the channel up to its newest message once visible and focused
   useEffect(() => {
-    if (!pageVisibleAndFocused) return;
+    if (!pageVisibleAndFocused || manualUnreadFromId !== null) return;
     const input = readOnView(summary, page.throughSequence);
     if (!input) return;
     void markRead({
       environmentId,
       input,
     });
-  }, [pageVisibleAndFocused, readOnView, summary, page.throughSequence, environmentId, markRead]);
+  }, [
+    pageVisibleAndFocused,
+    manualUnreadFromId,
+    readOnView,
+    summary,
+    page.throughSequence,
+    environmentId,
+    markRead,
+  ]);
 
   const openSearch = () => {
     setSearchOpen(true);
@@ -635,13 +651,14 @@ function ChannelView(props: {
   const initialScrollAtEnd = rowsLikelyOverflow(rows);
   const rowKeys = new Set(rows.map((row) => row.key));
   const unreadFromId =
-    unreadAtOpen > 0
+    manualUnreadFromId ??
+    (unreadAtOpen > 0
       ? (rows
           .filter((row) => row.kind == "message" && !isOwnOpenBotMessage(row.entry))
           .at(-unreadAtOpen)?.key ??
         rows.find((row) => row.kind != "day")?.key ??
         null)
-      : null;
+      : null);
 
   const searchTerms = searchOpen
     ? searchQuery.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean)
@@ -806,6 +823,7 @@ function ChannelView(props: {
       return;
     }
     setUnreadBannerDismissed(true);
+    setManualUnreadFromId(null);
     setLatchedUnread(0);
   };
 
@@ -911,6 +929,9 @@ function ChannelView(props: {
       reportChannelFailure(gt`Could not send the message.`, result);
       return false;
     }
+    noteSocialFollowMessageSent();
+    const targetBotId = recipientAgentId ?? lead?.id ?? members[0]?.id ?? null;
+    if (targetBotId) noteAgentRequest(environmentId, targetBotId);
     setDictated(
       byDictation && readAloud.readReplies && readAloud.provider !== "off"
         ? { afterSequence, sentAt: currentTimestampMs() }
@@ -978,6 +999,29 @@ function ChannelView(props: {
       (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
     if (!confirmed) return;
     await onTask(task.id, "cancel");
+  };
+
+  const handleQueueChannelTaskAction = async (
+    taskId: string,
+    action: "stop" | "cancel",
+  ): Promise<boolean> => {
+    if (!canOperateTasks) return false;
+    if (action === "cancel") {
+      const targetTask = page.tasks.find((item) => item.id === taskId);
+      if (targetTask) {
+        const subject = channelTaskInstructionPreview(
+          targetTask.instruction,
+          targetTask.ownerAgentId,
+          nameOf(targetTask.ownerAgentId),
+        );
+        const message = `${gt`Cancel task`}\n${subject}: ${gt`You cannot continue canceled tasks.`}`;
+        const confirmed =
+          (await requestConfirmDialog(message, { variant: "destructive" })) ??
+          window.confirm(message);
+        if (!confirmed) return false;
+      }
+    }
+    return onTask(taskId, action);
   };
 
   const revealLoadedMessage = (
@@ -1271,10 +1315,33 @@ function ChannelView(props: {
     });
     requestAnimationFrame(() => inputRef.current?.focusAtEnd());
   });
+  const handleMarkUnreadStable = useStableCallback((entry: OpenBotChannelMessage) => {
+    if (channel.archived) return;
+    setManualUnreadFromId(entry.id);
+    setUnreadBannerDismissed(false);
+    void markRead({
+      environmentId,
+      input: { channelId: channel.id, markUnread: true },
+    }).then((result) => {
+      if (result._tag !== "Success") {
+        setManualUnreadFromId(null);
+        reportChannelFailure(gt`Could not mark channel unread.`, result);
+        return;
+      }
+      toastManager.add({ type: "info", title: gt`Marked unread from here` });
+    });
+  });
+  const handleSendToChannelStable = useStableCallback((text: string) => {
+    if (channel.archived || forwardTargetChannels.length === 0) return;
+    setForwardText(text);
+  });
   const handleCollapseMessageStable = useStableCallback(handleCollapseMessage);
   const timelineActions: ChannelTimelineActions = {
     onReply: handleReplyStable,
     onDelete: handleDeleteStable,
+    onMarkUnread: channel.archived ? undefined : handleMarkUnreadStable,
+    onSendToChannel:
+      !channel.archived && forwardTargetChannels.length > 0 ? handleSendToChannelStable : undefined,
     onJumpToMessage: handleJumpToMessageStable,
     onSendReply: handleSendCardReplyStable,
     onInsertQuote: handleInsertQuoteStable,
@@ -1728,6 +1795,9 @@ function ChannelView(props: {
                   environmentId={environmentId}
                   bots={members}
                   defaultAgentId={channel.leadAgentId ?? members[0]?.id ?? null}
+                  channelId={channel.id}
+                  liveSignal={page}
+                  onChannelTaskAction={canOperateTasks ? handleQueueChannelTaskAction : undefined}
                   size="icon-sm"
                 />
               </>
@@ -1994,6 +2064,9 @@ function ChannelView(props: {
               bots={members}
               defaultAgentId={channel.leadAgentId ?? members[0]?.id ?? null}
               queuedCountHint={queuedTaskCount}
+              channelId={channel.id}
+              liveSignal={page}
+              onChannelTaskAction={canOperateTasks ? handleQueueChannelTaskAction : undefined}
             />
           ) : null}
           {[...notes].map((note) => (
@@ -2260,6 +2333,15 @@ function ChannelView(props: {
           channel={channel}
           bots={bots}
         />
+        {forwardText !== null && forwardTargetChannels.length > 0 ? (
+          <SendToChannelDialog
+            environmentId={environmentId}
+            bots={bots}
+            channels={forwardTargetChannels}
+            text={forwardText}
+            onClose={() => setForwardText(null)}
+          />
+        ) : null}
         {!channel.archived && members.length > 0 ? (
           <OpenBotSideQuestionSheet
             key={`${environmentId}:${channel.id}`}

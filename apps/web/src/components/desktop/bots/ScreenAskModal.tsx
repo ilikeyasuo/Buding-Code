@@ -61,6 +61,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Textarea } from "../../ui/textarea";
 import { toastManager } from "../../ui/toast";
 import { usePanelEnvironments, type DockSeat, type PanelEnvironment } from "./activity";
+import { needsShortcutWelcome, ScreenShortcutWelcome } from "./ScreenShortcutWelcome";
 import {
   closeScreenAsk,
   getScreenAskShortcutPreference,
@@ -2268,7 +2269,11 @@ function ScreenAskModalContent({
 
 function ScreenAskModal() {
   const screenAsk = useScreenAskState();
+  const [welcomeDismissed, setWelcomeDismissed] = useState(false);
   if (!screenAsk.open) return null;
+  if (!welcomeDismissed && needsShortcutWelcome()) {
+    return <ScreenShortcutWelcome onDismiss={() => setWelcomeDismissed(true)} />;
+  }
   return (
     <ScreenAskModalContent
       key={screenAsk.sessionKey}

@@ -53,7 +53,15 @@ function makeHarness(options?: {
       await send(makeInput({ isAutoRepeat: true, ...repeatOverrides }));
     }
   };
-  return { notifications, concealWindow, quit, preventDefault, send, holdFor };
+  return {
+    notifications,
+    concealWindow,
+    quit,
+    preventDefault,
+    send,
+    holdFor,
+    handleBlur: handler.handleBlur,
+  };
 }
 
 describe("makeQuitShortcutHandler", () => {
@@ -221,4 +229,20 @@ describe("makeQuitShortcutHandler", () => {
       expect(harness.notifications).toEqual([]);
     },
   );
+
+  it("cancels an active hold on window blur and finishes quitting if already concealed", async () => {
+    const cancelHarness = makeHarness({ mode: "hold" });
+    await cancelHarness.send(makeInput({}));
+    expect(cancelHarness.notifications).toEqual([{ state: "down", mode: "hold" }]);
+    cancelHarness.handleBlur();
+    expect(cancelHarness.notifications).toEqual([{ state: "down", mode: "hold" }, { state: "up" }]);
+    expect(cancelHarness.quit).not.toHaveBeenCalled();
+
+    const finishHarness = makeHarness({ mode: "hold" });
+    await finishHarness.send(makeInput({}));
+    await finishHarness.holdFor(QUIT_HOLD_DURATION_MS + 100);
+    expect(finishHarness.concealWindow).toHaveBeenCalledTimes(1);
+    finishHarness.handleBlur();
+    expect(finishHarness.quit).toHaveBeenCalledTimes(1);
+  });
 });

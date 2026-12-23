@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
+import { useClientSettings } from "../../../hooks/useSettings";
 import { randomUUID } from "../../../lib/utils";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -60,6 +62,7 @@ function OpenBotSideQuestionSheetInner({
 }: OpenBotSideQuestionSheetProps) {
   const gt = useGT();
   const messages = useMessages();
+  const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const canOperate = useAtomValue(
     serverEnvironment.openbotSideQuestion.permissionAtom(environmentId),
   );
@@ -294,10 +297,12 @@ function OpenBotSideQuestionSheetInner({
               placeholder={gt`Ask a side question…`}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
-                  event.preventDefault();
-                  void submitQuestion(draft);
-                }
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
+                const hasModifier = event.metaKey || event.ctrlKey;
+                if (composerRequiresModifier(sendShortcut, draft) !== hasModifier) return;
+                event.preventDefault();
+                if (!event.repeat) void submitQuestion(draft);
               }}
             />
             <Button

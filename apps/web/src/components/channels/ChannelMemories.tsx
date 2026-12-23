@@ -91,6 +91,14 @@ function MemoryRow(props: {
   const [editing, setEditing] = useState(false);
   const { memory } = props;
 
+  const confirmDelete = async () => {
+    const message = `${gt`Delete this memory?`}\n${gt`This permanently removes it from what the channel's bots remember.`}`;
+    const confirmed =
+      (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
+    if (!confirmed) return;
+    await props.onChange({ _tag: "delete", memoryId: memory.id }, gt`Could not delete the memory.`);
+  };
+
   if (editing && props.canEdit) {
     return (
       <li className="py-3">
@@ -142,12 +150,7 @@ function MemoryRow(props: {
             variant="ghost"
             aria-label={gt`Delete memory`}
             disabled={props.saving}
-            onClick={() =>
-              void props.onChange(
-                { _tag: "delete", memoryId: memory.id },
-                gt`Could not delete the memory.`,
-              )
-            }
+            onClick={() => void confirmDelete()}
           >
             <Trash2Icon aria-hidden />
           </Button>

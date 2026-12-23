@@ -10,6 +10,11 @@ import {
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
 import { applyMacPanelBehaviors, setX11InputShape } from "./BotPanelLevel.ts";
 import { installComputerUseOverlay } from "./ComputerUseOverlay.ts";
+import {
+  keepOverlayOnAllHyprlandWorkspaces,
+  watchHyprlandWorkAreas,
+} from "./LinuxHyprlandOverlay.ts";
+import { WindowsTopmostKeeper } from "./WindowsTopmostKeeper.ts";
 
 type Prepare = Extract<DesktopBotPanelCommand, { type: "prepare" }>;
 type Layout = Extract<DesktopBotPanelCommand, { type: "layout" }>;
@@ -125,6 +130,11 @@ export function installBotPanels(
   const opening = new Map<string, Prepare>();
   const live = new Map<string, Panel>();
   const computerUseOverlay = installComputerUseOverlay(main, platform);
+  const topmostKeeper = platform === "win32" ? new WindowsTopmostKeeper() : null;
+  const hyprlandWorkAreas =
+    platform === "linux" ? watchHyprlandWorkAreas(process.env, platform) : null;
+  const overlayScreen = () =>
+    hyprlandWorkAreas ? hyprlandWorkAreas.screen(Electron.screen) : Electron.screen;
   let listening = false;
   let followed: number | undefined;
   let lastHaptic = -Infinity;
@@ -145,6 +155,8 @@ export function installBotPanels(
 
   main.once("closed", () => {
     stopHapticProcess();
+    topmostKeeper?.dispose();
+    hyprlandWorkAreas?.dispose();
     computerUseOverlay.destroy();
   });
 
@@ -180,7 +192,9 @@ export function installBotPanels(
   function position(panel: Panel, layout: Layout) {
     const { window, request } = panel;
     if (window.isDestroyed()) return;
-    const display = Electron.screen.getAllDisplays().find((item) => item.id == request.displayId);
+    const display = overlayScreen()
+      .getAllDisplays()
+      .find((item) => item.id == request.displayId);
     if (!display) return;
     const bounds = botPanelBounds(request.surface, display, mac, layout);
     const current = window.getBounds();
@@ -232,7 +246,7 @@ export function installBotPanels(
   }
 
   function moved() {
-    if (!main.isDestroyed() && Electron.screen.getDisplayMatching(main.getBounds()).id != followed)
+    if (!main.isDestroyed() && overlayScreen().getDisplayMatching(main.getBounds()).id != followed)
       changed();
   }
 
@@ -243,14 +257,16 @@ export function installBotPanels(
       Electron.screen.on("display-removed", changed);
       Electron.screen.on("display-metrics-changed", changed);
       Electron.powerMonitor.on("resume", changed);
+      hyprlandWorkAreas?.onChange(changed);
       main.on("move", moved);
       main.on("resize", moved);
       main.on("enter-full-screen", changed);
       main.on("leave-full-screen", changed);
     }
-    const primary = Electron.screen.getPrimaryDisplay().id;
-    followed = Electron.screen.getDisplayMatching(main.getBounds()).id;
-    return Electron.screen
+    const screen = overlayScreen();
+    const primary = screen.getPrimaryDisplay().id;
+    followed = screen.getDisplayMatching(main.getBounds()).id;
+    return screen
       .getAllDisplays()
       .slice(0, 16)
       .map((display) => ({
@@ -277,7 +293,7 @@ export function installBotPanels(
     }
     const { name } = command;
     if (command.type == "prepare") {
-      const exists = Electron.screen
+      const exists = overlayScreen()
         .getAllDisplays()
         .some((display) => display.id == command.displayId);
       if (
@@ -371,6 +387,9 @@ export function installBotPanels(
       });
     } else if (platform == "linux") {
       window.setVisibleOnAllWorkspaces(true);
+      keepOverlayOnAllHyprlandWorkspaces(window, process.env, platform);
+    } else if (platform == "win32") {
+      topmostKeeper?.keep(window);
     }
     window.once("closed", () => {
       live.delete(name);
@@ -394,6 +413,8 @@ export function installBotPanels(
 
   function clear() {
     stopHapticProcess();
+    topmostKeeper?.dispose();
+    hyprlandWorkAreas?.dispose();
     computerUseOverlay.destroy();
     disposeOpenBotBrowserWindows();
     prepared.clear();

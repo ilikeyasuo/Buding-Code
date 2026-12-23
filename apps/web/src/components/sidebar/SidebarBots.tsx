@@ -50,7 +50,6 @@ import {
   WorkflowIcon,
   MoreHorizontalIcon,
   PinIcon,
-  PlayIcon,
   PlusIcon,
   ServerIcon,
   SquarePenIcon,
@@ -69,6 +68,7 @@ import { sidebarDropIndicator, useOpenBotSidebarDrag } from "./useOpenBotSidebar
 import { useBotLayoutMenu } from "./useBotLayoutMenu";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
+import { formatModShortcutLabel } from "../../keybindings";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
@@ -129,13 +129,16 @@ import {
 } from "./botsSidebarStore";
 import { ChannelRow, type ListedChannel, SidebarChannels } from "./SidebarChannels";
 import { ExternalBridgeBadges } from "./ExternalBridgeBadges";
+import { OpenBotHistoryButtons } from "./OpenBotHistoryButtons";
 import { OpenBotSafeModeBanner } from "./OpenBotSafeModeBanner";
+import { useOpenBotChatHistoryStore } from "./openbotChatHistory";
 import {
   type OpenBotWorkspaceModal,
   openOpenBotWorkspaceModal,
   useActiveOpenBotWorkspaceModal,
 } from "./OpenBotWorkspaceModalsHost";
 import { SidebarFolderDialog, type SidebarFolderDialogRequest } from "./SidebarFolderDialog";
+import { SidebarOpenBotFooterCards } from "./SidebarPromoDeck";
 
 export const WORKSPACE_RAIL_ITEMS: ReadonlyArray<{
   readonly modal: OpenBotWorkspaceModal;
@@ -1036,6 +1039,7 @@ export function BotsSidebar() {
       ))}
       <div className="flex flex-col gap-1.5 px-2 pt-2">
         <div className="isolate flex items-center gap-0.5">
+          {shown.length > 0 ? <OpenBotHistoryButtons /> : null}
           <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
             <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" aria-hidden />
             <SidebarInput
@@ -1412,14 +1416,15 @@ export function BotsSidebar() {
                               : modal === "vault"
                                 ? KeyRoundIcon
                                 : StoreIcon;
+              const shortcutLabel = formatModShortcutLabel(String(shortcutDigit));
               return (
                 <Button
                   key={modal}
                   type="button"
                   size="icon-xs"
                   variant={active ? "secondary" : "ghost"}
-                  aria-label={`${label} (⌘${shortcutDigit})`}
-                  title={`${label} (⌘${shortcutDigit})`}
+                  aria-label={`${label} (${shortcutLabel})`}
+                  title={`${label} (${shortcutLabel})`}
                   aria-pressed={active}
                   onClick={() => openOpenBotWorkspaceModal(modal)}
                 >
@@ -1489,7 +1494,10 @@ export function BotsSidebar() {
               size="xs-pill"
               variant={selected === undefined ? "default" : "outline"}
               aria-pressed={selected === undefined}
-              onClick={() => setEnvFilter(null)}
+              onClick={() => {
+                setEnvFilter(null);
+                useOpenBotChatHistoryStore.getState().setActiveEnvironmentId(null);
+              }}
             >
               <T context="show bots from every environment">All</T>
             </Button>
@@ -1499,7 +1507,12 @@ export function BotsSidebar() {
                 size="xs-pill"
                 variant={selected === environment ? "default" : "outline"}
                 aria-pressed={selected === environment}
-                onClick={() => setEnvFilter(environment.environmentId)}
+                onClick={() => {
+                  setEnvFilter(environment.environmentId);
+                  useOpenBotChatHistoryStore
+                    .getState()
+                    .setActiveEnvironmentId(environment.environmentId);
+                }}
               >
                 <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-success" />
                 <span className="max-w-28 truncate">{environment.label}</span>
@@ -1803,7 +1816,12 @@ export function BotsSidebar() {
               </SidebarGroup>
             ) : null}
 
-            {!isFiltered && allBots.length > 0 ? <SidebarWrappedPromoCard /> : null}
+            {!isFiltered && allBots.length > 0 ? (
+              <SidebarOpenBotFooterCards
+                environmentId={shown[0]?.environmentId}
+                serverName={shown[0]?.label ?? ""}
+              />
+            ) : null}
           </>
         )}
       </SidebarContent>
@@ -2231,60 +2249,5 @@ function BotCard(props: {
         </ul>
       ) : null}
     </li>
-  );
-}
-
-const WRAPPED_PROMO_DISMISSED_KEY = "t3code:openbot-wrapped-promo-dismissed:v1";
-
-function SidebarWrappedPromoCard() {
-  const gt = useGT();
-  const [year] = useState(() => new Date().getFullYear());
-  const [dismissedYear, setDismissedYear] = useLocalStorage(
-    WRAPPED_PROMO_DISMISSED_KEY,
-    0,
-    Schema.Number,
-  );
-
-  if (dismissedYear === year) return null;
-
-  return (
-    <SidebarGroup>
-      <section
-        aria-label={gt`Wrapped recap`}
-        className="relative mx-1 my-1 flex flex-col gap-2 rounded-lg border border-border/70 bg-accent/35 p-2.5"
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="grid size-7 shrink-0 place-items-center rounded-md bg-primary/12 text-primary">
-              <TrophyIcon className="size-3.5" aria-hidden />
-            </span>
-            <div className="min-w-0">
-              <div className="truncate text-xs font-semibold text-sidebar-foreground">
-                <T>Wrapped Recap</T>
-              </div>
-              <div className="text-2xs text-sidebar-muted-foreground tabular-nums">{year}</div>
-            </div>
-          </div>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label={gt`Dismiss Wrapped recap`}
-            onClick={() => setDismissedYear(year)}
-          >
-            <XIcon className="size-3" aria-hidden />
-          </Button>
-        </div>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          onClick={() => openOpenBotWorkspaceModal("wrapped")}
-        >
-          <PlayIcon className="size-3" aria-hidden />
-          <T>View recap</T>
-        </Button>
-      </section>
-    </SidebarGroup>
   );
 }

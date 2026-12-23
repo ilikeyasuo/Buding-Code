@@ -1,5 +1,11 @@
+import { EnvironmentId, type HostResourcesSnapshot } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  computeMachineAlert,
+  computeStorageAlert,
+  selectSidebarAlertCard,
+} from "../../sidebar/SidebarAlertCards";
 import {
   CHAT_VISUAL_MESSAGE,
   CHAT_VISUAL_OPEN_LINK,
@@ -9,7 +15,22 @@ import {
   CHAT_VISUAL_UPDATE_MODEL_CONTEXT,
   parseChatVisualBridgeMessage,
 } from "./ChatVisualReply";
+import { isComparisonTable } from "./ComparisonTable";
 import { formatHealthTypeLabel } from "./HealthRequestCard";
+import { mediaRatioValue } from "./InlineMediaCards";
+import {
+  AGENT_REQUEST_WINDOW_MS,
+  agentAskedHere,
+  clearAgentRequests,
+  noteAgentRequest,
+} from "./agentRequests";
+import {
+  filterDedupedPrompts,
+  isPromptSuppressed,
+  markPromptPresented,
+  markPromptSubmitted,
+  useAnsweredPromptsStore,
+} from "./answeredPrompts";
 import {
   extractOpenBotCardsFromToolResults,
   normalizeOpenBotCardPayload,
@@ -17,6 +38,7 @@ import {
   parseOpenBotMessageCards,
   parseOpenBotToolResultCards,
 } from "./parseOpenBotChatCards";
+import { keptSpaces } from "./selectionCopy";
 
 describe("parseOpenBotMessageCards", () => {
   it("leaves plain markdown untouched with zero cards", () => {
@@ -699,5 +721,222 @@ describe("parseChatVisualBridgeMessage", () => {
       text: "Revenue grew 24%",
       rect: { top: 10, left: 20, bottom: 30, right: 120 },
     });
+  });
+});
+
+describe("OpenBot secondary cards and helpers", () => {
+  it("parses comparison-table, routine-run, feedback-sent, and media generation cards", () => {
+    expect(
+      normalizeOpenBotCardPayload({
+        kind: "comparison-table",
+        title: "Plan comparison",
+        headers: ["Feature", "Free", "Pro"],
+        rows: [
+          ["Offline", true, true],
+          ["Sync", false, "✓"],
+        ],
+      }),
+    ).toEqual({
+      kind: "comparison-table",
+      title: "Plan comparison",
+      headers: ["Feature", "Free", "Pro"],
+      rows: [
+        ["Offline", "✓", "✓"],
+        ["Sync", "—", "✓"],
+      ],
+    });
+
+    expect(
+      isComparisonTable(
+        ["Feature", "A", "B"],
+        [
+          ["Local", "✓", "—"],
+          ["Fast", "✓", "✓"],
+        ],
+      ),
+    ).toBe(true);
+    expect(isComparisonTable(["Feature", "A"], [["Local", "✓"]])).toBe(false);
+
+    expect(
+      normalizeOpenBotCardPayload({
+        kind: "routine-run-cards",
+        runs: [
+          {
+            runId: "run-1",
+            routineId: "rtn-1",
+            routineName: "Morning Digest",
+            status: "running",
+            timestamp: "2026-01-01T08:00:00.000Z",
+            progress: "Reading inbox",
+          },
+          {
+            runId: "run-2",
+            routineId: "rtn-2",
+            routineName: "Nightly Sync",
+            status: "failed",
+            startedAt: "2026-01-01T07:00:00.000Z",
+            endedAt: "2026-01-01T07:01:00.000Z",
+            failure: "Rate limited",
+          },
+        ],
+      }),
+    ).toEqual({
+      kind: "routine-run",
+      runs: [
+        {
+          runId: "run-1",
+          routineId: "rtn-1",
+          routineName: "Morning Digest",
+          status: "running",
+          startedAt: "2026-01-01T08:00:00.000Z",
+          progress: "Reading inbox",
+        },
+        {
+          runId: "run-2",
+          routineId: "rtn-2",
+          routineName: "Nightly Sync",
+          status: "failed",
+          startedAt: "2026-01-01T07:00:00.000Z",
+          endedAt: "2026-01-01T07:01:00.000Z",
+          failure: "Rate limited",
+        },
+      ],
+    });
+
+    expect(
+      normalizeOpenBotCardPayload({
+        kind: "feedback-sent",
+        title: "Voice notes stutter on Bluetooth",
+        number: 412,
+        url: "https://github.com/openbot-hub/openbot/issues/412",
+        withdrawn: false,
+      }),
+    ).toEqual({
+      kind: "feedback-sent",
+      title: "Voice notes stutter on Bluetooth",
+      number: 412,
+      url: "https://github.com/openbot-hub/openbot/issues/412",
+      withdrawn: false,
+    });
+
+    expect(
+      normalizeOpenBotCardPayload({
+        kind: "video-generation",
+        status: "generating",
+        aspectRatio: "landscape",
+        resolution: "1280x720",
+        durationSeconds: 8,
+        prompt: "Ocean waves at dusk",
+        attachment: { id: "att-1", name: "waves.mp4" },
+      }),
+    ).toEqual({
+      kind: "inline-media",
+      mediaKind: "video",
+      status: "generating",
+      aspectRatio: "landscape",
+      resolution: "1280x720",
+      durationSeconds: 8,
+      prompt: "Ocean waves at dusk",
+      title: "waves.mp4",
+      attachmentId: "att-1",
+    });
+
+    expect(mediaRatioValue("portrait", "image")).toBe("4 / 5");
+    expect(mediaRatioValue("portrait", "video")).toBe("9 / 16");
+    expect(mediaRatioValue("landscape", "video")).toBe("16 / 9");
+  });
+
+  it("preserves tabs and leading/repeated spaces in keptSpaces", () => {
+    expect(keptSpaces("  hello  world")).toBe("\u00a0\u00a0hello\u00a0 world");
+    expect(keptSpaces("\t  hello")).toBe("\u00a0\u00a0\u00a0\u00a0\u00a0 hello");
+  });
+
+  it("tracks 30-minute per-device agent requests", () => {
+    const store = new Map<string, string>();
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        localStorage: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => {
+            store.set(k, v);
+          },
+          removeItem: (k: string) => {
+            store.delete(k);
+          },
+        },
+      },
+    });
+    try {
+      clearAgentRequests();
+      const t0 = 1_000_000;
+      noteAgentRequest("srv-1", "bot-a", t0);
+      expect(agentAskedHere("srv-1", "bot-a", t0 + 1_000)).toBe(true);
+      expect(agentAskedHere("srv-1", "bot-b", t0 + 1_000)).toBe(false);
+      expect(agentAskedHere("srv-1", "bot-a", t0 + AGENT_REQUEST_WINDOW_MS + 1)).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, "window", { configurable: true, value: prevWindow });
+    }
+  });
+
+  it("deduplicates answered and in-flight prompts across reconnects", () => {
+    useAnsweredPromptsStore.getState().reset();
+    const { setSubmitted, setPresented } = useAnsweredPromptsStore.getState();
+
+    const p1 = { agentId: "bot-1", threadId: "th-1", turnId: "t-1", requestId: "req-1" };
+    const p2 = { agentId: "bot-1", threadId: "th-1", turnId: "t-2", requestId: "req-2" };
+
+    markPromptSubmitted((update) => setSubmitted("env-1", update), p1);
+    const afterSubmit = useAnsweredPromptsStore.getState();
+    const markers1 = {
+      presentedPromptResolutions: afterSubmit.presentedByServer["env-1"] ?? {},
+      submittedPromptRequests: afterSubmit.submittedByServer["env-1"] ?? {},
+    };
+    expect(isPromptSuppressed(p1, markers1)).toBe(true);
+    expect(isPromptSuppressed(p2, markers1)).toBe(false);
+    expect(filterDedupedPrompts([p1, p2], markers1)).toEqual([p2]);
+
+    markPromptPresented((update) => setPresented("env-1", update), p2);
+    const afterPresent = useAnsweredPromptsStore.getState();
+    const markers2 = {
+      presentedPromptResolutions: afterPresent.presentedByServer["env-1"] ?? {},
+      submittedPromptRequests: afterPresent.submittedByServer["env-1"] ?? {},
+    };
+    expect(filterDedupedPrompts([p1, p2], markers2)).toEqual([]);
+  });
+
+  it("prioritizes sidebar machine vs storage alert cards matching OpenBot", () => {
+    const envId = EnvironmentId.make("env-host");
+    const snapshot: HostResourcesSnapshot = {
+      sampledAt: 1_700_000_000_000,
+      cpuUtilization: 0.98,
+      cpuCount: 8,
+      availableMemoryBytes: 2 * 1024 ** 3,
+      totalMemoryBytes: 16 * 1024 ** 3,
+      diskFreeBytes: 500 * 1024 ** 2,
+      diskTotalBytes: 100 * 1024 ** 3,
+    };
+
+    const thresholds = { diskPercent: 85, memoryPercent: 90, cpuPercent: 95 };
+    const machine = computeMachineAlert(envId, snapshot, thresholds);
+    const storage = computeStorageAlert(envId, snapshot, true);
+    expect(machine?.metric).toBe("disk");
+    expect(machine?.critical).toBe(true);
+    expect(storage?.level).toBe("full");
+    // Disk machine alert takes precedence over storage alert.
+    expect(selectSidebarAlertCard(machine, storage)?.kind).toBe("machine");
+
+    const cpuOnlyMachine = computeMachineAlert(
+      envId,
+      {
+        ...snapshot,
+        diskFreeBytes: 50 * 1024 ** 3,
+      },
+      thresholds,
+    );
+    expect(cpuOnlyMachine?.metric).toBe("cpu");
+    // Full storage alert takes precedence over non-disk machine alert.
+    expect(selectSidebarAlertCard(cpuOnlyMachine, storage)?.kind).toBe("storage");
   });
 });

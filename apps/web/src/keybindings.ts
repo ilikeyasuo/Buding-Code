@@ -741,3 +741,238 @@ export function terminalNavigationShortcutData(
 
   return null;
 }
+
+export const OPENBOT_NAVIGATION_SHORTCUT_COMMANDS = [
+  "openbot.newBot",
+  "openbot.showShortcuts",
+  "openbot.stopAllAgents",
+  "openbot.focusComposer",
+  "openbot.previousBot",
+  "openbot.nextBot",
+] as const;
+
+export type OpenBotNavigationShortcutCommand =
+  (typeof OPENBOT_NAVIGATION_SHORTCUT_COMMANDS)[number];
+
+export const OPENBOT_DEFAULT_SHORTCUTS: Readonly<
+  Record<OpenBotNavigationShortcutCommand, KeybindingShortcut>
+> = {
+  "openbot.newBot": {
+    key: "e",
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: true,
+    altKey: false,
+    modKey: true,
+  },
+  "openbot.showShortcuts": {
+    key: "/",
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    modKey: true,
+  },
+  "openbot.stopAllAgents": {
+    key: ".",
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    modKey: true,
+  },
+  "openbot.focusComposer": {
+    key: "escape",
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: true,
+    altKey: false,
+    modKey: false,
+  },
+  "openbot.previousBot": {
+    key: "arrowup",
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: true,
+    modKey: true,
+  },
+  "openbot.nextBot": {
+    key: "arrowdown",
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: true,
+    modKey: true,
+  },
+};
+
+export function formatModShortcutLabel(key: string, platform = navigator.platform): string {
+  return formatShortcutLabel(
+    {
+      key,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      modKey: true,
+    },
+    platform,
+  );
+}
+
+export function formatOpenBotHistoryShortcutLabel(
+  direction: "back" | "forward",
+  keybindings: ResolvedKeybindingsConfig,
+  platform = navigator.platform,
+): string {
+  const command = direction === "back" ? "navigation.back" : "navigation.forward";
+  const configured = shortcutLabelForCommand(keybindings, command, platform);
+  if (configured) return configured;
+  if (isMacPlatform(platform)) {
+    return formatModShortcutLabel(direction === "back" ? "[" : "]", platform);
+  }
+  return formatShortcutLabel(
+    {
+      key: direction === "back" ? "arrowleft" : "arrowright",
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: true,
+      modKey: false,
+    },
+    platform,
+  );
+}
+
+const OPENBOT_DIGIT_CODE_RE = /^(?:Digit|Numpad)([1-9])$/u;
+
+function openBotDigitCodeIndex(event: Pick<ShortcutEventLike, "code">): number | null {
+  const match = event.code ? OPENBOT_DIGIT_CODE_RE.exec(event.code) : null;
+  if (!match) return null;
+  return Number.parseInt(match[1]!, 10) - 1;
+}
+
+function isPrimaryModActive(
+  event: Pick<ShortcutEventLike, "metaKey" | "ctrlKey">,
+  platform: string,
+): boolean {
+  return isMacPlatform(platform)
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey && !event.metaKey;
+}
+
+function matchesOpenBotShortcutCommand(
+  event: ShortcutEventLike,
+  keybindings: ResolvedKeybindingsConfig,
+  command: OpenBotNavigationShortcutCommand,
+  options?: ShortcutMatchOptions,
+): boolean {
+  const platform = resolvePlatform(options);
+  const configured = keybindings.some((binding) => (binding.command as string) === command);
+  if (configured) {
+    return (
+      (resolveShortcutCommand(event, keybindings, {
+        ...options,
+        matchCommand: (candidate) => (candidate as string) === command,
+      }) as string | null) === command
+    );
+  }
+  const { matches } = createKeybindingShortcutMatcher(
+    event,
+    platform,
+    options?.keyboardLayoutMap ?? getKeyboardLayoutMap(),
+  );
+  return matches(OPENBOT_DEFAULT_SHORTCUTS[command]);
+}
+
+export function isOpenBotNewBotShortcut(
+  event: ShortcutEventLike,
+  keybindings: ResolvedKeybindingsConfig,
+  options?: ShortcutMatchOptions,
+): boolean {
+  return matchesOpenBotShortcutCommand(event, keybindings, "openbot.newBot", options);
+}
+
+export function isOpenBotShowShortcutsShortcut(
+  event: ShortcutEventLike,
+  keybindings: ResolvedKeybindingsConfig,
+  options?: ShortcutMatchOptions,
+): boolean {
+  return matchesOpenBotShortcutCommand(event, keybindings, "openbot.showShortcuts", options);
+}
+
+export function isOpenBotStopAllAgentsShortcut(
+  event: ShortcutEventLike,
+  keybindings: ResolvedKeybindingsConfig,
+  options?: ShortcutMatchOptions,
+): boolean {
+  return matchesOpenBotShortcutCommand(event, keybindings, "openbot.stopAllAgents", options);
+}
+
+export function isOpenBotFocusComposerShortcut(
+  event: ShortcutEventLike,
+  keybindings: ResolvedKeybindingsConfig,
+  options?: ShortcutMatchOptions,
+): boolean {
+  return matchesOpenBotShortcutCommand(event, keybindings, "openbot.focusComposer", options);
+}
+
+export function openBotNeighborDirectionFromShortcut(
+  event: ShortcutEventLike,
+  keybindings: ResolvedKeybindingsConfig,
+  options?: ShortcutMatchOptions,
+): -1 | 1 | null {
+  if (matchesOpenBotShortcutCommand(event, keybindings, "openbot.previousBot", options)) {
+    return -1;
+  }
+  if (matchesOpenBotShortcutCommand(event, keybindings, "openbot.nextBot", options)) {
+    return 1;
+  }
+  return null;
+}
+
+export function openBotHistoryDirectionFromShortcut(
+  event: ShortcutEventLike,
+  keybindings: ResolvedKeybindingsConfig,
+  options?: ShortcutMatchOptions,
+): -1 | 1 | null {
+  const command = resolveShortcutCommand(event, keybindings, {
+    ...options,
+    matchCommand: (candidate) =>
+      candidate === "navigation.back" || candidate === "navigation.forward",
+  });
+  if (command === "navigation.back") return -1;
+  if (command === "navigation.forward") return 1;
+  const platform = resolvePlatform(options);
+  if (isMacPlatform(platform)) {
+    if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return null;
+    if (event.code === "BracketLeft" || event.key === "[") return -1;
+    if (event.code === "BracketRight" || event.key === "]") return 1;
+    return null;
+  }
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+  if (event.code === "ArrowLeft" || event.key === "ArrowLeft") return -1;
+  if (event.code === "ArrowRight" || event.key === "ArrowRight") return 1;
+  return null;
+}
+
+export function openBotDigitShortcutIndex(
+  event: ShortcutEventLike,
+  platform = navigator.platform,
+): number | null {
+  if (event.altKey || event.shiftKey || !isPrimaryModActive(event, platform)) return null;
+  return openBotDigitCodeIndex(event);
+}
+
+export function openBotServerSwitchShortcutIndex(
+  event: ShortcutEventLike,
+  platform = navigator.platform,
+): number | null {
+  if (isMacPlatform(platform)) {
+    if (!event.metaKey || !event.ctrlKey || event.altKey || event.shiftKey) return null;
+  } else {
+    if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return null;
+  }
+  return openBotDigitCodeIndex(event);
+}

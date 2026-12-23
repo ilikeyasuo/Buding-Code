@@ -18,6 +18,15 @@ import {
   updateActiveBackgroundTrayComputerUse,
 } from "./BackgroundTray.ts";
 import { applyMacPanelBehaviors } from "./BotPanelLevel.ts";
+import {
+  chooseAppTargetWindow,
+  chooseTargets,
+  type ComputerUseAgentSession,
+  type ObservedAction,
+  type ObservedPointer,
+} from "./ComputerUseTargetWindow.ts";
+import { keepOverlayOnAllHyprlandWorkspaces } from "./LinuxHyprlandOverlay.ts";
+import { WindowsTopmostKeeper } from "./WindowsTopmostKeeper.ts";
 
 export type { ComputerUseTraySession };
 
@@ -708,6 +717,7 @@ function createComputerUseHighlightWindow(
     });
   } else if (platform === "linux") {
     window.setVisibleOnAllWorkspaces(true);
+    keepOverlayOnAllHyprlandWorkspaces(window, process.env, platform);
   }
   window.setIgnoreMouseEvents(true);
   window.webContents.setZoomMode("isolated");
@@ -1035,6 +1045,9 @@ export interface ComputerUseOverlayState {
   readonly targetApp: string | null;
   readonly bounds?: Electron.Rectangle | null;
   readonly sessions?: readonly ComputerUseTraySession[];
+  readonly action?: ObservedAction | null;
+  readonly pointer?: ObservedPointer | null;
+  readonly agentSessions?: readonly ComputerUseAgentSession[];
 }
 
 export function installComputerUseOverlay(main: Electron.BrowserWindow, platform: NodeJS.Platform) {
@@ -1043,11 +1056,19 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
     targetApp: null,
     bounds: null,
     sessions: [],
+    action: null,
+    pointer: null,
+    agentSessions: [],
   };
+  const topmostKeeper = platform === "win32" ? new WindowsTopmostKeeper() : null;
 
   const highlight = new ComputerUseHighlightController<Electron.BrowserWindow>({
     pollIntervalMs: TARGET_BOUNDS_POLL_INTERVAL_MS,
-    createWindow: (bounds) => createComputerUseHighlightWindow(bounds, platform),
+    createWindow: (bounds) => {
+      const window = createComputerUseHighlightWindow(bounds, platform);
+      topmostKeeper?.keep(window);
+      return window;
+    },
     loadWindow: (window) => window.loadURL(OVERLAY_DATA_URL),
     place: (window, placements) => {
       if (window.isDestroyed()) return;
@@ -1064,7 +1085,7 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
         bounds: display.bounds,
       })),
     idle: () => !current.active,
-    readTargets: Effect.fn("ComputerUseOverlay.readTargets")(function* () {
+    readTargets: Effect.fn("ComputerUseOverlay.readTargets")(function* (previous) {
       if (!current.active) return [];
       const label = current.targetApp?.trim() || "";
       const activeCursorName = current.sessions?.[0]?.name ?? null;
@@ -1085,44 +1106,88 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
           },
         ];
       }
-      if (label) {
+      const hasAgentSessions = (current.agentSessions?.length ?? 0) > 0;
+      if (label || hasAgentSessions || current.action || current.pointer) {
         const visibleWindows =
           platform === "darwin"
             ? yield* readMacVisibleWindows()
             : platform === "win32"
               ? yield* readWin32VisibleWindows()
               : yield* readLinuxVisibleWindows();
-        const lowerLabel = label.toLowerCase();
-        const matchedWindows = visibleWindows.filter(
-          (win) =>
-            win.pid !== process.pid &&
-            (win.appName.toLowerCase() === lowerLabel ||
-              win.appName.toLowerCase().includes(lowerLabel) ||
-              win.title.toLowerCase().includes(lowerLabel)),
-        );
-        if (matchedWindows.length > 0) {
-          const primaryTarget = matchedWindows[0]!;
-          const covered = computeCoveredAreas(primaryTarget, visibleWindows, process.pid);
+        const driverWindows = visibleWindows.map((win) => ({
+          ...win,
+          onScreen: true,
+          onCurrentSpace: true,
+        }));
+        if (hasAgentSessions) {
+          const payload = {
+            windows: driverWindows.map((win) => ({
+              window_id: win.windowId,
+              pid: win.pid,
+              app_name: win.appName,
+              title: win.title,
+              bounds: win.bounds,
+              z_index: win.zIndex,
+              is_on_screen: win.onScreen,
+              on_current_space: win.onCurrentSpace,
+            })),
+          };
+          const now = yield* Clock.currentTimeMillis;
+          const tracked = chooseTargets({
+            windows: payload,
+            sessions: current.agentSessions ?? [],
+            ownPid: process.pid,
+            previous,
+            now,
+          });
+          if (tracked.length > 0) {
+            return tracked.map((entry) => {
+              const sessionName =
+                current.agentSessions?.find((session) => session.agentId === entry.agentId)
+                  ?.agentName ??
+                current.sessions?.find((session) => session.agentId === entry.agentId)?.name ??
+                activeCursorName;
+              return {
+                id: entry.agentId,
+                target: entry.target,
+                cursor: entry.pointer ?? cursor,
+                cursorName: sessionName,
+              };
+            });
+          }
+        }
+        const key = label ? `app:${label}` : "target-window";
+        const previousTarget =
+          previous.get(key) ??
+          [...previous.entries()].find(([entryId]) => entryId.startsWith(`${key}:`))?.[1] ??
+          null;
+        const resolvedTarget = chooseAppTargetWindow({
+          windows: driverWindows,
+          targetApp: label,
+          ownPid: process.pid,
+          previous: previousTarget,
+          action: current.action ?? null,
+          pointer: current.pointer ?? null,
+        });
+        if (resolvedTarget) {
           return [
             {
-              id: `app:${label}:${primaryTarget.windowId}`,
+              id: key,
               target: {
-                windowId: primaryTarget.windowId,
-                title: primaryTarget.title || primaryTarget.appName || label,
-                bounds: primaryTarget.bounds,
-                covered,
+                ...resolvedTarget,
+                title: resolvedTarget.title || label,
               },
               cursor,
               cursorName: activeCursorName,
             },
           ];
         }
-        if (platform === "darwin") {
+        if (label && platform === "darwin") {
           const resolved = yield* readMacAppWindowBounds(label);
           if (resolved) {
             return [
               {
-                id: `app:${label}`,
+                id: key,
                 target: {
                   windowId: 1,
                   title: label,
@@ -1238,6 +1303,9 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
       targetApp: next.targetApp,
       bounds: next.bounds ?? null,
       sessions: next.sessions ?? [],
+      action: next.action ?? null,
+      pointer: next.pointer ?? null,
+      agentSessions: next.agentSessions ?? [],
     };
     syncDisplaySleepBlocker(current.active);
     syncTray();
@@ -1250,8 +1318,17 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
   }
 
   function destroy(): void {
-    current = { active: false, targetApp: null, bounds: null, sessions: [] };
+    current = {
+      active: false,
+      targetApp: null,
+      bounds: null,
+      sessions: [],
+      action: null,
+      pointer: null,
+      agentSessions: [],
+    };
     unsubscribeLocale();
+    topmostKeeper?.dispose();
     syncDisplaySleepBlocker(false);
     highlight.destroy();
     updateActiveBackgroundTrayComputerUse({

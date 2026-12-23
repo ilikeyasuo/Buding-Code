@@ -23,7 +23,10 @@ import { Plural, T, useGT, useLocale, Var } from "gt-react";
 import {
   ChevronRightIcon,
   CornerUpLeftIcon,
+  HashIcon,
   LayersIcon,
+  MailIcon,
+  MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
   RouteIcon,
@@ -63,6 +66,8 @@ import {
   OpenBotMessageCards,
   useOpenBotMessageCardHandlers,
 } from "../chat/openbot/OpenBotMessageCards";
+import { useOpenBotCompactMessageActions } from "../chat/openbot/openbotPreferenceReader";
+import { useSelectionCopy } from "../chat/openbot/selectionCopy";
 import {
   extractOpenBotCardsFromToolResults,
   parseOpenBotMessageCards,
@@ -72,6 +77,7 @@ import { useBotDirectMessages } from "../sidebar/botDirectMessages";
 import { Badge } from "../ui/badge";
 import { runStatusVariant, useRunStatusLabel } from "./ChannelRoutines";
 import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
@@ -92,6 +98,8 @@ import {
 export interface ChannelTimelineActions {
   readonly onReply: (entry: OpenBotChannelMessage) => void;
   readonly onDelete: (entry: OpenBotChannelMessage) => void;
+  readonly onMarkUnread?: ((entry: OpenBotChannelMessage) => void) | undefined;
+  readonly onSendToChannel?: ((text: string) => void) | undefined;
   readonly onJumpToMessage?: (messageId: string, fromMessageId?: string) => void;
   readonly onSendReply?: (text: string, replyToMessageId?: string) => Promise<boolean>;
   readonly onInsertQuote?: (text: string) => void;
@@ -444,6 +452,7 @@ const ChannelTimelineRow = memo(function ChannelTimelineRow(props: ChannelTimeli
 }, areChannelTimelineRowPropsEqual);
 
 export const ChannelTimeline = memo(function ChannelTimeline(props: ChannelTimelineProps) {
+  useSelectionCopy();
   const { rows, bots, environmentId } = props;
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const canSend = useAtomValue(
@@ -821,6 +830,7 @@ function MessageRow(props: {
   readonly actions: ChannelTimelineActions;
 }) {
   const gt = useGT();
+  const compactActions = useOpenBotCompactMessageActions();
   const { copyToClipboard } = useCopyToClipboard({
     onCopy: () => toastManager.add({ type: "success", title: gt`Copied` }),
   });
@@ -889,6 +899,12 @@ function MessageRow(props: {
   const canJumpToBotDm = entry.author.kind === "agent" && bot !== undefined;
 
   const canReactOrPin = !props.archived && !streaming && props.canSend;
+  const canMarkUnread = !props.archived && !streaming && props.actions.onMarkUnread !== undefined;
+  const canSendToChannel =
+    !props.archived &&
+    !streaming &&
+    copyText.length > 0 &&
+    props.actions.onSendToChannel !== undefined;
   const handleTogglePin = () => {
     if (!canReactOrPin) return;
     setPinned(
@@ -920,7 +936,9 @@ function MessageRow(props: {
     if (event.defaultPrevented || isPending) return;
     const api = readLocalApi();
     if (!api) return;
-    const items: ContextMenuItem<"reply" | "pin" | "copy" | "open-dm" | "delete">[] = [];
+    const items: ContextMenuItem<
+      "reply" | "pin" | "mark-unread" | "send-to-channel" | "copy" | "open-dm" | "delete"
+    >[] = [];
     if (canReply) {
       items.push({ id: "reply", label: gt`Reply`, icon: "message-square-plus" });
     }
@@ -930,6 +948,12 @@ function MessageRow(props: {
         label: isPinned ? gt`Unpin message` : gt`Pin message`,
         icon: "pin",
       });
+    }
+    if (canMarkUnread) {
+      items.push({ id: "mark-unread", label: gt`Mark unread from here`, icon: "mail" });
+    }
+    if (canSendToChannel) {
+      items.push({ id: "send-to-channel", label: gt`Send to channel`, icon: "hash" });
     }
     if (copyText.length > 0) {
       items.push({ id: "copy", label: gt`Copy text`, icon: "copy" });
@@ -967,6 +991,12 @@ function MessageRow(props: {
       case "pin":
         handleTogglePin();
         return;
+      case "mark-unread":
+        props.actions.onMarkUnread?.(entry);
+        return;
+      case "send-to-channel":
+        props.actions.onSendToChannel?.(copyText);
+        return;
       case "copy":
         copyToClipboard(copyText);
         return;
@@ -979,8 +1009,54 @@ function MessageRow(props: {
     }
   };
 
+  const reactionPopover = canReactOrPin ? (
+    <Popover open={reactionOpen} onOpenChange={setReactionOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`React to message`}
+            title={gt`React to message`}
+          />
+        }
+      >
+        <SmilePlusIcon aria-hidden />
+      </PopoverTrigger>
+      <PopoverPopup className="w-fit">
+        <PopoverTitle className="sr-only">
+          <T>React to message</T>
+        </PopoverTitle>
+        <div className="grid grid-cols-7 gap-1">
+          {OPENBOT_MESSAGE_REACTIONS.map((emoji) => (
+            <Button
+              key={emoji}
+              size="icon-sm"
+              variant={currentReaction === emoji ? "secondary" : "ghost"}
+              aria-pressed={currentReaction === emoji}
+              aria-label={gt`React with ${{ emoji }}`}
+              onClick={() => handlePickReaction(emoji)}
+            >
+              {emoji}
+            </Button>
+          ))}
+        </div>
+      </PopoverPopup>
+    </Popover>
+  ) : null;
+
+  const hasSecondaryMenuItems = canReactOrPin || canMarkUnread || canSendToChannel || canDelete;
+
   const tools = isPending ? null : (
-    <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+    <div
+      data-compact-message-actions={compactActions ? "true" : "false"}
+      className={cn(
+        "flex items-center gap-0.5 transition-opacity",
+        compactActions
+          ? "opacity-0 group-hover/message:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100"
+          : "opacity-100",
+      )}
+    >
       {canReply ? (
         <Button
           size="icon-xs"
@@ -991,69 +1067,116 @@ function MessageRow(props: {
           <CornerUpLeftIcon aria-hidden />
         </Button>
       ) : null}
-      {canReactOrPin ? (
+      {compactActions ? (
         <>
-          <Button
-            size="icon-xs"
-            variant={isPinned ? "secondary" : "ghost"}
-            aria-pressed={isPinned}
-            aria-label={isPinned ? gt`Unpin message` : gt`Pin message`}
-            title={isPinned ? gt`Unpin message` : gt`Pin message`}
-            onClick={handleTogglePin}
-          >
-            {isPinned ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
-          </Button>
-          <Popover open={reactionOpen} onOpenChange={setReactionOpen}>
-            <PopoverTrigger
-              render={
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label={gt`React to message`}
-                  title={gt`React to message`}
-                />
-              }
-            >
-              <SmilePlusIcon aria-hidden />
-            </PopoverTrigger>
-            <PopoverPopup className="w-fit">
-              <PopoverTitle className="sr-only">
-                <T>React to message</T>
-              </PopoverTitle>
-              <div className="grid grid-cols-7 gap-1">
-                {OPENBOT_MESSAGE_REACTIONS.map((emoji) => (
+          {reactionPopover}
+          {entry.author.kind == "agent" && !streaming && message.text.trim().length > 0 ? (
+            <ReadAloudButton id={channelReadAloudId(entry)} text={message.text} />
+          ) : null}
+          {copyText.length > 0 ? (
+            <MessageCopyButton text={copyText} size="icon-xs" variant="ghost" />
+          ) : null}
+          {hasSecondaryMenuItems ? (
+            <Menu>
+              <MenuTrigger
+                render={
                   <Button
-                    key={emoji}
-                    size="icon-sm"
-                    variant={currentReaction === emoji ? "secondary" : "ghost"}
-                    aria-pressed={currentReaction === emoji}
-                    aria-label={gt`React with ${{ emoji }}`}
-                    onClick={() => handlePickReaction(emoji)}
-                  >
-                    {emoji}
-                  </Button>
-                ))}
-              </div>
-            </PopoverPopup>
-          </Popover>
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={gt`More message actions`}
+                    title={gt`More message actions`}
+                  />
+                }
+              >
+                <MoreHorizontalIcon aria-hidden />
+              </MenuTrigger>
+              <MenuPopup align={own ? "end" : "start"}>
+                {canReactOrPin ? (
+                  <MenuItem onClick={handleTogglePin}>
+                    {isPinned ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
+                    {isPinned ? <T>Unpin message</T> : <T>Pin message</T>}
+                  </MenuItem>
+                ) : null}
+                {canMarkUnread ? (
+                  <MenuItem onClick={() => props.actions.onMarkUnread?.(entry)}>
+                    <MailIcon aria-hidden />
+                    <T>Mark unread from here</T>
+                  </MenuItem>
+                ) : null}
+                {canSendToChannel ? (
+                  <MenuItem onClick={() => props.actions.onSendToChannel?.(copyText)}>
+                    <HashIcon aria-hidden />
+                    <T>Send to channel</T>
+                  </MenuItem>
+                ) : null}
+                {canDelete ? (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem variant="destructive" onClick={() => props.actions.onDelete(entry)}>
+                      <Trash2Icon aria-hidden />
+                      <T>Delete message</T>
+                    </MenuItem>
+                  </>
+                ) : null}
+              </MenuPopup>
+            </Menu>
+          ) : null}
         </>
-      ) : null}
-      {entry.author.kind == "agent" && !streaming && message.text.trim().length > 0 ? (
-        <ReadAloudButton id={channelReadAloudId(entry)} text={message.text} />
-      ) : null}
-      {copyText.length > 0 ? (
-        <MessageCopyButton text={copyText} size="icon-xs" variant="ghost" />
-      ) : null}
-      {canDelete ? (
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label={gt`Delete message`}
-          onClick={() => props.actions.onDelete(entry)}
-        >
-          <Trash2Icon aria-hidden />
-        </Button>
-      ) : null}
+      ) : (
+        <>
+          {canReactOrPin ? (
+            <Button
+              size="icon-xs"
+              variant={isPinned ? "secondary" : "ghost"}
+              aria-pressed={isPinned}
+              aria-label={isPinned ? gt`Unpin message` : gt`Pin message`}
+              title={isPinned ? gt`Unpin message` : gt`Pin message`}
+              onClick={handleTogglePin}
+            >
+              {isPinned ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
+            </Button>
+          ) : null}
+          {reactionPopover}
+          {canMarkUnread ? (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Mark unread from here`}
+              title={gt`Mark unread from here`}
+              onClick={() => props.actions.onMarkUnread?.(entry)}
+            >
+              <MailIcon aria-hidden />
+            </Button>
+          ) : null}
+          {canSendToChannel ? (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Send to channel`}
+              title={gt`Send to channel`}
+              onClick={() => props.actions.onSendToChannel?.(copyText)}
+            >
+              <HashIcon aria-hidden />
+            </Button>
+          ) : null}
+          {entry.author.kind == "agent" && !streaming && message.text.trim().length > 0 ? (
+            <ReadAloudButton id={channelReadAloudId(entry)} text={message.text} />
+          ) : null}
+          {copyText.length > 0 ? (
+            <MessageCopyButton text={copyText} size="icon-xs" variant="ghost" />
+          ) : null}
+          {canDelete ? (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Delete message`}
+              onClick={() => props.actions.onDelete(entry)}
+            >
+              <Trash2Icon aria-hidden />
+            </Button>
+          ) : null}
+        </>
+      )}
     </div>
   );
   const marks =
@@ -1313,6 +1436,14 @@ function MessageRow(props: {
         <div className="flex min-h-6 items-center gap-2">
           {status}
           {tools}
+          {!compactActions && continued ? (
+            <time
+              dateTime={message.createdAt}
+              className="text-xs text-muted-foreground tabular-nums"
+            >
+              {time}
+            </time>
+          ) : null}
         </div>
       </div>
     </div>

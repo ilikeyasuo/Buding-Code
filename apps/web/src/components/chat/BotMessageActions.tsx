@@ -5,9 +5,7 @@ import {
   AuthOrchestrationOperateScope,
   isOpenBotWorkThreadId,
   MessageId,
-  OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
   OPENBOT_MESSAGE_REACTIONS,
-  type EnvironmentId,
   type OpenBotBot,
   type OpenBotChannelSummary,
   type OpenBotMessageChange,
@@ -17,12 +15,13 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { waitMessages } from "@t3tools/shared/openbotRoutineSchedule";
 import {
   ClockIcon,
   HashIcon,
   MailIcon,
+  MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
   SmilePlusIcon,
@@ -47,23 +46,14 @@ import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadDetails } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { ChannelAvatar } from "../channels/ChannelAvatar";
 import { reportChannelFailure } from "../channels/ChannelDialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import {
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-} from "../ui/dialog";
-import { Input } from "../ui/input";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
-import { toastManager } from "../ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
+import { useOpenBotCompactMessageActions } from "./openbot/openbotPreferenceReader";
+import { SendToChannelDialog } from "./openbot/SendToChannelDialog";
 
 type Action = OpenBotMessageChange["change"];
 
@@ -484,176 +474,6 @@ function BotPinnedMessagesPopover({
   );
 }
 
-function SendToChannelDialog({
-  environmentId,
-  bots,
-  channels,
-  text,
-  onClose,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly bots: ReadonlyArray<OpenBotBot>;
-  readonly channels: ReadonlyArray<OpenBotChannelSummary>;
-  readonly text: string;
-  readonly onClose: () => void;
-}) {
-  const gt = useGT();
-  const send = useAtomCommand(serverEnvironment.sendOpenBotChannelMessage, {
-    reportFailure: false,
-  });
-  const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(channels[0]?.id ?? null);
-  const [sending, setSending] = useState(false);
-
-  const normalizedQuery = query.trim().toLowerCase();
-  const filtered =
-    normalizedQuery.length === 0
-      ? channels
-      : channels.filter(
-          (channel) =>
-            channel.name.toLowerCase().includes(normalizedQuery) ||
-            channel.title.toLowerCase().includes(normalizedQuery),
-        );
-  const selectedChannel =
-    filtered.find((channel) => channel.id === selectedId) ?? filtered[0] ?? null;
-
-  const submitTo = async (channel: OpenBotChannelSummary) => {
-    if (sending) return;
-    setSending(true);
-    const result = await send({
-      environmentId,
-      input: {
-        channelId: channel.id,
-        text: text.slice(0, OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH),
-        recipientAgentId: null,
-        replyToMessageId: null,
-        attachments: [],
-      },
-    });
-    setSending(false);
-    if (result._tag !== "Success") {
-      reportChannelFailure(gt`Could not send to channel.`, result);
-      return;
-    }
-    toastManager.add({
-      type: "success",
-      title: gt`Sent to #${{ channel: channel.name }}`,
-    });
-    onClose();
-  };
-
-  return (
-    <Dialog
-      open
-      onOpenChange={(next) => {
-        if (!next && !sending) onClose();
-      }}
-    >
-      <DialogPopup className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>
-            <T>Send to channel</T>
-          </DialogTitle>
-          <DialogDescription>
-            <T>Choose an active channel to post this message to.</T>
-          </DialogDescription>
-        </DialogHeader>
-        <DialogPanel>
-          <div className="grid gap-3">
-            <div className="rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-              <p className="line-clamp-4 whitespace-pre-wrap wrap-anywhere">{text}</p>
-            </div>
-            {channels.length > 5 ? (
-              <Input
-                size="sm"
-                value={query}
-                disabled={sending}
-                onChange={(event) => setQuery(event.currentTarget.value)}
-                placeholder={gt`Filter channels…`}
-                aria-label={gt`Filter channels`}
-              />
-            ) : null}
-            {filtered.length === 0 ? (
-              <p className="py-4 text-center text-sm text-muted-foreground">
-                <T>No matching channels.</T>
-              </p>
-            ) : (
-              <div
-                role="radiogroup"
-                aria-label={gt`Choose channel`}
-                className="flex max-h-64 flex-col gap-1 overflow-y-auto"
-              >
-                {filtered.map((channel) => {
-                  const selected = selectedChannel?.id === channel.id;
-                  return (
-                    <button
-                      key={channel.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      disabled={sending}
-                      onClick={() => setSelectedId(channel.id)}
-                      onDoubleClick={() => void submitTo(channel)}
-                      className={cn(
-                        "flex w-full cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none disabled:pointer-events-none disabled:opacity-60",
-                        selected
-                          ? "border-primary/50 bg-accent text-foreground"
-                          : "border-transparent hover:bg-muted/60",
-                      )}
-                    >
-                      <ChannelAvatar
-                        environmentId={environmentId}
-                        channel={channel}
-                        bots={bots}
-                        className="size-7 rounded-lg"
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-1 truncate font-medium">
-                          <HashIcon
-                            className="size-3.5 shrink-0 text-muted-foreground"
-                            aria-hidden
-                          />
-                          <span className="truncate">{channel.name}</span>
-                        </span>
-                        {channel.title.trim().length > 0 ? (
-                          <span className="block truncate text-xs text-muted-foreground">
-                            {channel.title}
-                          </span>
-                        ) : null}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </DialogPanel>
-        <DialogFooter>
-          <Button type="button" size="sm" variant="outline" disabled={sending} onClick={onClose}>
-            <T>Cancel</T>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            disabled={!selectedChannel || sending}
-            onClick={() => {
-              if (selectedChannel) void submitTo(selectedChannel);
-            }}
-          >
-            {selectedChannel ? (
-              <T>
-                Send to #<Var>{selectedChannel.name}</Var>
-              </T>
-            ) : (
-              <T>Send</T>
-            )}
-          </Button>
-        </DialogFooter>
-      </DialogPopup>
-    </Dialog>
-  );
-}
-
 function BotWaits({
   thread,
   botId,
@@ -888,6 +708,7 @@ export function BotMessageActions({
 }) {
   const gt = useGT();
   const chat = use(BotActions);
+  const compactActions = useOpenBotCompactMessageActions();
   const [open, setOpen] = useState(false);
   if (!chat || !chat.canOperate) return null;
   const messageId = MessageId.make(id);
@@ -899,8 +720,99 @@ export function BotMessageActions({
   const showSendToChannel =
     chat.canSendToChannel && chat.channels.length > 0 && trimmedText.length > 0;
 
+  const reactionPopover = (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`React to message`}
+            title={gt`React to message`}
+          />
+        }
+      >
+        <SmilePlusIcon aria-hidden />
+      </PopoverTrigger>
+      <PopoverPopup className="w-fit">
+        <PopoverTitle className="sr-only">
+          <T>React to message</T>
+        </PopoverTitle>
+        <div className="grid grid-cols-7 gap-1">
+          {OPENBOT_MESSAGE_REACTIONS.map((emoji) => (
+            <Button
+              key={emoji}
+              size="icon-sm"
+              variant={current == emoji ? "secondary" : "ghost"}
+              aria-pressed={current == emoji}
+              aria-label={gt`React with ${{ emoji }}`}
+              onClick={() => {
+                setOpen(false);
+                void chat.apply(messageId, {
+                  _tag: "reaction",
+                  emoji: current == emoji ? null : emoji,
+                });
+              }}
+            >
+              {emoji}
+            </Button>
+          ))}
+        </div>
+      </PopoverPopup>
+    </Popover>
+  );
+
+  if (compactActions) {
+    return (
+      <div className="flex items-center gap-0.5" data-compact-message-actions="true">
+        {reactionPopover}
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`More message actions`}
+                title={gt`More message actions`}
+              />
+            }
+          >
+            <MoreHorizontalIcon aria-hidden />
+          </MenuTrigger>
+          <MenuPopup align="end">
+            <MenuItem onClick={() => void chat.apply(messageId, { _tag: "pin", pinned: !pinned })}>
+              {pinned ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
+              {pinned ? <T>Unpin message</T> : <T>Pin message</T>}
+            </MenuItem>
+            {canMarkUnread ? (
+              <MenuItem onClick={() => chat.markUnread(messageId)}>
+                <MailIcon aria-hidden />
+                <T>Mark unread from here</T>
+              </MenuItem>
+            ) : null}
+            {showSendToChannel ? (
+              <MenuItem onClick={() => chat.openSendToChannel(trimmedText)}>
+                <HashIcon aria-hidden />
+                <T>Send to channel</T>
+              </MenuItem>
+            ) : null}
+            {canDelete ? (
+              <>
+                <MenuSeparator />
+                <MenuItem variant="destructive" onClick={() => void chat.deleteMessage(messageId)}>
+                  <Trash2Icon aria-hidden />
+                  <T>Delete message</T>
+                </MenuItem>
+              </>
+            ) : null}
+          </MenuPopup>
+        </Menu>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex items-center gap-0.5">
+    <div className="flex items-center gap-0.5" data-compact-message-actions="false">
       {canMarkUnread ? (
         <Button
           size="icon-xs"
@@ -933,45 +845,7 @@ export function BotMessageActions({
       >
         {pinned ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
       </Button>
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
-          render={
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={gt`React to message`}
-              title={gt`React to message`}
-            />
-          }
-        >
-          <SmilePlusIcon aria-hidden />
-        </PopoverTrigger>
-        <PopoverPopup className="w-fit">
-          <PopoverTitle className="sr-only">
-            <T>React to message</T>
-          </PopoverTitle>
-          <div className="grid grid-cols-7 gap-1">
-            {OPENBOT_MESSAGE_REACTIONS.map((emoji) => (
-              <Button
-                key={emoji}
-                size="icon-sm"
-                variant={current == emoji ? "secondary" : "ghost"}
-                aria-pressed={current == emoji}
-                aria-label={gt`React with ${{ emoji }}`}
-                onClick={() => {
-                  setOpen(false);
-                  void chat.apply(messageId, {
-                    _tag: "reaction",
-                    emoji: current == emoji ? null : emoji,
-                  });
-                }}
-              >
-                {emoji}
-              </Button>
-            ))}
-          </div>
-        </PopoverPopup>
-      </Popover>
+      {reactionPopover}
       {canDelete ? (
         <Button
           size="icon-xs"

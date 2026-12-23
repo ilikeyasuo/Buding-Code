@@ -68,7 +68,13 @@ import { BotVaultApprovalCard } from "../chat/BotVaultApprovalCard";
 import { ComposerDictationLevelPill, ComposerSpeechControls } from "../chat/ComposerSpeechButton";
 import { VoiceInputSetup } from "../chat/VoiceInputSetup";
 import { classifyComposerAttachmentFile } from "../chat/composerAttachmentFiles";
+import {
+  deriveThreadAwaitingReplies,
+  OpenBotAwaitingRepliesBar,
+  type AwaitingReplyItem,
+} from "../chat/openbot/OpenBotAwaitingReplies";
 import { OpenBotQueueBar } from "../chat/openbot/OpenBotQueueBar";
+import { OpenBotSafeModeBanner } from "../sidebar/OpenBotSafeModeBanner";
 import { useBotDirectMessages } from "../sidebar/botDirectMessages";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -255,6 +261,8 @@ function roleLabel(role: OpenBotAgentTaskMessage["role"], gt: ReturnType<typeof 
 function TaskThreadExpanded({
   environmentId,
   task,
+  allTasks,
+  bots,
   bot,
   canOperate,
   busy,
@@ -265,9 +273,12 @@ function TaskThreadExpanded({
   onLoadMessages,
   onSendMessage,
   onBranchMessage,
+  onStopAwaitingTask,
 }: {
   readonly environmentId: EnvironmentId;
   readonly task: OpenBotAgentTask;
+  readonly allTasks: ReadonlyArray<OpenBotAgentTask>;
+  readonly bots: ReadonlyArray<OpenBotBot>;
   readonly bot: OpenBotBot | null;
   readonly canOperate: boolean;
   readonly busy: boolean;
@@ -285,12 +296,19 @@ function TaskThreadExpanded({
     task: OpenBotAgentTask,
     message: OpenBotAgentTaskMessage,
   ) => Promise<void>;
+  readonly onStopAwaitingTask: (targetTaskId: string) => Promise<void>;
 }) {
   const gt = useGT();
   const m = useMessages();
 
   const [derivedWorkThreadId, setDerivedWorkThreadId] = useState<ThreadId | null>(null);
   const [stagedFiles, setStagedFiles] = useState<readonly StagedAttachment[]>([]);
+  const [dismissedAwaitingIds, setDismissedAwaitingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [stoppingAwaitingIds, setStoppingAwaitingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -566,6 +584,38 @@ function TaskThreadExpanded({
           <BotMobileBridgeCard environmentId={environmentId} agentIds={[task.agentId]} />
         </div>
       ) : null}
+
+      {(() => {
+        const allAwaiting = deriveThreadAwaitingReplies({
+          task,
+          allTasks,
+          bots,
+          fallbackName: gt`Bot`,
+          readsNextLabel: gt`${{ name: bot?.name ?? task.agentId }} reads it next`,
+        });
+        const visibleAwaiting = allAwaiting.filter((item) => !dismissedAwaitingIds.has(item.id));
+        if (visibleAwaiting.length === 0) return null;
+        const handleStopAwaiting = async (item: AwaitingReplyItem) => {
+          if (item.stopTarget?.kind !== "task") return;
+          setStoppingAwaitingIds((prev) => new Set([...prev, item.id]));
+          await onStopAwaitingTask(item.stopTarget.taskId).finally(() => {
+            setStoppingAwaitingIds((prev) => {
+              const next = new Set(prev);
+              next.delete(item.id);
+              return next;
+            });
+          });
+        };
+        return (
+          <OpenBotAwaitingRepliesBar
+            environmentId={environmentId}
+            items={visibleAwaiting}
+            stoppingIds={stoppingAwaitingIds}
+            onStop={canOperate ? (item) => void handleStopAwaiting(item) : undefined}
+            onDismiss={() => setDismissedAwaitingIds(new Set(allAwaiting.map((item) => item.id)))}
+          />
+        );
+      })()}
 
       {task.queuedCount > 0 ? (
         <OpenBotQueueBar
@@ -1573,6 +1623,8 @@ export function AgentTasksPanel({
           <TaskThreadExpanded
             environmentId={environmentId}
             task={task}
+            allTasks={tasks}
+            bots={bots}
             bot={bot}
             canOperate={canOperate}
             busy={busy}
@@ -1585,6 +1637,12 @@ export function AgentTasksPanel({
             onLoadMessages={loadThreadMessages}
             onSendMessage={handleSendMessage}
             onBranchMessage={handleBranchMessage}
+            onStopAwaitingTask={async (targetTaskId) => {
+              const childTask = tasks.find((entry) => entry.id === targetTaskId);
+              if (childTask) {
+                await handleLifecycleAction(childTask, "stop");
+              }
+            }}
           />
         ) : null}
       </li>
@@ -1593,6 +1651,7 @@ export function AgentTasksPanel({
 
   return (
     <section className="space-y-4">
+      <OpenBotSafeModeBanner environmentId={environmentId} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         {showHeading ? (
           <div className="space-y-0.5">

@@ -32,9 +32,12 @@ export interface QuitShortcutOptions {
   readonly quit: () => void;
 }
 
-export function makeQuitShortcutHandler(
-  options: QuitShortcutOptions,
-): (event: { preventDefault: () => void }, input: QuitHoldKeyInput) => void {
+export interface QuitShortcutHandler {
+  (event: { preventDefault: () => void }, input: QuitHoldKeyInput): void;
+  readonly handleBlur: () => void;
+}
+
+export function makeQuitShortcutHandler(options: QuitShortcutOptions): QuitShortcutHandler {
   const modifierKey = options.platform === "darwin" ? "meta" : "control";
   let watchdog: NodeJS.Timeout | undefined;
   let holding = false;
@@ -90,7 +93,7 @@ export function makeQuitShortcutHandler(
     watchdog = setTimeout(quitNow, quietPeriodMs);
   };
 
-  return (event, input) => {
+  const handleInput = (event: { preventDefault: () => void }, input: QuitHoldKeyInput) => {
     const key = input.key.toLowerCase();
     // A non-Latin letter falls back to its physical key, as the menu's quit accelerator does.
     // Punctuation on the Q key (Dvorak's ') does not.
@@ -216,4 +219,14 @@ export function makeQuitShortcutHandler(
       },
     );
   };
+
+  return Object.assign(handleInput, {
+    handleBlur: () => {
+      if (quitOnRelease) {
+        quitNow();
+        return;
+      }
+      if (holding || notified) release();
+    },
+  });
 }

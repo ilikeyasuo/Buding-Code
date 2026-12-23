@@ -11,22 +11,37 @@ import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
+  BellIcon,
+  BookOpenIcon,
   BotIcon,
   CalendarClockIcon,
+  CpuIcon,
   FileTextIcon,
   FolderOpenIcon,
+  GlobeIcon,
+  HardDriveIcon,
   HashIcon,
+  InfoIcon,
   KeyRoundIcon,
+  KeyboardIcon,
   LayoutDashboardIcon,
   ListTodoIcon,
   LoaderCircleIcon,
   MailIcon,
   MessageSquareIcon,
+  MicIcon,
+  MonitorSmartphoneIcon,
+  PaletteIcon,
   PaperclipIcon,
+  PlugIcon,
+  PlusIcon,
   SearchIcon,
+  SettingsIcon,
+  ShieldIcon,
   StoreIcon,
   UsersIcon,
   WorkflowIcon,
+  WrenchIcon,
   XIcon,
   ZapIcon,
 } from "lucide-react";
@@ -38,12 +53,14 @@ import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { openBotDialog } from "../BotDialog";
 import { useOpenBotMessage } from "../chat/citationProcedure";
 import { useBotDirectMessages } from "../sidebar/botDirectMessages";
 import {
   type OpenBotWorkspaceModal,
   openOpenBotWorkspaceModal,
 } from "../sidebar/OpenBotWorkspaceModalsHost";
+import { openChannelDialog } from "./ChannelDialog";
 import { requestChannelMessageJump } from "./channelMessageJumpStore";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -99,9 +116,22 @@ type ExtendedSearchHit =
       readonly snippet: string;
       readonly createdAt: string;
       readonly source: "openbot-routine" | "scheduled-task";
+    }
+  | {
+      readonly kind: "action";
+      readonly conversationId: string;
+      readonly conversationTitle: string;
+      readonly agentId: null;
+      readonly messageId: string;
+      readonly authorName: string;
+      readonly text: string;
+      readonly snippet: string;
+      readonly createdAt: string;
+      readonly group: "actions" | "settings";
+      readonly run: () => void;
     };
 
-type HitKindFilter = "all" | "channel" | "dm" | "task" | "file" | "scheduled";
+type HitKindFilter = "all" | "channel" | "dm" | "task" | "file" | "scheduled" | "action";
 
 const PAGE_LIMIT = 20;
 const SEARCH_DEBOUNCE_MS = 150;
@@ -157,6 +187,11 @@ function kindMeta(
       return {
         label: hit.source === "openbot-routine" ? gt`Routine` : gt`Scheduled`,
         variant: "success",
+      };
+    case "action":
+      return {
+        label: hit.group === "settings" ? gt`Settings` : gt`Action`,
+        variant: hit.group === "settings" ? "secondary" : "outline",
       };
   }
 }
@@ -355,6 +390,10 @@ export function OpenBotGlobalSearchContent({
   }, [query, effectiveBotId, activeEnv.environmentId]);
 
   const handleOpenHit = (hit: ExtendedSearchHit) => {
+    if (hit.kind === "action") {
+      hit.run();
+      return;
+    }
     if (hit.kind === "channel-match") {
       close();
       void navigate({
@@ -621,19 +660,341 @@ export function OpenBotGlobalSearchContent({
           }))
       : [];
 
+  const quickActions: ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+    readonly detail: string;
+    readonly keywords: string;
+    readonly group: "actions" | "settings";
+    readonly icon: typeof LayoutDashboardIcon;
+    readonly run: () => void;
+  }> = [
+    {
+      id: "action:new-bot",
+      label: gt`New bot`,
+      detail: activeEnv.label,
+      keywords: "new bot agent create assistant",
+      group: "actions",
+      icon: PlusIcon,
+      run: () => {
+        close();
+        openBotDialog({ kind: "create", environmentId: activeEnv.environmentId });
+      },
+    },
+    {
+      id: "action:new-channel",
+      label: gt`New channel`,
+      detail: activeEnv.label,
+      keywords: "new channel create group chat room",
+      group: "actions",
+      icon: HashIcon,
+      run: () => {
+        close();
+        openChannelDialog(activeEnv.environmentId);
+      },
+    },
+    ...(
+      [
+        {
+          modal: "dashboard" as OpenBotWorkspaceModal,
+          label: gt`Dashboard`,
+          keywords: "dashboard cards pages widgets",
+          icon: LayoutDashboardIcon,
+        },
+        {
+          modal: "tasks" as OpenBotWorkspaceModal,
+          label: gt`Tasks`,
+          keywords: "tasks threads triage dispatch",
+          icon: ListTodoIcon,
+        },
+        {
+          modal: "schedule" as OpenBotWorkspaceModal,
+          label: gt`Schedule & routines`,
+          keywords: "schedule routines cron calendar",
+          icon: CalendarClockIcon,
+        },
+        {
+          modal: "workflows" as OpenBotWorkspaceModal,
+          label: gt`Workflows`,
+          keywords: "workflows automation canvas nodes",
+          icon: WorkflowIcon,
+        },
+        {
+          modal: "email" as OpenBotWorkspaceModal,
+          label: gt`Email`,
+          keywords: "email inbox mail drafts",
+          icon: MailIcon,
+        },
+        {
+          modal: "crm" as OpenBotWorkspaceModal,
+          label: gt`CRM`,
+          keywords: "crm customers payments stripe",
+          icon: UsersIcon,
+        },
+        {
+          modal: "library" as OpenBotWorkspaceModal,
+          label: gt`File library`,
+          keywords: "library files folders storage",
+          icon: FolderOpenIcon,
+        },
+        {
+          modal: "vault" as OpenBotWorkspaceModal,
+          label: gt`Vault`,
+          keywords: "vault passwords secrets keys",
+          icon: KeyRoundIcon,
+        },
+        {
+          modal: "marketplace" as OpenBotWorkspaceModal,
+          label: gt`Marketplace`,
+          keywords: "marketplace bots skills templates apps",
+          icon: StoreIcon,
+        },
+      ] as const
+    ).map((item) => ({
+      id: `workspace:${item.modal}`,
+      label: item.label,
+      detail: gt`Workspace`,
+      keywords: item.keywords,
+      group: "actions" as const,
+      icon: item.icon,
+      run: () => {
+        close();
+        openOpenBotWorkspaceModal(item.modal);
+      },
+    })),
+    {
+      id: "settings:general",
+      label: gt`General settings`,
+      detail: gt`App settings`,
+      keywords: "general settings preferences send shortcut restore workspace",
+      group: "settings",
+      icon: SettingsIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/general" });
+      },
+    },
+    {
+      id: "settings:appearance",
+      label: gt`Appearance`,
+      detail: gt`App settings`,
+      keywords: "appearance theme font color backdrop bubble motion animations",
+      group: "settings",
+      icon: PaletteIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/appearance" });
+      },
+    },
+    {
+      id: "settings:notifications",
+      label: gt`Bot notifications`,
+      detail: gt`App settings`,
+      keywords: "notifications alerts sound badges quiet hours",
+      group: "settings",
+      icon: BellIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/bot-notifications" });
+      },
+    },
+    {
+      id: "settings:voice",
+      label: gt`Voice`,
+      detail: gt`App settings`,
+      keywords: "voice audio dictation speech microphone tts",
+      group: "settings",
+      icon: MicIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/voice" });
+      },
+    },
+    {
+      id: "settings:keybindings",
+      label: gt`Keyboard shortcuts`,
+      detail: gt`App settings`,
+      keywords: "keyboard shortcuts hotkeys keybindings",
+      group: "settings",
+      icon: KeyboardIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/keybindings" });
+      },
+    },
+    {
+      id: "settings:browser",
+      label: gt`Browser & computer use`,
+      detail: gt`App settings`,
+      keywords: "browser computer use profiles permissions",
+      group: "settings",
+      icon: GlobeIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/browser" });
+      },
+    },
+    {
+      id: "settings:integrations",
+      label: gt`Integrations`,
+      detail: gt`App settings`,
+      keywords: "integrations connectors slack discord telegram whatsapp",
+      group: "settings",
+      icon: PlugIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/integrations" });
+      },
+    },
+    {
+      id: "settings:storage",
+      label: gt`Storage`,
+      detail: gt`App settings`,
+      keywords: "storage disk cache runtimes cleanup",
+      group: "settings",
+      icon: HardDriveIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/storage" });
+      },
+    },
+    {
+      id: "settings:remote-control",
+      label: gt`Remote control`,
+      detail: gt`App settings`,
+      keywords: "remote control desktop stream mobile connect",
+      group: "settings",
+      icon: MonitorSmartphoneIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/remote-control" });
+      },
+    },
+    {
+      id: "settings:about",
+      label: gt`About & updates`,
+      detail: gt`App settings`,
+      keywords: "about updates version changelog",
+      group: "settings",
+      icon: InfoIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/about" });
+      },
+    },
+    {
+      id: "server:bots",
+      label: gt`Bots & agent defaults`,
+      detail: activeEnv.label,
+      keywords: "bots agents defaults memory limit review skill learning",
+      group: "settings",
+      icon: BotIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/bots" });
+      },
+    },
+    {
+      id: "server:channels",
+      label: gt`Channel settings`,
+      detail: activeEnv.label,
+      keywords: "channels settings moderation",
+      group: "settings",
+      icon: HashIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/channels" });
+      },
+    },
+    {
+      id: "server:access",
+      label: gt`Members & access`,
+      detail: activeEnv.label,
+      keywords: "members access permissions team roles",
+      group: "settings",
+      icon: ShieldIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/access" });
+      },
+    },
+    {
+      id: "server:providers",
+      label: gt`Providers`,
+      detail: activeEnv.label,
+      keywords: "providers models api keys claude codex openai anthropic",
+      group: "settings",
+      icon: CpuIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/providers" });
+      },
+    },
+    {
+      id: "server:skills",
+      label: gt`Skills`,
+      detail: activeEnv.label,
+      keywords: "skills library prompts",
+      group: "settings",
+      icon: BookOpenIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/skills" });
+      },
+    },
+    {
+      id: "server:tools",
+      label: gt`Tools & plugins`,
+      detail: activeEnv.label,
+      keywords: "tools plugins mcp servers",
+      group: "settings",
+      icon: WrenchIcon,
+      run: () => {
+        close();
+        void navigate({ to: "/settings/tools" });
+      },
+    },
+  ];
+
+  const matchingQuickActions = quickActions.filter((item) => {
+    if (!isSearching) return true;
+    const hay = `${item.label} ${item.detail} ${item.keywords}`.toLowerCase();
+    return hay.includes(activeNeedle);
+  });
+  const matchingWorkspaceActions = matchingQuickActions.filter((item) => item.group === "actions");
+  const matchingSettingsActions = matchingQuickActions.filter((item) => item.group === "settings");
+
+  const actionSearchHits: readonly ExtendedSearchHit[] = isSearching
+    ? matchingQuickActions.map((item) => ({
+        kind: "action" as const,
+        conversationId: item.id,
+        conversationTitle: item.label,
+        agentId: null,
+        messageId: item.id,
+        authorName: item.detail,
+        text: item.keywords,
+        snippet: item.detail,
+        createdAt: "",
+        group: item.group,
+        run: item.run,
+      }))
+    : [];
+
   const allCombinedHits: readonly ExtendedSearchHit[] = [
     ...channelNameHits,
     ...hits,
     ...localFileHits,
     ...openBotRoutineHits,
     ...localScheduledHits,
+    ...actionSearchHits,
   ];
   const combinedTotal =
     channelNameHits.length +
     total +
     localFileHits.length +
     openBotRoutineHits.length +
-    localScheduledHits.length;
+    localScheduledHits.length +
+    actionSearchHits.length;
   const visibleHits = allCombinedHits.filter((entry) => matchesKindFilter(entry, kindFilter));
   const clampedActiveIndex =
     visibleHits.length === 0 ? 0 : Math.min(activeIndex, visibleHits.length - 1);
@@ -645,58 +1006,6 @@ export function OpenBotGlobalSearchContent({
     element?.scrollIntoView({ block: "nearest" });
   };
 
-  const workspaceQuickActions: ReadonlyArray<{
-    readonly modal: OpenBotWorkspaceModal;
-    readonly label: string;
-    readonly keywords: string;
-    readonly icon: typeof LayoutDashboardIcon;
-  }> = [
-    {
-      modal: "dashboard",
-      label: gt`Dashboard`,
-      keywords: "dashboard cards pages widgets",
-      icon: LayoutDashboardIcon,
-    },
-    {
-      modal: "tasks",
-      label: gt`Tasks`,
-      keywords: "tasks threads triage dispatch",
-      icon: ListTodoIcon,
-    },
-    {
-      modal: "schedule",
-      label: gt`Schedule & routines`,
-      keywords: "schedule routines cron calendar",
-      icon: CalendarClockIcon,
-    },
-    {
-      modal: "workflows",
-      label: gt`Workflows`,
-      keywords: "workflows automation canvas nodes",
-      icon: WorkflowIcon,
-    },
-    { modal: "email", label: gt`Email`, keywords: "email inbox mail drafts", icon: MailIcon },
-    { modal: "crm", label: gt`CRM`, keywords: "crm customers payments stripe", icon: UsersIcon },
-    {
-      modal: "library",
-      label: gt`File library`,
-      keywords: "library files folders storage",
-      icon: FolderOpenIcon,
-    },
-    {
-      modal: "vault",
-      label: gt`Vault`,
-      keywords: "vault passwords secrets keys",
-      icon: KeyRoundIcon,
-    },
-    {
-      modal: "marketplace",
-      label: gt`Marketplace`,
-      keywords: "marketplace bots skills templates",
-      icon: StoreIcon,
-    },
-  ];
-  const matchingWorkspaceActions = workspaceQuickActions.slice(0, 6);
   const matchingDirectBots = activeBots
     .filter((bot) => effectiveBotId === "all" || bot.id === effectiveBotId)
     .slice(0, 6);
@@ -888,6 +1197,7 @@ export function OpenBotGlobalSearchContent({
               { id: "task", label: gt`Tasks` },
               { id: "file", label: gt`Files` },
               { id: "scheduled", label: gt`Routines` },
+              { id: "action", label: gt`Actions & settings` },
             ] as const
           ).map((tab) => (
             <Button
@@ -934,17 +1244,40 @@ export function OpenBotGlobalSearchContent({
                   const Icon = action.icon;
                   return (
                     <Button
-                      key={action.modal}
+                      key={action.id}
                       type="button"
                       size="xs"
                       variant="outline"
-                      onClick={() => {
-                        close();
-                        openOpenBotWorkspaceModal(action.modal);
-                      }}
+                      onClick={action.run}
                     >
                       <Icon className="size-3.5" aria-hidden />
                       <span>{action.label}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          {matchingSettingsActions.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <SettingsIcon className="size-3" aria-hidden />
+                <T>Settings</T>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {matchingSettingsActions.map((setting) => {
+                  const Icon = setting.icon;
+                  return (
+                    <Button
+                      key={setting.id}
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={setting.run}
+                    >
+                      <Icon className="size-3.5" aria-hidden />
+                      <span>{setting.label}</span>
                     </Button>
                   );
                 })}
@@ -1130,6 +1463,12 @@ export function OpenBotGlobalSearchContent({
                         )
                       ) : hit.kind === "scheduled" ? (
                         <CalendarClockIcon className="size-3" aria-hidden />
+                      ) : hit.kind === "action" ? (
+                        hit.group === "settings" ? (
+                          <SettingsIcon className="size-3" aria-hidden />
+                        ) : (
+                          <ZapIcon className="size-3" aria-hidden />
+                        )
                       ) : (
                         <ListTodoIcon className="size-3" aria-hidden />
                       )}
@@ -1138,17 +1477,29 @@ export function OpenBotGlobalSearchContent({
                     <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                       {renderHighlightedSnippet(hit.conversationTitle, submittedQuery || query)}
                     </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {formatRelativeTimeLabel(hit.createdAt, undefined, m)}
-                    </span>
+                    {hit.createdAt ? (
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {formatRelativeTimeLabel(hit.createdAt, undefined, m)}
+                      </span>
+                    ) : null}
                   </div>
                   <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <BotIcon className="size-3 shrink-0" aria-hidden />
+                    {hit.kind === "action" ? (
+                      hit.group === "settings" ? (
+                        <SettingsIcon className="size-3 shrink-0" aria-hidden />
+                      ) : (
+                        <ZapIcon className="size-3 shrink-0" aria-hidden />
+                      )
+                    ) : (
+                      <BotIcon className="size-3 shrink-0" aria-hidden />
+                    )}
                     <span className="truncate">{hit.authorName}</span>
                   </div>
-                  <p className="mt-1.5 line-clamp-3 text-xs text-foreground/90 wrap-anywhere">
-                    {renderHighlightedSnippet(hit.snippet || hit.text, submittedQuery || query)}
-                  </p>
+                  {hit.kind !== "action" ? (
+                    <p className="mt-1.5 line-clamp-3 text-xs text-foreground/90 wrap-anywhere">
+                      {renderHighlightedSnippet(hit.snippet || hit.text, submittedQuery || query)}
+                    </p>
+                  ) : null}
                 </button>
               </li>
             );

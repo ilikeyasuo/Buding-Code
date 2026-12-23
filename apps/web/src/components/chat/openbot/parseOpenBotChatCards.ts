@@ -15,7 +15,13 @@ import type {
 } from "../../charts/chart-types";
 import type { OpenBotBrowserSecretCardData } from "./BrowserSecretCard";
 import type { OpenBotChartCardData } from "./ChatChartView";
+import {
+  COMPARISON_NO_MARK,
+  COMPARISON_YES_MARK,
+  type OpenBotComparisonTableCardData,
+} from "./ComparisonTable";
 import type { OpenBotCreditsHoldCardData } from "./CreditsHoldCard";
+import type { OpenBotFeedbackSentCardData } from "./FeedbackSentCard";
 import type { OpenBotHealthRequestCardData } from "./HealthRequestCard";
 import type { OpenBotInlineMediaCardData } from "./InlineMediaCards";
 import type { OpenBotInstructionsChangeCardData } from "./InstructionsChangeActions";
@@ -25,12 +31,20 @@ import type {
   OpenBotNearPaymentRecordCardData,
   OpenBotNearPaymentRecordState,
 } from "./NearPaymentRecordCard";
+import type {
+  OpenBotRoutineRunCardData,
+  OpenBotRoutineRunEntry,
+  OpenBotRoutineRunRequestKind,
+  OpenBotRoutineRunStatus,
+} from "./RoutineRunCard";
 import type { OpenBotTraceWaterfallCardData, TraceSpan, TraceSpanIcon } from "./TraceWaterfall";
 
 export type {
   OpenBotBrowserSecretCardData,
   OpenBotChartCardData,
+  OpenBotComparisonTableCardData,
   OpenBotCreditsHoldCardData,
+  OpenBotFeedbackSentCardData,
   OpenBotHealthRequestCardData,
   OpenBotInlineMediaCardData,
   OpenBotInstructionsChangeCardData,
@@ -38,6 +52,8 @@ export type {
   OpenBotMeetTranscriptCardData,
   OpenBotNearPaymentRecordCardData,
   OpenBotNearPaymentRecordState,
+  OpenBotRoutineRunCardData,
+  OpenBotRoutineRunEntry,
   OpenBotTraceWaterfallCardData,
 };
 
@@ -45,6 +61,7 @@ export type OpenBotChatCardPayload =
   | OpenBotSkillSuggestionCardData
   | OpenBotMarketplaceSuggestionCardData
   | OpenBotRoutineCardData
+  | OpenBotRoutineRunCardData
   | OpenBotRoutineWebhookCardData
   | OpenBotDashboardPageCardData
   | OpenBotSettingLinkCardData
@@ -56,6 +73,8 @@ export type OpenBotChatCardPayload =
   | OpenBotMcpSignInCardData
   | OpenBotCreditsHoldCardData
   | OpenBotChartCardData
+  | OpenBotComparisonTableCardData
+  | OpenBotFeedbackSentCardData
   | OpenBotBrowserSecretCardData
   | OpenBotHealthRequestCardData
   | OpenBotInstructionsChangeCardData
@@ -913,15 +932,19 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     if (rawMediaKind !== "image" && rawMediaKind !== "video" && rawMediaKind !== "audio") {
       return null;
     }
-    const src = asNonEmptyString(record.src ?? record.url ?? record.previewUrl);
+    const attachmentRec = asRecord(record.attachment);
+    const src = asNonEmptyString(
+      record.src ?? record.url ?? record.previewUrl ?? attachmentRec?.previewUrl,
+    );
     const status = asNonEmptyString(record.status);
     if (!src && !status) return null;
     const poster = asNonEmptyString(record.poster);
-    const title = asNonEmptyString(record.title ?? record.name);
+    const title = asNonEmptyString(record.title ?? record.name ?? attachmentRec?.name);
     const prompt = asNonEmptyString(record.prompt);
-    const mimeType = asNonEmptyString(record.mimeType);
+    const mimeType = asNonEmptyString(record.mimeType ?? attachmentRec?.mimeType);
     const resolution = asNonEmptyString(record.resolution);
     const aspectRatio = asNonEmptyString(record.aspectRatio);
+    const attachmentId = asNonEmptyString(record.attachmentId ?? attachmentRec?.id);
     const durationSeconds = asFiniteNumber(record.durationSeconds ?? record.duration);
     const peaks = Array.isArray(record.peaks)
       ? record.peaks.filter(
@@ -940,9 +963,131 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
       ...(mimeType ? { mimeType } : {}),
       ...(resolution ? { resolution } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
+      ...(attachmentId ? { attachmentId } : {}),
       ...(durationSeconds !== undefined ? { durationSeconds } : {}),
       ...(peaks && peaks.length > 0 ? { peaks } : {}),
       ...(error ? { error } : {}),
+    };
+  }
+
+  if (kind === "comparison-table" || kind === "comparison_table") {
+    const headers = asStringArray(record.headers ?? record.columns);
+    if (!headers || headers.length < 2) return null;
+    if (!Array.isArray(record.rows) || record.rows.length === 0) return null;
+    const rows: string[][] = [];
+    for (const rawRow of record.rows) {
+      if (!Array.isArray(rawRow)) continue;
+      const cells = rawRow.map((cell) =>
+        typeof cell === "string"
+          ? cell
+          : typeof cell === "boolean"
+            ? cell
+              ? COMPARISON_YES_MARK
+              : COMPARISON_NO_MARK
+            : cell === null || cell === undefined
+              ? COMPARISON_NO_MARK
+              : String(cell),
+      );
+      if (cells.length > 0) rows.push(cells);
+    }
+    if (rows.length === 0) return null;
+    const title = asNonEmptyString(record.title);
+    const caption = asNonEmptyString(record.caption);
+    return {
+      kind: "comparison-table",
+      ...(title ? { title } : {}),
+      headers,
+      rows,
+      ...(caption ? { caption } : {}),
+    };
+  }
+
+  if (
+    kind === "routine-run" ||
+    kind === "routine_run" ||
+    kind === "routine-run-cards" ||
+    kind === "routine-run-group"
+  ) {
+    const parseRunEntry = (rawEntry: unknown): OpenBotRoutineRunEntry | null => {
+      const entry = asRecord(rawEntry);
+      if (!entry) return null;
+      const source = asRecord(entry.marker) ?? entry;
+      const runId = asNonEmptyString(source.runId ?? source.id);
+      const routineId = asNonEmptyString(source.routineId);
+      const routineName = asNonEmptyString(source.routineName ?? source.name);
+      const rawStatus = asNonEmptyString(source.status)?.toLowerCase();
+      const status: OpenBotRoutineRunStatus | null =
+        rawStatus === "queued" ||
+        rawStatus === "running" ||
+        rawStatus === "needs-attention" ||
+        rawStatus === "succeeded" ||
+        rawStatus === "failed" ||
+        rawStatus === "cancelled" ||
+        rawStatus === "interrupted"
+          ? rawStatus
+          : null;
+      if (!runId || !routineId || !routineName || !status) return null;
+      const startedAt =
+        asNonEmptyString(source.startedAt ?? source.timestamp) ?? new Date().toISOString();
+      const endedAt =
+        source.endedAt === null ? null : (asNonEmptyString(source.endedAt) ?? undefined);
+      const progress = asNonEmptyString(source.progress);
+      const instruction = asNonEmptyString(source.instruction);
+      const answer = asNonEmptyString(source.answer);
+      const failure = asNonEmptyString(source.failure ?? source.error);
+      const rawReq = asNonEmptyString(source.request)?.toLowerCase();
+      const request: OpenBotRoutineRunRequestKind | undefined =
+        rawReq === "approval" || rawReq === "question" || rawReq === "takeover"
+          ? rawReq
+          : undefined;
+      const question = asNonEmptyString(source.question);
+      const threadId = asNonEmptyString(source.threadId);
+      const agentId = asNonEmptyString(source.agentId ?? source.sourceAgentId);
+      const channelId = asNonEmptyString(source.channelId);
+      return {
+        runId,
+        routineId,
+        routineName,
+        status,
+        startedAt,
+        ...(endedAt !== undefined ? { endedAt } : {}),
+        ...(progress ? { progress } : {}),
+        ...(instruction ? { instruction } : {}),
+        ...(answer ? { answer } : {}),
+        ...(failure ? { failure } : {}),
+        ...(request ? { request } : {}),
+        ...(question ? { question } : {}),
+        ...(threadId ? { threadId } : {}),
+        ...(agentId ? { agentId } : {}),
+        ...(channelId ? { channelId } : {}),
+      };
+    };
+
+    const rawRuns = Array.isArray(record.runs) ? record.runs : [record];
+    const runs = rawRuns
+      .map(parseRunEntry)
+      .filter((entry): entry is OpenBotRoutineRunEntry => entry !== null);
+    if (runs.length === 0) return null;
+    return {
+      kind: "routine-run",
+      runs,
+    };
+  }
+
+  if (kind === "feedback-sent" || kind === "feedback_sent") {
+    const number = asFiniteNumber(record.number ?? record.issueNumber);
+    const url = asNonEmptyString(record.url ?? record.issueUrl);
+    if (number === undefined || !url) return null;
+    const title = asNonEmptyString(record.title) ?? "";
+    const messageId = asNonEmptyString(record.messageId);
+    const withdrawn = asBoolean(record.withdrawn);
+    return {
+      kind: "feedback-sent",
+      ...(messageId ? { messageId } : {}),
+      title,
+      number,
+      url,
+      ...(withdrawn !== undefined ? { withdrawn } : {}),
     };
   }
 

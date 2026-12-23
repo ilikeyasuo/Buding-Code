@@ -43,8 +43,10 @@ import {
   GraduationCapIcon,
   GripVerticalIcon,
   HandIcon,
+  HelpCircleIcon,
   LinkIcon,
   LocateFixedIcon,
+  LogInIcon,
   MailIcon,
   MessageSquareIcon,
   MonitorIcon,
@@ -54,8 +56,10 @@ import {
   PlayIcon,
   PlusIcon,
   ShieldAlertIcon,
+  SmartphoneIcon,
   SquareIcon,
   StickyNoteIcon,
+  WalletIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -107,7 +111,10 @@ import { useOrchestrationCommand } from "../../../state/use-orchestration-comman
 import { preparePopoutDocument, revealThreadPopout } from "../../../threadPopoutStore";
 import { MemberAvatar } from "../../channels/ChannelAvatar";
 import { MemberRequest } from "../../channels/ChannelRequests";
+import { BotAskUiCard } from "../../chat/BotAskUiCard";
 import { BotEmailConfirmCard } from "../../chat/BotEmailConfirmCard";
+import { BotMobileBridgeCard } from "../../chat/BotMobileBridgeCard";
+import { BotNearSignCard } from "../../chat/BotNearSignCard";
 import { BotVaultApprovalCard } from "../../chat/BotVaultApprovalCard";
 import { ComposerSpeechControls } from "../../chat/ComposerSpeechButton";
 import { closePreviewSession } from "../../preview/closePreviewSession";
@@ -123,7 +130,70 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { SharedTooltipProvider } from "../../ui/shared-tooltip";
 import { toastManager } from "../../ui/toast";
 import type { BotActivity, DockSeat, PanelEnvironment } from "./activity";
+import { BrowserHttpSignInPopover } from "./BrowserHttpSignInPopover";
+import { BrowserLocalSignInDialog } from "./BrowserLocalSignInDialog";
 import type { BrowserDockPosition, BrowserDockPreference } from "./preferences";
+
+type BrowserDockExpandedCard =
+  | "vault"
+  | "email"
+  | "askUi"
+  | "near"
+  | "mobileBridge"
+  | "request"
+  | null;
+
+interface PreviewHttpSignInChallenge {
+  readonly origin: string;
+  readonly realm: string;
+  readonly refused: boolean;
+}
+
+interface PreviewSignInBridgeExtension {
+  readonly answerHttpSignIn?: (
+    tabId: string,
+    answer: { readonly username: string; readonly password: string } | null,
+  ) => Promise<void>;
+  readonly openLocalSignIn?: (
+    target: { readonly serverId: string; readonly tabId: string },
+    url: string,
+  ) => Promise<void>;
+  readonly finishLocalSignIn?: (send: boolean) => Promise<{ readonly signedIn: boolean } | null>;
+}
+
+interface LocalSignInSessionState {
+  readonly tabId: string;
+  readonly url: string;
+  readonly site: string;
+  readonly server: string;
+  readonly windowOpen: boolean;
+  readonly pending: boolean;
+  readonly error?: string | undefined;
+}
+
+function readHttpSignInFromTabState(state: unknown): PreviewHttpSignInChallenge | null {
+  if (typeof state !== "object" || state === null || !("httpSignIn" in state)) return null;
+  const raw = (state as { readonly httpSignIn?: unknown }).httpSignIn;
+  if (typeof raw !== "object" || raw === null) return null;
+  const candidate = raw as {
+    readonly origin?: unknown;
+    readonly realm?: unknown;
+    readonly refused?: unknown;
+  };
+  if (typeof candidate.origin !== "string") return null;
+  return {
+    origin: candidate.origin,
+    realm: typeof candidate.realm === "string" ? candidate.realm : "",
+    refused: candidate.refused === true,
+  };
+}
+
+function formatSignInHost(rawUrlOrOrigin: string): string {
+  if (URL.canParse(rawUrlOrOrigin)) {
+    return new URL(rawUrlOrOrigin).host;
+  }
+  return rawUrlOrOrigin;
+}
 
 const PreviewViewLazy = lazy(async () => ({
   default: (await import("../../preview/PreviewView")).PreviewView,
@@ -1695,6 +1765,7 @@ function BrowserDockIslandStrip({
   onToggleCard,
   onTakeOver,
   onHandBack,
+  onSignInLocally,
   onOpenChat,
 }: {
   readonly environmentId: EnvironmentId | null;
@@ -1703,10 +1774,11 @@ function BrowserDockIslandStrip({
   readonly thread: BotActivity["thread"] | null;
   readonly takeover: PreviewTakeover | null;
   readonly busyHandback: boolean;
-  readonly expandedCard: "vault" | "email" | "request" | null;
-  readonly onToggleCard: (card: "vault" | "email" | "request" | null) => void;
+  readonly expandedCard: BrowserDockExpandedCard;
+  readonly onToggleCard: (card: BrowserDockExpandedCard) => void;
   readonly onTakeOver: () => void;
   readonly onHandBack: () => void;
+  readonly onSignInLocally?: (() => void) | undefined;
   readonly onOpenChat: () => void;
 }) {
   const gt = useGT();
@@ -1719,15 +1791,57 @@ function BrowserDockIslandStrip({
   const emailResult = useAtomValue(
     environmentId ? serverEnvironment.openbotEmail({ environmentId, input: {} }) : EMPTY_NULL_ATOM,
   );
+  const askUiResult = useAtomValue(
+    environmentId ? serverEnvironment.openbotAskUi({ environmentId, input: {} }) : EMPTY_NULL_ATOM,
+  );
+  const extensionsResult = useAtomValue(
+    environmentId
+      ? serverEnvironment.openbotExtensions({ environmentId, input: {} })
+      : EMPTY_NULL_ATOM,
+  );
+  const mobileBridgeResult = useAtomValue(
+    environmentId
+      ? serverEnvironment.openbotMobileBridge({ environmentId, input: {} })
+      : EMPTY_NULL_ATOM,
+  );
 
   const pendingVaultCount =
     vaultResult && AsyncResult.isSuccess(vaultResult)
-      ? vaultResult.value.pendingSecretRequests.filter((req) => req.status === "pending").length
+      ? vaultResult.value.pendingSecretRequests.filter(
+          (req) => req.status === "pending" && (!bot || req.agentId === bot.id),
+        ).length
       : 0;
   const pendingEmailCount =
     emailResult && AsyncResult.isSuccess(emailResult)
       ? (emailResult.value.pendingConfirmations ?? []).filter(
           (item) => !bot || item.agentId === bot.id,
+        ).length
+      : 0;
+  const pendingAskUiCount =
+    askUiResult && AsyncResult.isSuccess(askUiResult)
+      ? askUiResult.value.pendingRequests.filter((request) => {
+          if (request.status !== "pending") return false;
+          if (request.threadId != null) {
+            return threadRef
+              ? request.threadId === threadRef.threadId
+              : !bot || request.agentId === bot.id;
+          }
+          return !bot || request.agentId === bot.id;
+        }).length
+      : 0;
+  const nearWallet =
+    extensionsResult && AsyncResult.isSuccess(extensionsResult)
+      ? (extensionsResult.value.nearWallet ?? null)
+      : null;
+  const pendingNearCount = nearWallet
+    ? nearWallet.pendingRequests.filter(
+        (request) => request.status === "pending" && (!bot || request.botId === bot.id),
+      ).length
+    : 0;
+  const pendingMobileBridgeCount =
+    mobileBridgeResult && AsyncResult.isSuccess(mobileBridgeResult)
+      ? (mobileBridgeResult.value.pendingRequests ?? []).filter(
+          (request) => !bot || request.agentId === bot.id,
         ).length
       : 0;
   const hasRuntimeRequest = Boolean(
@@ -1742,6 +1856,9 @@ function BrowserDockIslandStrip({
     !takeover &&
     pendingVaultCount === 0 &&
     pendingEmailCount === 0 &&
+    pendingAskUiCount === 0 &&
+    pendingNearCount === 0 &&
+    pendingMobileBridgeCount === 0 &&
     !hasRuntimeRequest;
 
   const autoDismissMessageId = showReply && latestMessage && !replyHeld ? latestMessage.id : null;
@@ -1758,6 +1875,9 @@ function BrowserDockIslandStrip({
   const activeExpanded =
     (expandedCard === "vault" && pendingVaultCount > 0 && environmentId) ||
     (expandedCard === "email" && pendingEmailCount > 0 && environmentId) ||
+    (expandedCard === "askUi" && pendingAskUiCount > 0 && environmentId) ||
+    (expandedCard === "near" && pendingNearCount > 0 && environmentId) ||
+    (expandedCard === "mobileBridge" && pendingMobileBridgeCount > 0 && environmentId) ||
     (expandedCard === "request" && hasRuntimeRequest && threadRef && bot)
       ? expandedCard
       : null;
@@ -1766,6 +1886,9 @@ function BrowserDockIslandStrip({
     !takeover &&
     pendingVaultCount === 0 &&
     pendingEmailCount === 0 &&
+    pendingAskUiCount === 0 &&
+    pendingNearCount === 0 &&
+    pendingMobileBridgeCount === 0 &&
     !hasRuntimeRequest &&
     !showReply
   ) {
@@ -1793,6 +1916,12 @@ function BrowserDockIslandStrip({
             <p className="truncate text-2xs text-muted-foreground">{takeover.origin}</p>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {takeover.reason === "sign-in-blocked" && onSignInLocally ? (
+              <Button type="button" size="xs" variant="outline" onClick={onSignInLocally}>
+                <LogInIcon aria-hidden />
+                <T>Sign in locally</T>
+              </Button>
+            ) : null}
             <Button type="button" size="xs" variant="warning-outline" onClick={onTakeOver}>
               <T>Take over</T>
             </Button>
@@ -1833,7 +1962,100 @@ function BrowserDockIslandStrip({
           </div>
           {activeExpanded === "vault" ? (
             <div className="max-h-60 overflow-y-auto">
-              <BotVaultApprovalCard environmentId={environmentId} />
+              <BotVaultApprovalCard environmentId={environmentId} agentId={bot?.id ?? null} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {pendingAskUiCount > 0 && environmentId ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-2.5 py-1.5">
+            <span className="flex min-w-0 items-center gap-1.5 font-medium">
+              <HelpCircleIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+              <span className="truncate">
+                <T>Interactive prompt</T>
+              </span>
+              <Badge variant="outline" size="sm">
+                {pendingAskUiCount}
+              </Badge>
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant={activeExpanded === "askUi" ? "secondary" : "outline"}
+              onClick={() => onToggleCard(activeExpanded === "askUi" ? null : "askUi")}
+            >
+              {activeExpanded === "askUi" ? <T>Hide</T> : <T>Review</T>}
+            </Button>
+          </div>
+          {activeExpanded === "askUi" ? (
+            <div className="max-h-64 overflow-y-auto">
+              <BotAskUiCard
+                environmentId={environmentId}
+                {...(threadRef ? { threadIds: [threadRef.threadId] } : {})}
+                {...(bot ? { agentIds: [bot.id] } : {})}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {pendingNearCount > 0 && environmentId ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-2.5 py-1.5">
+            <span className="flex min-w-0 items-center gap-1.5 font-medium">
+              <WalletIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+              <span className="truncate">
+                <T>NEAR wallet approval</T>
+              </span>
+              <Badge variant="outline" size="sm">
+                {pendingNearCount}
+              </Badge>
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant={activeExpanded === "near" ? "secondary" : "outline"}
+              onClick={() => onToggleCard(activeExpanded === "near" ? null : "near")}
+            >
+              {activeExpanded === "near" ? <T>Hide</T> : <T>Review</T>}
+            </Button>
+          </div>
+          {activeExpanded === "near" ? (
+            <div className="max-h-64 overflow-y-auto">
+              <BotNearSignCard environmentId={environmentId} agentId={bot?.id ?? null} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {pendingMobileBridgeCount > 0 && environmentId ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-2.5 py-1.5">
+            <span className="flex min-w-0 items-center gap-1.5 font-medium">
+              <SmartphoneIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+              <span className="truncate">
+                <T>Mobile device request</T>
+              </span>
+              <Badge variant="outline" size="sm">
+                {pendingMobileBridgeCount}
+              </Badge>
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant={activeExpanded === "mobileBridge" ? "secondary" : "outline"}
+              onClick={() =>
+                onToggleCard(activeExpanded === "mobileBridge" ? null : "mobileBridge")
+              }
+            >
+              {activeExpanded === "mobileBridge" ? <T>Hide</T> : <T>Review</T>}
+            </Button>
+          </div>
+          {activeExpanded === "mobileBridge" ? (
+            <div className="max-h-64 overflow-y-auto">
+              <BotMobileBridgeCard environmentId={environmentId} agentId={bot?.id ?? null} />
             </div>
           ) : null}
         </div>
@@ -1983,7 +2205,15 @@ export function BrowserDock({
   const [noteAnchorTextDraft, setNoteAnchorTextDraft] = useState("");
   const [noteSnippetDraft, setNoteSnippetDraft] = useState("");
   const [selectedBotKey, setSelectedBotKey] = useState<string | null>(null);
-  const [expandedCard, setExpandedCard] = useState<"vault" | "email" | "request" | null>(null);
+  const [expandedCard, setExpandedCard] = useState<BrowserDockExpandedCard>(null);
+  const [httpSignInsByTab, setHttpSignInsByTab] = useState<
+    Readonly<Record<string, PreviewHttpSignInChallenge>>
+  >({});
+  const [httpSignInUsername, setHttpSignInUsername] = useState<{
+    readonly key: string;
+    readonly value: string;
+  }>({ key: "", value: "" });
+  const [localSignIn, setLocalSignIn] = useState<LocalSignInSessionState | null>(null);
   const [busyAction, setBusyAction] = useState<
     "open" | "teach" | "handback" | "stop" | "send" | "tab" | null
   >(null);
@@ -2015,6 +2245,150 @@ export function BrowserDock({
   const activeTakeoverActivity = selectedTab?.takeoverActivity ?? context.takeoverActivity;
   const activeTakeover = selectedTab?.takeover ?? context.takeover;
   const activeWorkingActivity = selectedTab?.workingActivity ?? context.workingActivity;
+  const activeRuntimeTabId =
+    activeTabThreadRef && activeServerEpoch && activeTabId
+      ? previewRuntimeTabId(activeTabThreadRef, activeServerEpoch, activeTabId)
+      : null;
+  const signInBridge = previewBridge as PreviewSignInBridgeExtension | null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track live HTTP Basic/Digest auth challenges emitted on desktop preview tab state updates.
+  useEffect(() => {
+    if (!previewBridge) return;
+    return previewBridge.onStateChange((tabId, state) => {
+      const challenge = readHttpSignInFromTabState(state);
+      setHttpSignInsByTab((current) => {
+        if (!challenge) {
+          if (!(tabId in current)) return current;
+          const next = { ...current };
+          delete next[tabId];
+          return next;
+        }
+        const existing = current[tabId];
+        if (
+          existing &&
+          existing.origin === challenge.origin &&
+          existing.realm === challenge.realm &&
+          existing.refused === challenge.refused
+        ) {
+          return current;
+        }
+        return { ...current, [tabId]: challenge };
+      });
+    });
+  }, []);
+
+  const activeHttpSignIn =
+    activeRuntimeTabId && activeRuntimeTabId in httpSignInsByTab
+      ? (httpSignInsByTab[activeRuntimeTabId] ?? null)
+      : null;
+  const activeHttpSignInKey =
+    activeRuntimeTabId && activeHttpSignIn
+      ? `${activeRuntimeTabId}\n${activeHttpSignIn.origin}`
+      : null;
+
+  const handleAnswerHttpSignIn = async (
+    answer: { readonly username: string; readonly password: string } | null,
+  ) => {
+    if (!activeRuntimeTabId) return;
+    if (signInBridge?.answerHttpSignIn) {
+      await signInBridge.answerHttpSignIn(activeRuntimeTabId, answer);
+    }
+    setHttpSignInsByTab((current) => {
+      if (!(activeRuntimeTabId in current)) return current;
+      const next = { ...current };
+      delete next[activeRuntimeTabId];
+      return next;
+    });
+  };
+
+  const openLocalSignInWindow = (tabId: string, url: string) => {
+    const serverId = activeTabThreadRef?.environmentId ?? "";
+    setLocalSignIn((current) =>
+      current && current.tabId === tabId
+        ? { ...current, windowOpen: true, error: undefined }
+        : current,
+    );
+    if (!signInBridge?.openLocalSignIn) return;
+    void signInBridge.openLocalSignIn({ serverId, tabId }, url).then(
+      () => {
+        setLocalSignIn((current) =>
+          current && current.tabId === tabId ? { ...current, windowOpen: false } : current,
+        );
+      },
+      (error: unknown) => {
+        setLocalSignIn((current) =>
+          current && current.tabId === tabId
+            ? {
+                ...current,
+                windowOpen: false,
+                error: error instanceof Error ? error.message : gt`Sign-in window failed to load.`,
+              }
+            : current,
+        );
+      },
+    );
+  };
+
+  const handleStartLocalSignIn = () => {
+    if (!activeTabId || !activeUrl || !signInBridge?.openLocalSignIn) return;
+    const site = formatSignInHost(activeUrl);
+    const serverLabel =
+      environments.find((env) => env.environmentId === activeTabThreadRef?.environmentId)?.label ??
+      gt`remote server`;
+    setLocalSignIn({
+      tabId: activeTabId,
+      url: activeUrl,
+      site,
+      server: serverLabel,
+      windowOpen: true,
+      pending: false,
+    });
+    openLocalSignInWindow(activeTabId, activeUrl);
+  };
+
+  const handleFinishLocalSignIn = async () => {
+    if (!localSignIn || localSignIn.pending) return;
+    setLocalSignIn((current) => (current ? { ...current, pending: true, error: undefined } : null));
+    try {
+      const result = signInBridge?.finishLocalSignIn
+        ? await signInBridge.finishLocalSignIn(true)
+        : null;
+      if (!result?.signedIn) {
+        setLocalSignIn((current) =>
+          current
+            ? {
+                ...current,
+                pending: false,
+                windowOpen: result !== null && current.windowOpen,
+                error: gt`No sign-in session was found for ${{ site: current.site }}.`,
+              }
+            : null,
+        );
+        return;
+      }
+      setLocalSignIn(null);
+      toastManager.add({
+        type: "success",
+        title: gt`Sent ${{ site: localSignIn.site }} session to ${{ server: localSignIn.server }}`,
+      });
+    } catch (error) {
+      setLocalSignIn((current) =>
+        current
+          ? {
+              ...current,
+              pending: false,
+              error: error instanceof Error ? error.message : gt`Could not send sign-in session.`,
+            }
+          : null,
+      );
+    }
+  };
+
+  const handleCancelLocalSignIn = () => {
+    if (!localSignIn) return;
+    setLocalSignIn(null);
+    void signInBridge?.finishLocalSignIn?.(false).catch(() => undefined);
+  };
 
   const activeEnvForBots =
     environments.find((env) => env.environmentId === activeTabThreadRef?.environmentId) ??
@@ -3081,6 +3455,11 @@ export function BrowserDock({
           onToggleCard={setExpandedCard}
           onTakeOver={() => void handleTakeoverOrHandback()}
           onHandBack={() => void handleHandBackControl()}
+          onSignInLocally={
+            signInBridge?.openLocalSignIn && activeUrl && activeTabId
+              ? handleStartLocalSignIn
+              : undefined
+          }
           onOpenChat={() => revealTargetThread(null)}
         />
         <BrowserDockQueuePreview
@@ -3757,30 +4136,77 @@ export function BrowserDock({
     </div>
   );
 
+  const httpSignInPopover =
+    !collapsed && activeHttpSignIn && activeHttpSignInKey ? (
+      <div data-dock-region>
+        <BrowserHttpSignInPopover
+          key={activeHttpSignInKey}
+          site={formatSignInHost(activeHttpSignIn.origin)}
+          refused={activeHttpSignIn.refused}
+          username={httpSignInUsername.key === activeHttpSignInKey ? httpSignInUsername.value : ""}
+          onUsernameChange={(value) => setHttpSignInUsername({ key: activeHttpSignInKey, value })}
+          onSubmit={(username, password) => handleAnswerHttpSignIn({ username, password })}
+          onCancel={() => handleAnswerHttpSignIn(null)}
+        />
+      </div>
+    ) : null;
+
+  const localSignInDialog = localSignIn ? (
+    <BrowserLocalSignInDialog
+      open
+      site={localSignIn.site}
+      server={localSignIn.server}
+      windowOpen={localSignIn.windowOpen}
+      pending={localSignIn.pending}
+      error={localSignIn.error}
+      onReopen={() => openLocalSignInWindow(localSignIn.tabId, localSignIn.url)}
+      onCancel={handleCancelLocalSignIn}
+      onDone={handleFinishLocalSignIn}
+    />
+  ) : null;
+
   const needsKeyboard =
     urlOpen ||
     clientBrowsersOpen ||
     notesOpen ||
     composerFocused ||
     expandedCard != null ||
+    activeHttpSignIn != null ||
     (!collapsed && composerOpen);
+
+  const dockContent = httpSignInPopover ? (
+    <div className="flex flex-col items-center gap-1.5">
+      {httpSignInPopover}
+      {content}
+    </div>
+  ) : (
+    content
+  );
 
   if (aboveApps && display) {
     return (
-      <BrowserDockWindow
-        displayId={display.id}
-        edge={preference.browserDockPosition}
-        offset={0.5}
-        keyboard={needsKeyboard}
-        onBlur={() => {
-          setUrlOpen(false);
-          setComposerFocused(false);
-        }}
-        onClose={onHide}
-      >
-        {content}
-      </BrowserDockWindow>
+      <>
+        <BrowserDockWindow
+          displayId={display.id}
+          edge={preference.browserDockPosition}
+          offset={0.5}
+          keyboard={needsKeyboard}
+          onBlur={() => {
+            setUrlOpen(false);
+            setComposerFocused(false);
+          }}
+          onClose={onHide}
+        >
+          {dockContent}
+        </BrowserDockWindow>
+        {localSignInDialog}
+      </>
     );
   }
-  return createPortal(content, ownerWindow.document.body);
+  return (
+    <>
+      {createPortal(dockContent, ownerWindow.document.body)}
+      {localSignInDialog}
+    </>
+  );
 }

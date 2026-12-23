@@ -1,6 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, OpenBotBot, OpenBotQueueItem } from "@t3tools/contracts";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -12,13 +18,17 @@ import {
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
+  SquareIcon,
   Trash2Icon,
   XIcon,
+  ZapIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../../confirmDialog";
-import { randomUUID } from "../../../lib/utils";
+import { useStableCallback } from "../../../hooks/useStableCallback";
+import { useOwnerWindow } from "../../../lib/ownerWindow";
+import { cn, randomUUID } from "../../../lib/utils";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { Badge } from "../../ui/badge";
@@ -28,56 +38,307 @@ import { Sheet, SheetDescription, SheetHeader, SheetPopup, SheetTitle } from "..
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { Textarea } from "../../ui/textarea";
 import { toastManager } from "../../ui/toast";
+import {
+  activeQueueTurnId,
+  cancelQueueEdit,
+  editTextQueueEdit,
+  isChannelQueueItem,
+  type OpenBotQueueEdit,
+  presentQueueDeliveries,
+  queueWithEdit,
+  reorderQueueEdit,
+  reorderableDmDeliveryIds,
+  steerQueueEdit,
+} from "./openbotQueueOptimistic";
+import { isQuietSteerRefusal } from "./quietSteerRefusal";
+
+const QUEUE_POLL_INTERVAL_MS = 4_000;
+
+interface ShownQueueEdit {
+  readonly agentId: string;
+  readonly edit: OpenBotQueueEdit;
+  readonly version: number;
+}
+
+interface ActiveQueueEdit {
+  readonly environmentId: EnvironmentId;
+  readonly agentId: string;
+  readonly deliveryId: string;
+  readonly editId: string;
+  readonly text: string;
+}
+
+export type OpenBotChannelTaskActionHandler = (
+  taskId: string,
+  action: "stop" | "cancel",
+) => Promise<boolean>;
+
+function useOpenBotQueueState({
+  environmentId,
+  effectiveAgentId,
+  enabled,
+  pollActive,
+  liveSignal,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly effectiveAgentId: string;
+  readonly enabled: boolean;
+  readonly pollActive: boolean;
+  readonly liveSignal?: unknown;
+}) {
+  const ownerWindow = useOwnerWindow();
+  const agentTasksResult = useAtomValue(
+    serverEnvironment.openbotAgentTasks({ environmentId, input: {} }),
+  );
+  const runQueueQuiet = useAtomCommand(serverEnvironment.openbotQueueAction, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const [deliveries, setDeliveries] = useState<readonly OpenBotQueueItem[]>([]);
+  const [loadedOnce, setLoadedOnce] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [busyDeliveryId, setBusyDeliveryId] = useState<string | null>(null);
+
+  const deliveriesRef = useRef<readonly OpenBotQueueItem[]>(deliveries);
+  const snapshotVersionsRef = useRef<Map<string, number>>(new Map());
+
+  const bumpVersion = (agentId: string): number => {
+    const next = (snapshotVersionsRef.current.get(agentId) ?? 0) + 1;
+    snapshotVersionsRef.current.set(agentId, next);
+    return next;
+  };
+
+  const commitDeliveries = (agentId: string, nextDeliveries: readonly OpenBotQueueItem[]) => {
+    bumpVersion(agentId);
+    deliveriesRef.current = nextDeliveries;
+    setDeliveries(nextDeliveries);
+    setLoadedOnce(true);
+  };
+
+  const applyOptimisticEdit = (
+    agentId: string,
+    edit: OpenBotQueueEdit | null,
+  ): ShownQueueEdit | null => {
+    if (edit === null) return null;
+    const version = bumpVersion(agentId);
+    setDeliveries((prev) => {
+      const next = queueWithEdit({ agentId, deliveries: [...prev] }, edit, "apply").deliveries;
+      deliveriesRef.current = next;
+      return next;
+    });
+    return { agentId, edit, version };
+  };
+
+  const syncQueue = async (
+    targetEnvironmentId: EnvironmentId,
+    agentId: string,
+    _liveSignal?: unknown,
+    _agentTasks?: unknown,
+  ) => {
+    if (!agentId) return;
+    const version = bumpVersion(agentId);
+    const result = await runQueueQuiet({
+      environmentId: targetEnvironmentId,
+      input: { _tag: "list", agentId },
+    });
+    if (snapshotVersionsRef.current.get(agentId) !== version) return;
+    if (result._tag === "Success") {
+      deliveriesRef.current = result.value.snapshot.deliveries;
+      setDeliveries(result.value.snapshot.deliveries);
+      setLoadedOnce(true);
+    }
+  };
+  const syncQueueStable = useStableCallback(syncQueue);
+
+  const rollBackOptimisticEdit = (shown: ShownQueueEdit | null) => {
+    if (shown === null) return;
+    if (snapshotVersionsRef.current.get(shown.agentId) !== shown.version) {
+      void syncQueueStable(environmentId, shown.agentId);
+      return;
+    }
+    setDeliveries((prev) => {
+      const next = queueWithEdit(
+        { agentId: shown.agentId, deliveries: [...prev] },
+        shown.edit,
+        "roll-back",
+      ).deliveries;
+      deliveriesRef.current = next;
+      return next;
+    });
+  };
+
+  const refreshQueue = async (agentId: string) => {
+    if (!agentId) return;
+    setLoading(true);
+    await syncQueue(environmentId, agentId);
+    setLoading(false);
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh mailbox queue snapshot when agent, channel page stream, or agent tasks stream updates.
+  useEffect(() => {
+    if (!enabled || !effectiveAgentId) return;
+    void syncQueueStable(environmentId, effectiveAgentId, liveSignal, agentTasksResult);
+  }, [enabled, environmentId, effectiveAgentId, liveSignal, agentTasksResult, syncQueueStable]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep queue synchronized while visible and active until a dedicated queue subscription RPC exists.
+  useEffect(() => {
+    if (!enabled || !effectiveAgentId || !pollActive) return;
+    const onVisibilityChange = () => {
+      if (ownerWindow.document.visibilityState === "visible") {
+        void syncQueueStable(environmentId, effectiveAgentId);
+      }
+    };
+    ownerWindow.document.addEventListener("visibilitychange", onVisibilityChange);
+    const timer = ownerWindow.setInterval(() => {
+      if (ownerWindow.document.visibilityState === "visible") {
+        void syncQueueStable(environmentId, effectiveAgentId);
+      }
+    }, QUEUE_POLL_INTERVAL_MS);
+    return () => {
+      ownerWindow.document.removeEventListener("visibilitychange", onVisibilityChange);
+      ownerWindow.clearInterval(timer);
+    };
+  }, [enabled, environmentId, effectiveAgentId, pollActive, ownerWindow, syncQueueStable]);
+
+  return {
+    deliveries,
+    deliveriesRef,
+    loadedOnce,
+    loading,
+    busyDeliveryId,
+    setBusyDeliveryId,
+    commitDeliveries,
+    applyOptimisticEdit,
+    rollBackOptimisticEdit,
+    syncQueue,
+    refreshQueue,
+  };
+}
 
 function QueueControlsContent({
   environmentId,
   bots,
   defaultAgentId,
   deliveries,
+  deliveriesRef,
   selectedAgentId,
   loading,
   busyDeliveryId,
+  channelId,
+  activeTurnId,
   onSelectAgent,
   onRefresh,
-  onSetDeliveries,
+  onCommitDeliveries,
+  onApplyOptimisticEdit,
+  onRollBackOptimisticEdit,
   onSetBusyDeliveryId,
+  onInterruptActiveTurn,
+  onChannelTaskAction,
 }: {
   readonly environmentId: EnvironmentId;
   readonly bots: ReadonlyArray<Pick<OpenBotBot, "id" | "name">>;
   readonly defaultAgentId: string;
   readonly deliveries: readonly OpenBotQueueItem[];
+  readonly deliveriesRef: RefObject<readonly OpenBotQueueItem[]>;
   readonly selectedAgentId: string;
   readonly loading: boolean;
   readonly busyDeliveryId: string | null;
+  readonly channelId?: string | null | undefined;
+  readonly activeTurnId?: string | null | undefined;
   readonly onSelectAgent: (agentId: string) => void;
   readonly onRefresh: (agentId: string) => Promise<void>;
-  readonly onSetDeliveries: (items: readonly OpenBotQueueItem[]) => void;
+  readonly onCommitDeliveries: (agentId: string, items: readonly OpenBotQueueItem[]) => void;
+  readonly onApplyOptimisticEdit: (
+    agentId: string,
+    edit: OpenBotQueueEdit | null,
+  ) => ShownQueueEdit | null;
+  readonly onRollBackOptimisticEdit: (shown: ShownQueueEdit | null) => void;
   readonly onSetBusyDeliveryId: (id: string | null) => void;
+  readonly onInterruptActiveTurn?: (() => Promise<void>) | undefined;
+  readonly onChannelTaskAction?: OpenBotChannelTaskActionHandler | undefined;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const canOperate = useAtomValue(
     serverEnvironment.openbotQueueAction.permissionAtom(environmentId),
   );
-  const runQueue = useAtomCommand(serverEnvironment.openbotQueueAction);
-  const [editing, setEditing] = useState<{
-    readonly deliveryId: string;
-    readonly editId: string;
-    readonly text: string;
-  } | null>(null);
+  const runQueue = useAtomCommand(serverEnvironment.openbotQueueAction, {
+    reportFailure: false,
+  });
+  const runQueueRelease = useAtomCommand(serverEnvironment.openbotQueueAction, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const [editing, setEditing] = useState<ActiveQueueEdit | null>(null);
+  const activeEditRef = useRef<ActiveQueueEdit | null>(null);
 
   const effectiveAgentId = selectedAgentId || defaultAgentId;
-  const activeDeliveries = deliveries.filter(
-    (item) => item.status === "queued" || item.status === "starting",
+  const activeDeliveries = presentQueueDeliveries(deliveries);
+  const reorderableIds = reorderableDmDeliveryIds(activeDeliveries, editing?.deliveryId ?? null);
+  const resolvedActiveTurnId = activeQueueTurnId(
+    deliveries,
+    effectiveAgentId,
+    effectiveAgentId === defaultAgentId ? activeTurnId : null,
   );
-  const reorderableIds = activeDeliveries
-    .filter(
-      (item) =>
-        item.status === "queued" && (!item.editing || editing?.deliveryId === item.deliveryId),
-    )
-    .map((item) => item.deliveryId);
+  const resolvedActiveTurnIdRef = useRef<string | null>(resolvedActiveTurnId);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep latest active turn id available to in-flight async steer/send-now race checks.
+  useEffect(() => {
+    resolvedActiveTurnIdRef.current = resolvedActiveTurnId;
+  }, [resolvedActiveTurnId]);
+
+  const firstDmQueued = activeDeliveries.find(
+    (item) => !isChannelQueueItem(item) && item.status === "queued",
+  );
+  const isHeadEditedElsewhere =
+    firstDmQueued !== undefined &&
+    firstDmQueued.editing &&
+    editing?.deliveryId !== firstDmQueued.deliveryId;
+
+  const reportFailureToast = (
+    fallbackTitle: string,
+    result: AtomCommandResult<unknown, unknown>,
+  ) => {
+    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    const detail = thrownErrorMessage(squashAtomCommandFailure(result), messages);
+    toastManager.add({
+      type: "error",
+      title: fallbackTitle,
+      ...(detail ? { description: detail } : {}),
+    });
+  };
+
+  const releaseActiveEdit = (target?: ActiveQueueEdit | null) => {
+    const current = target ?? activeEditRef.current;
+    if (!current) return Promise.resolve(null);
+    if (activeEditRef.current?.editId === current.editId) {
+      activeEditRef.current = null;
+    }
+    return runQueueRelease({
+      environmentId: current.environmentId,
+      input: {
+        _tag: "cancelEdit",
+        agentId: current.agentId,
+        deliveryId: current.deliveryId,
+        editId: current.editId,
+      },
+    });
+  };
+  const releaseActiveEditStable = useStableCallback(releaseActiveEdit);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release held 60s server edit lock on unmount, collapse, sheet close, or bot switch.
+  useEffect(() => {
+    return () => {
+      void releaseActiveEditStable();
+    };
+  }, [releaseActiveEditStable]);
 
   const handleBeginEdit = async (item: OpenBotQueueItem) => {
-    if (!canOperate || !effectiveAgentId) return;
+    if (!canOperate || !effectiveAgentId || isChannelQueueItem(item)) return;
+    if (activeEditRef.current && activeEditRef.current.deliveryId !== item.deliveryId) {
+      await releaseActiveEdit();
+      setEditing(null);
+    }
     const editId = randomUUID();
     onSetBusyDeliveryId(item.deliveryId);
     const result = await runQueue({
@@ -91,47 +352,62 @@ function QueueControlsContent({
     });
     onSetBusyDeliveryId(null);
     if (result._tag === "Success") {
-      onSetDeliveries(result.value.snapshot.deliveries);
-      setEditing({ deliveryId: item.deliveryId, editId, text: item.text });
+      const nextEdit: ActiveQueueEdit = {
+        environmentId,
+        agentId: effectiveAgentId,
+        deliveryId: item.deliveryId,
+        editId,
+        text: item.text,
+      };
+      activeEditRef.current = nextEdit;
+      onCommitDeliveries(effectiveAgentId, result.value.snapshot.deliveries);
+      setEditing(nextEdit);
+      return;
     }
+    reportFailureToast(gt`Could not start editing queued message`, result);
   };
 
   const handleSaveEdit = async () => {
     if (!editing || !effectiveAgentId) return;
-    onSetBusyDeliveryId(editing.deliveryId);
+    const currentEdit = editing;
+    const snapshot = { agentId: currentEdit.agentId, deliveries: [...deliveriesRef.current] };
+    const shown = onApplyOptimisticEdit(
+      currentEdit.agentId,
+      editTextQueueEdit(snapshot, currentEdit.deliveryId, currentEdit.text),
+    );
+    onSetBusyDeliveryId(currentEdit.deliveryId);
     const result = await runQueue({
       environmentId,
       input: {
         _tag: "saveEdit",
-        agentId: effectiveAgentId,
-        deliveryId: editing.deliveryId,
-        editId: editing.editId,
-        text: editing.text,
+        agentId: currentEdit.agentId,
+        deliveryId: currentEdit.deliveryId,
+        editId: currentEdit.editId,
+        text: currentEdit.text,
       },
     });
     onSetBusyDeliveryId(null);
     if (result._tag === "Success") {
-      onSetDeliveries(result.value.snapshot.deliveries);
+      if (activeEditRef.current?.editId === currentEdit.editId) {
+        activeEditRef.current = null;
+      }
+      onCommitDeliveries(currentEdit.agentId, result.value.snapshot.deliveries);
       setEditing(null);
       toastManager.add({ type: "success", title: gt`Queued message updated` });
+      return;
     }
+    onRollBackOptimisticEdit(shown);
+    reportFailureToast(gt`Could not save queued message`, result);
   };
 
   const handleCancelEdit = async () => {
-    if (!editing || !effectiveAgentId) return;
-    onSetBusyDeliveryId(editing.deliveryId);
-    const result = await runQueue({
-      environmentId,
-      input: {
-        _tag: "cancelEdit",
-        agentId: effectiveAgentId,
-        deliveryId: editing.deliveryId,
-        editId: editing.editId,
-      },
-    });
+    if (!editing) return;
+    const currentEdit = editing;
+    onSetBusyDeliveryId(currentEdit.deliveryId);
+    const result = await releaseActiveEdit(currentEdit);
     onSetBusyDeliveryId(null);
-    if (result._tag === "Success") {
-      onSetDeliveries(result.value.snapshot.deliveries);
+    if (result && result._tag === "Success") {
+      onCommitDeliveries(currentEdit.agentId, result.value.snapshot.deliveries);
     }
     setEditing(null);
   };
@@ -145,6 +421,8 @@ function QueueControlsContent({
     const moved = ids[index]!;
     ids[index] = ids[target]!;
     ids[target] = moved;
+    const snapshot = { agentId: effectiveAgentId, deliveries: [...deliveriesRef.current] };
+    const shown = onApplyOptimisticEdit(effectiveAgentId, reorderQueueEdit(snapshot, ids));
     onSetBusyDeliveryId(deliveryId);
     const result = await runQueue({
       environmentId,
@@ -156,12 +434,15 @@ function QueueControlsContent({
     });
     onSetBusyDeliveryId(null);
     if (result._tag === "Success") {
-      onSetDeliveries(result.value.snapshot.deliveries);
+      onCommitDeliveries(effectiveAgentId, result.value.snapshot.deliveries);
+      return;
     }
+    onRollBackOptimisticEdit(shown);
+    reportFailureToast(gt`Could not reorder queued messages`, result);
   };
 
   const handlePromoteToTask = async (item: OpenBotQueueItem) => {
-    if (!canOperate || !effectiveAgentId) return;
+    if (!canOperate || !effectiveAgentId || isChannelQueueItem(item)) return;
     onSetBusyDeliveryId(item.deliveryId);
     const result = await runQueue({
       environmentId,
@@ -173,18 +454,27 @@ function QueueControlsContent({
     });
     onSetBusyDeliveryId(null);
     if (result._tag === "Success") {
-      onSetDeliveries(result.value.snapshot.deliveries);
+      onCommitDeliveries(effectiveAgentId, result.value.snapshot.deliveries);
       if (result.value._tag === "promoted") {
         toastManager.add({
           type: "success",
           title: gt`Promoted queued message to independent task`,
         });
       }
+      return;
     }
+    reportFailureToast(gt`Could not promote queued message`, result);
   };
 
   const handleSteer = async (item: OpenBotQueueItem) => {
-    if (!canOperate || !effectiveAgentId) return;
+    if (!canOperate || !effectiveAgentId || isChannelQueueItem(item)) return;
+    const expectedTurnId = resolvedActiveTurnIdRef.current;
+    if (!expectedTurnId) return;
+    const snapshot = { agentId: effectiveAgentId, deliveries: [...deliveriesRef.current] };
+    const shown = onApplyOptimisticEdit(
+      effectiveAgentId,
+      steerQueueEdit(snapshot, item.deliveryId, expectedTurnId),
+    );
     onSetBusyDeliveryId(item.deliveryId);
     const result = await runQueue({
       environmentId,
@@ -192,13 +482,19 @@ function QueueControlsContent({
         _tag: "steer",
         agentId: effectiveAgentId,
         deliveryId: item.deliveryId,
-        ...(item.turnId ? { expectedTurnId: item.turnId } : {}),
+        expectedTurnId,
       },
     });
     onSetBusyDeliveryId(null);
     if (result._tag === "Success") {
-      onSetDeliveries(result.value.snapshot.deliveries);
+      onCommitDeliveries(effectiveAgentId, result.value.snapshot.deliveries);
       if (result.value._tag === "steered") {
+        if (
+          result.value.outcome === "rejected" &&
+          resolvedActiveTurnIdRef.current !== expectedTurnId
+        ) {
+          return;
+        }
         toastManager.add({
           type: result.value.outcome === "accepted" ? "success" : "info",
           title:
@@ -209,11 +505,63 @@ function QueueControlsContent({
                 : gt`Steer request sent`,
         });
       }
+      return;
     }
+    onRollBackOptimisticEdit(shown);
+    if (isAtomCommandInterrupted(result)) return;
+    if (resolvedActiveTurnIdRef.current !== expectedTurnId) return;
+    const currentItem = deliveriesRef.current.find((entry) => entry.deliveryId === item.deliveryId);
+    if (currentItem && currentItem.status !== "queued") return;
+    if (isQuietSteerRefusal(squashAtomCommandFailure(result))) return;
+    reportFailureToast(gt`Could not steer queued message`, result);
+  };
+
+  const handleSendNow = async (item: OpenBotQueueItem) => {
+    if (
+      !canOperate ||
+      !effectiveAgentId ||
+      isChannelQueueItem(item) ||
+      !onInterruptActiveTurn ||
+      isHeadEditedElsewhere
+    ) {
+      return;
+    }
+    const turnId = resolvedActiveTurnIdRef.current;
+    if (!turnId) return;
+    if (reorderableIds[0] !== item.deliveryId) {
+      const nextIds = [item.deliveryId, ...reorderableIds.filter((id) => id !== item.deliveryId)];
+      const snapshot = { agentId: effectiveAgentId, deliveries: [...deliveriesRef.current] };
+      const shown = onApplyOptimisticEdit(effectiveAgentId, reorderQueueEdit(snapshot, nextIds));
+      onSetBusyDeliveryId(item.deliveryId);
+      const reorderResult = await runQueue({
+        environmentId,
+        input: {
+          _tag: "reorder",
+          agentId: effectiveAgentId,
+          deliveryIds: nextIds,
+        },
+      });
+      if (reorderResult._tag !== "Success") {
+        onSetBusyDeliveryId(null);
+        onRollBackOptimisticEdit(shown);
+        reportFailureToast(gt`Could not move queued message to front`, reorderResult);
+        return;
+      }
+      onCommitDeliveries(effectiveAgentId, reorderResult.value.snapshot.deliveries);
+    } else {
+      onSetBusyDeliveryId(item.deliveryId);
+    }
+    if (resolvedActiveTurnIdRef.current !== turnId) {
+      onSetBusyDeliveryId(null);
+      return;
+    }
+    await onInterruptActiveTurn();
+    onSetBusyDeliveryId(null);
+    await onRefresh(effectiveAgentId);
   };
 
   const handleCancel = async (item: OpenBotQueueItem) => {
-    if (!canOperate || !effectiveAgentId) return;
+    if (!canOperate || !effectiveAgentId || isChannelQueueItem(item)) return;
     if (item.editing && editing?.deliveryId !== item.deliveryId) {
       const confirmed = await Promise.resolve(
         requestConfirmDialog(
@@ -223,6 +571,11 @@ function QueueControlsContent({
       );
       if (!confirmed) return;
     }
+    const snapshot = { agentId: effectiveAgentId, deliveries: [...deliveriesRef.current] };
+    const shown = onApplyOptimisticEdit(
+      effectiveAgentId,
+      cancelQueueEdit(snapshot, item.deliveryId),
+    );
     onSetBusyDeliveryId(item.deliveryId);
     const result = await runQueue({
       environmentId,
@@ -234,9 +587,25 @@ function QueueControlsContent({
     });
     onSetBusyDeliveryId(null);
     if (result._tag === "Success") {
-      onSetDeliveries(result.value.snapshot.deliveries);
+      if (activeEditRef.current?.deliveryId === item.deliveryId) {
+        activeEditRef.current = null;
+      }
+      onCommitDeliveries(effectiveAgentId, result.value.snapshot.deliveries);
       if (editing?.deliveryId === item.deliveryId) setEditing(null);
       toastManager.add({ type: "info", title: gt`Queued message cancelled` });
+      return;
+    }
+    onRollBackOptimisticEdit(shown);
+    reportFailureToast(gt`Could not cancel queued message`, result);
+  };
+
+  const handleChannelTaskControl = async (item: OpenBotQueueItem, action: "stop" | "cancel") => {
+    if (!item.taskId || !onChannelTaskAction) return;
+    onSetBusyDeliveryId(item.deliveryId);
+    const ok = await onChannelTaskAction(item.taskId, action);
+    onSetBusyDeliveryId(null);
+    if (ok && effectiveAgentId) {
+      await onRefresh(effectiveAgentId);
     }
   };
 
@@ -249,7 +618,8 @@ function QueueControlsContent({
               value={effectiveAgentId}
               disabled={loading}
               onValueChange={(value) => {
-                if (value) {
+                if (value && value !== effectiveAgentId) {
+                  void releaseActiveEdit();
                   setEditing(null);
                   onSelectAgent(value);
                 }
@@ -299,11 +669,22 @@ function QueueControlsContent({
       ) : (
         <div className="space-y-1.5">
           {activeDeliveries.map((item) => {
-            const isEditingHere = editing?.deliveryId === item.deliveryId;
-            const isEditedElsewhere = item.editing && !isEditingHere;
+            const isChannelItem = isChannelQueueItem(item);
+            const isEditingHere = !isChannelItem && editing?.deliveryId === item.deliveryId;
+            const isEditedElsewhere = !isChannelItem && item.editing && !isEditingHere;
             const isBusy = busyDeliveryId === item.deliveryId;
-            const actionable = item.status === "queued" && !isEditedElsewhere && !isBusy;
+            const actionable =
+              !isChannelItem && item.status === "queued" && !isEditedElsewhere && !isBusy;
+            const canSteerNow = actionable && resolvedActiveTurnId !== null;
+            const canSendNow =
+              canSteerNow && onInterruptActiveTurn !== undefined && !isHeadEditedElsewhere;
             const reorderIndex = reorderableIds.indexOf(item.deliveryId);
+            const canActOnChannelTask =
+              isChannelItem &&
+              item.taskId !== null &&
+              channelId != null &&
+              item.channelId === channelId &&
+              onChannelTaskAction !== undefined;
             return (
               <div
                 key={item.deliveryId}
@@ -325,6 +706,11 @@ function QueueControlsContent({
                       <Badge size="sm" variant={item.status === "starting" ? "info" : "secondary"}>
                         {item.status === "starting" ? <T>Steering</T> : <T>Queued</T>}
                       </Badge>
+                      {isChannelItem ? (
+                        <Badge size="sm" variant="outline">
+                          <T>Channel task</T>
+                        </Badge>
+                      ) : null}
                       {isEditedElsewhere ? (
                         <Badge size="sm" variant="warning">
                           <T>Editing</T>
@@ -344,7 +730,41 @@ function QueueControlsContent({
                       </p>
                     ) : null}
                   </div>
-                  {canOperate && !isEditingHere ? (
+                  {isChannelItem ? (
+                    canActOnChannelTask ? (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {item.status === "starting" ? (
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            disabled={isBusy}
+                            aria-label={gt`Stop channel task`}
+                            title={gt`Stop channel task`}
+                            onClick={() => void handleChannelTaskControl(item, "stop")}
+                          >
+                            <SquareIcon aria-hidden />
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost-destructive"
+                            disabled={isBusy}
+                            aria-label={gt`Cancel channel task`}
+                            title={gt`Cancel channel task`}
+                            onClick={() => void handleChannelTaskControl(item, "cancel")}
+                          >
+                            <Trash2Icon aria-hidden />
+                          </Button>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="shrink-0 text-2xs text-muted-foreground">
+                        <T>Managed in channel</T>
+                      </span>
+                    )
+                  ) : canOperate && !isEditingHere ? (
                     <div className="flex shrink-0 items-center gap-0.5">
                       <Button
                         type="button"
@@ -376,13 +796,26 @@ function QueueControlsContent({
                         type="button"
                         size="icon-xs"
                         variant="ghost"
-                        disabled={!actionable}
+                        disabled={!canSteerNow}
                         aria-label={gt`Steer active turn with queued message`}
                         title={gt`Steer now`}
                         onClick={() => void handleSteer(item)}
                       >
                         <CornerUpRightIcon aria-hidden />
                       </Button>
+                      {onInterruptActiveTurn ? (
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={!canSendNow}
+                          aria-label={gt`Send queued message now`}
+                          title={gt`Send now`}
+                          onClick={() => void handleSendNow(item)}
+                        >
+                          <ZapIcon aria-hidden />
+                        </Button>
+                      ) : null}
                       <Button
                         type="button"
                         size="icon-xs"
@@ -428,7 +861,12 @@ function QueueControlsContent({
                       disabled={isBusy}
                       aria-label={gt`Edit queued message text`}
                       onChange={(event) =>
-                        setEditing((prev) => (prev ? { ...prev, text: event.target.value } : null))
+                        setEditing((prev) => {
+                          if (!prev) return null;
+                          const next = { ...prev, text: event.target.value };
+                          activeEditRef.current = next;
+                          return next;
+                        })
                       }
                     />
                     <div className="flex items-center justify-end gap-1.5">
@@ -469,22 +907,27 @@ export function OpenBotQueueBar({
   bots,
   defaultAgentId,
   queuedCountHint = 0,
+  channelId,
+  activeTurnId,
+  liveSignal,
+  onInterruptActiveTurn,
+  onChannelTaskAction,
+  className,
 }: {
   readonly environmentId: EnvironmentId;
   readonly bots: ReadonlyArray<Pick<OpenBotBot, "id" | "name">>;
   readonly defaultAgentId?: string | null | undefined;
   readonly queuedCountHint?: number | undefined;
+  readonly channelId?: string | null | undefined;
+  readonly activeTurnId?: string | null | undefined;
+  readonly liveSignal?: unknown;
+  readonly onInterruptActiveTurn?: (() => Promise<void>) | undefined;
+  readonly onChannelTaskAction?: OpenBotChannelTaskActionHandler | undefined;
+  readonly className?: string | undefined;
 }) {
   const gt = useGT();
-  const runQueue = useAtomCommand(serverEnvironment.openbotQueueAction, {
-    reportFailure: false,
-  });
   const [expanded, setExpanded] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState("");
-  const [deliveries, setDeliveries] = useState<readonly OpenBotQueueItem[]>([]);
-  const [loadedOnce, setLoadedOnce] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [busyDeliveryId, setBusyDeliveryId] = useState<string | null>(null);
 
   const fallbackAgentId =
     defaultAgentId && bots.some((bot) => bot.id === defaultAgentId)
@@ -494,26 +937,23 @@ export function OpenBotQueueBar({
     ? selectedAgentId
     : fallbackAgentId;
 
+  const [lastCount, setLastCount] = useState(queuedCountHint);
+  const queue = useOpenBotQueueState({
+    environmentId,
+    effectiveAgentId,
+    enabled: Boolean(effectiveAgentId),
+    pollActive: expanded || activeTurnId != null || lastCount > 0 || queuedCountHint > 0,
+    liveSignal,
+  });
+
+  const activeCount = presentQueueDeliveries(queue.deliveries).length;
+  if (queue.loadedOnce && activeCount !== lastCount) {
+    setLastCount(activeCount);
+  }
+
   if (!effectiveAgentId) return null;
 
-  const loadQueue = async (agentId: string) => {
-    if (!agentId) return;
-    setLoading(true);
-    const result = await runQueue({
-      environmentId,
-      input: { _tag: "list", agentId },
-    });
-    setLoading(false);
-    setLoadedOnce(true);
-    if (result._tag === "Success") {
-      setDeliveries(result.value.snapshot.deliveries);
-    }
-  };
-
-  const activeCount = deliveries.filter(
-    (item) => item.status === "queued" || item.status === "starting",
-  ).length;
-  const displayCount = loadedOnce ? activeCount : Math.max(activeCount, queuedCountHint);
+  const displayCount = queue.loadedOnce ? activeCount : Math.max(activeCount, queuedCountHint);
 
   if (!expanded && displayCount === 0) return null;
 
@@ -521,14 +961,14 @@ export function OpenBotQueueBar({
     const next = !expanded;
     setExpanded(next);
     if (next) {
-      void loadQueue(effectiveAgentId);
+      void queue.refreshQueue(effectiveAgentId);
     }
   };
 
   return (
     <section
       aria-label={gt`Queued messages`}
-      className="rounded-xl border border-border/70 bg-muted/25 px-3 py-1.5"
+      className={cn("rounded-xl border border-border/70 bg-muted/25 px-3 py-1.5", className)}
     >
       <div className="flex items-center justify-between gap-2">
         <button
@@ -557,20 +997,28 @@ export function OpenBotQueueBar({
       {expanded ? (
         <div className="mt-2 border-t border-border/60 pt-2">
           <QueueControlsContent
+            key={`${environmentId}:${effectiveAgentId}`}
             environmentId={environmentId}
             bots={bots}
             defaultAgentId={fallbackAgentId}
-            deliveries={deliveries}
+            deliveries={queue.deliveries}
+            deliveriesRef={queue.deliveriesRef}
             selectedAgentId={effectiveAgentId}
-            loading={loading}
-            busyDeliveryId={busyDeliveryId}
+            loading={queue.loading}
+            busyDeliveryId={queue.busyDeliveryId}
+            channelId={channelId}
+            activeTurnId={activeTurnId}
             onSelectAgent={(agentId) => {
               setSelectedAgentId(agentId);
-              void loadQueue(agentId);
+              void queue.refreshQueue(agentId);
             }}
-            onRefresh={loadQueue}
-            onSetDeliveries={setDeliveries}
-            onSetBusyDeliveryId={setBusyDeliveryId}
+            onRefresh={queue.refreshQueue}
+            onCommitDeliveries={queue.commitDeliveries}
+            onApplyOptimisticEdit={queue.applyOptimisticEdit}
+            onRollBackOptimisticEdit={queue.rollBackOptimisticEdit}
+            onSetBusyDeliveryId={queue.setBusyDeliveryId}
+            onInterruptActiveTurn={onInterruptActiveTurn}
+            onChannelTaskAction={onChannelTaskAction}
           />
         </div>
       ) : null}
@@ -583,23 +1031,27 @@ export function OpenBotQueueHeaderButton({
   bot,
   bots,
   defaultAgentId,
+  channelId,
+  activeTurnId,
+  liveSignal,
+  onInterruptActiveTurn,
+  onChannelTaskAction,
   size = "icon-xs",
 }: {
   readonly environmentId: EnvironmentId;
   readonly bot?: Pick<OpenBotBot, "id" | "name"> | undefined;
   readonly bots?: ReadonlyArray<Pick<OpenBotBot, "id" | "name">> | undefined;
   readonly defaultAgentId?: string | null | undefined;
+  readonly channelId?: string | null | undefined;
+  readonly activeTurnId?: string | null | undefined;
+  readonly liveSignal?: unknown;
+  readonly onInterruptActiveTurn?: (() => Promise<void>) | undefined;
+  readonly onChannelTaskAction?: OpenBotChannelTaskActionHandler | undefined;
   readonly size?: "icon-xs" | "icon-sm" | undefined;
 }) {
   const gt = useGT();
-  const runQueue = useAtomCommand(serverEnvironment.openbotQueueAction, {
-    reportFailure: false,
-  });
   const [open, setOpen] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState("");
-  const [deliveries, setDeliveries] = useState<readonly OpenBotQueueItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [busyDeliveryId, setBusyDeliveryId] = useState<string | null>(null);
 
   const resolvedBots = bots && bots.length > 0 ? bots : bot ? [bot] : [];
   const fallbackAgentId =
@@ -611,19 +1063,15 @@ export function OpenBotQueueHeaderButton({
     : fallbackAgentId;
   const activeBot = resolvedBots.find((item) => item.id === effectiveAgentId) ?? resolvedBots[0];
 
-  if (!effectiveAgentId || !activeBot) return null;
+  const queue = useOpenBotQueueState({
+    environmentId,
+    effectiveAgentId,
+    enabled: open && Boolean(effectiveAgentId),
+    pollActive: open,
+    liveSignal,
+  });
 
-  const loadQueue = async (agentId: string) => {
-    setLoading(true);
-    const result = await runQueue({
-      environmentId,
-      input: { _tag: "list", agentId },
-    });
-    setLoading(false);
-    if (result._tag === "Success") {
-      setDeliveries(result.value.snapshot.deliveries);
-    }
-  };
+  if (!effectiveAgentId || !activeBot) return null;
 
   return (
     <>
@@ -640,7 +1088,7 @@ export function OpenBotQueueHeaderButton({
             }
             onClick={() => {
               setOpen(true);
-              void loadQueue(effectiveAgentId);
+              void queue.refreshQueue(effectiveAgentId);
             }}
           />
         }
@@ -667,22 +1115,32 @@ export function OpenBotQueueHeaderButton({
             </SheetDescription>
           </SheetHeader>
           <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
-            <QueueControlsContent
-              environmentId={environmentId}
-              bots={resolvedBots}
-              defaultAgentId={fallbackAgentId}
-              deliveries={deliveries}
-              selectedAgentId={effectiveAgentId}
-              loading={loading}
-              busyDeliveryId={busyDeliveryId}
-              onSelectAgent={(agentId) => {
-                setSelectedAgentId(agentId);
-                void loadQueue(agentId);
-              }}
-              onRefresh={loadQueue}
-              onSetDeliveries={setDeliveries}
-              onSetBusyDeliveryId={setBusyDeliveryId}
-            />
+            {open ? (
+              <QueueControlsContent
+                key={`${environmentId}:${effectiveAgentId}`}
+                environmentId={environmentId}
+                bots={resolvedBots}
+                defaultAgentId={fallbackAgentId}
+                deliveries={queue.deliveries}
+                deliveriesRef={queue.deliveriesRef}
+                selectedAgentId={effectiveAgentId}
+                loading={queue.loading}
+                busyDeliveryId={queue.busyDeliveryId}
+                channelId={channelId}
+                activeTurnId={activeTurnId}
+                onSelectAgent={(agentId) => {
+                  setSelectedAgentId(agentId);
+                  void queue.refreshQueue(agentId);
+                }}
+                onRefresh={queue.refreshQueue}
+                onCommitDeliveries={queue.commitDeliveries}
+                onApplyOptimisticEdit={queue.applyOptimisticEdit}
+                onRollBackOptimisticEdit={queue.rollBackOptimisticEdit}
+                onSetBusyDeliveryId={queue.setBusyDeliveryId}
+                onInterruptActiveTurn={onInterruptActiveTurn}
+                onChannelTaskAction={onChannelTaskAction}
+              />
+            ) : null}
           </div>
         </SheetPopup>
       </Sheet>

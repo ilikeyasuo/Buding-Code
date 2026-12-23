@@ -12,7 +12,11 @@ import { BotAskUiCard } from "./chat/BotAskUiCard";
 import { BotMobileBridgeCard } from "./chat/BotMobileBridgeCard";
 import { BotNearSignCard } from "./chat/BotNearSignCard";
 import { ChatVisualBackdropLayer } from "./chat/openbot/ChatVisualBackdropLayer";
+import { OpenBotQueueBar } from "./chat/openbot/OpenBotQueueBar";
+import { BotDmAwaitingRepliesBar } from "./chat/openbot/OpenBotAwaitingReplies";
+import { useSelectionCopy } from "./chat/openbot/selectionCopy";
 import { BotVaultApprovalCard } from "./chat/BotVaultApprovalCard";
+import { OpenBotSafeModeBanner } from "./sidebar/OpenBotSafeModeBanner";
 import { useProjectBot } from "../state/botProjects";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
@@ -3743,6 +3747,7 @@ export default function ChatView(props: ChatViewProps) {
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
   const draftProjectBot = useDraftProjectBot(isDraftHeroState ? activeProjectRef : null);
   const activeBot = useProjectBot(environmentId, activeProject?.id ?? null);
+  useSelectionCopy(activeBot !== null || draftProjectBot !== null);
   const sendBotStarterPrompt = (prompt: string) => {
     const composer = composerRef.current;
     if (!composer) return;
@@ -4284,6 +4289,9 @@ export default function ChatView(props: ChatViewProps) {
                 onDropHandled={clearWorkspaceFileDragActiveStable}
               />
             ) : null}
+            {activeBot || draftProjectBot ? (
+              <OpenBotSafeModeBanner environmentId={activeThread.environmentId} />
+            ) : null}
             <ChatBannerLane
               environmentId={activeThread.environmentId}
               providerStatus={visibleProviderStatus}
@@ -4532,6 +4540,23 @@ export default function ChatView(props: ChatViewProps) {
                             <BotMobileBridgeCard
                               environmentId={activeThreadRef.environmentId}
                               agentId={activeBot.id}
+                            />
+                            <OpenBotQueueBar
+                              environmentId={activeThreadRef.environmentId}
+                              bots={[activeBot]}
+                              defaultAgentId={activeBot.id}
+                              activeTurnId={activeRunningTurnId}
+                              liveSignal={`${activeRunningTurnId ?? ""}:${messages.length}:${activeLatestRun?.status ?? ""}`}
+                              onInterruptActiveTurn={
+                                canInterruptRunningThread ? onInterruptStable : undefined
+                              }
+                              className="mb-2"
+                            />
+                            <BotDmAwaitingRepliesBar
+                              environmentId={activeThreadRef.environmentId}
+                              bot={activeBot}
+                              threadId={activeThreadRef.threadId}
+                              activeTurnRunning={isWorking}
                             />
                           </>
                         ) : null}

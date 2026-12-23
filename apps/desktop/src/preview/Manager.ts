@@ -96,8 +96,29 @@ import {
 } from "./GuestProtocol.ts";
 import { isPreviewAnnotationPayload } from "./PickedElementPayload.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
+import {
+  type LocalSignInCapture,
+  type LocalSignInTarget,
+  LocalSignInWindows,
+} from "./LocalSignInWindow.ts";
 import { DEFAULT_RECORDING_INPUT_OPTIONS, type RecordingInputOptions } from "./RecordingInput.ts";
 import { holdBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
+
+export interface PreviewHttpSignInState {
+  readonly origin: string;
+  readonly realm: string;
+  readonly refused: boolean;
+}
+
+export interface PreviewHttpSignInAnswer {
+  readonly username: string;
+  readonly password: string;
+}
+
+export interface PreviewLocalSignInResult {
+  readonly signedIn: boolean;
+  readonly capture: LocalSignInCapture | null;
+}
 
 export type PreviewNavStatus =
   | { kind: "Idle" }
@@ -126,6 +147,7 @@ export interface PreviewTabState {
   capturing: boolean;
   viewerSize: { readonly width: number; readonly height: number } | null;
   favicon?: DesktopPreviewFavicon;
+  httpSignIn?: PreviewHttpSignInState;
   serverTab?: { readonly threadId: string; readonly tabId: string };
   updatedAt: string;
 }
@@ -680,6 +702,65 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const tabLifecycleGenerations = new Map<string, number>();
   // A guest can fail its first load before registerWebview installs its tab listeners.
   const guestLoadFailures = new Map<number, PreviewAutomationLoadError>();
+  const guestPendingHttpSignIns = new Map<
+    number,
+    {
+      readonly challenge: PreviewHttpSignInState;
+      readonly callback: (username?: string, password?: string) => void;
+    }
+  >();
+  const guestMainFrameUrls = new Map<number, string>();
+  const localSignInWindows = new LocalSignInWindows();
+
+  const isAllowedHttpSignInUrl = (url: URL): boolean => {
+    if (url.protocol === "https:") return true;
+    if (url.protocol !== "http:") return false;
+    const host = url.hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+  };
+
+  const withoutUrlFragment = (rawUrl: string): string => {
+    const hash = rawUrl.indexOf("#");
+    return hash >= 0 ? rawUrl.slice(0, hash) : rawUrl;
+  };
+
+  const setTabHttpSignIn = Effect.fn("PreviewManager.setTabHttpSignIn")(function* (
+    webContentsId: number,
+    httpSignIn: PreviewHttpSignInState | null,
+  ) {
+    const tabId = yield* tabIdForWebContents(webContentsId);
+    if (!tabId) return;
+    const updatedAt = yield* currentIso;
+    const updated = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
+      const current = tabs.get(tabId);
+      if (!current || current.webContentsId !== webContentsId) {
+        return [Option.none<PreviewTabState>(), tabs] as const;
+      }
+      const { httpSignIn: _previous, ...rest } = current;
+      const next: PreviewTabState = httpSignIn
+        ? { ...rest, httpSignIn, updatedAt }
+        : { ...rest, updatedAt };
+      return [
+        Option.some(next),
+        replaceMap(tabs, (copy) => {
+          copy.set(tabId, next);
+        }),
+      ] as const;
+    });
+    if (Option.isSome(updated)) yield* emitIfCurrent(tabId, updated.value);
+  });
+
+  const cancelPendingHttpSignInForGuest = (webContentsId: number): boolean => {
+    const pending = guestPendingHttpSignIns.get(webContentsId);
+    if (!pending) return false;
+    guestPendingHttpSignIns.delete(webContentsId);
+    try {
+      pending.callback();
+    } catch {
+      // Ignore already-settled login callbacks.
+    }
+    return true;
+  };
 
   const attempt = <A>(errorContext: PreviewOperationContext, evaluate: () => A) =>
     Effect.try({
@@ -1965,6 +2046,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       browserHost.setCaptureDrawn(closedTab.serverTab, undefined);
     }
     if (closedTab.webContentsId != null) {
+      cancelPendingHttpSignInForGuest(closedTab.webContentsId);
+      guestMainFrameUrls.delete(closedTab.webContentsId);
       yield* Effect.all(
         [
           detachControlSession(closedTab.webContentsId, closedTab.serverTab),
@@ -1974,8 +2057,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       );
     }
     const updatedAt = yield* currentIso;
+    const { httpSignIn: _closedHttpSignIn, ...closedRest } = closedTab;
     const closed: PreviewTabState = {
-      ...closedTab,
+      ...closedRest,
       webContentsId: null,
       navStatus: { kind: "Idle" },
       canGoBack: false,
@@ -2146,6 +2230,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       wc.send(ANNOTATION_THEME_CHANNEL, annotationTheme);
       wc.send(ANNOTATION_SEND_ENABLED_CHANNEL, annotationSendEnabled.get(tabId) === true);
     });
+    const pendingSignIn = guestPendingHttpSignIns.get(webContentsId);
+    if (pendingSignIn) {
+      yield* setTabHttpSignIn(webContentsId, pendingSignIn.challenge);
+    }
     const latestNavStatus = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.navStatus;
     if (
       pendingUrl &&
@@ -2227,7 +2315,51 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     ).pipe(Effect.ignore);
     yield* rendererHistory.register(wc, { surface: "preview" });
     wc.on("did-start-navigation", (event) => {
-      if (event.isMainFrame && !event.isSameDocument) guestLoadFailures.delete(webContentsId);
+      if (event.isMainFrame && !event.isSameDocument) {
+        guestLoadFailures.delete(webContentsId);
+        if (typeof event.url === "string") {
+          guestMainFrameUrls.set(webContentsId, withoutUrlFragment(event.url));
+        } else {
+          guestMainFrameUrls.delete(webContentsId);
+        }
+        if (cancelPendingHttpSignInForGuest(webContentsId)) {
+          runFork(setTabHttpSignIn(webContentsId, null).pipe(Effect.ignore));
+        }
+      }
+    });
+    wc.on("did-redirect-navigation", (event) => {
+      if (event.isMainFrame && typeof event.url === "string") {
+        guestMainFrameUrls.set(webContentsId, withoutUrlFragment(event.url));
+      }
+    });
+    wc.on("did-navigate", () => {
+      if (cancelPendingHttpSignInForGuest(webContentsId)) {
+        runFork(setTabHttpSignIn(webContentsId, null).pipe(Effect.ignore));
+      }
+    });
+    wc.on("login", (event, details, authInfo, callback) => {
+      if (authInfo.isProxy) return;
+      const scheme = authInfo.scheme.toLowerCase();
+      const parsedUrl = URL.canParse(details.url) ? new URL(details.url) : null;
+      const expectedMainUrl = guestMainFrameUrls.get(webContentsId);
+      if (
+        !details.isRequestForNavigation ||
+        (scheme !== "basic" && scheme !== "digest") ||
+        !parsedUrl ||
+        !isAllowedHttpSignInUrl(parsedUrl) ||
+        (expectedMainUrl !== undefined && withoutUrlFragment(details.url) !== expectedMainUrl)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      cancelPendingHttpSignInForGuest(webContentsId);
+      const challenge: PreviewHttpSignInState = {
+        origin: parsedUrl.origin,
+        realm: authInfo.realm,
+        refused: !details.firstAuthAttempt,
+      };
+      guestPendingHttpSignIns.set(webContentsId, { challenge, callback });
+      runFork(setTabHttpSignIn(webContentsId, challenge).pipe(Effect.ignore));
     });
     wc.on("did-fail-load", (_event, code, description, validatedUrl, isMainFrame) => {
       if (code === -3 || !isMainFrame) return;
@@ -2239,6 +2371,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     });
     wc.once("destroyed", () => {
       guestLoadFailures.delete(webContentsId);
+      guestMainFrameUrls.delete(webContentsId);
+      cancelPendingHttpSignInForGuest(webContentsId);
       runFork(
         Effect.gen(function* () {
           yield* hideDestroyedGuest(webContentsId);
@@ -3936,9 +4070,65 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     );
   });
 
-  yield* Effect.addFinalizer(() => destroy().pipe(Effect.ignore));
+  const answerHttpSignIn = Effect.fn("PreviewManager.answerHttpSignIn")(function* (
+    tabId: string,
+    answer: PreviewHttpSignInAnswer | null,
+  ) {
+    const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
+    if (!tab) return yield* new PreviewTabNotFoundError({ tabId });
+    const webContentsId = tab.webContentsId;
+    if (webContentsId == null) return;
+    const pending = guestPendingHttpSignIns.get(webContentsId);
+    if (!pending) return;
+    guestPendingHttpSignIns.delete(webContentsId);
+    yield* setTabHttpSignIn(webContentsId, null);
+    yield* attempt({ operation: "answerHttpSignIn", tabId, webContentsId }, () => {
+      if (answer) pending.callback(answer.username, answer.password);
+      else pending.callback();
+    });
+  });
+
+  const openLocalSignIn = Effect.fn("PreviewManager.openLocalSignIn")(function* (
+    target: LocalSignInTarget,
+    url: string,
+  ) {
+    yield* localSignInWindows
+      .open(target, url)
+      .pipe(
+        Effect.mapError(
+          (cause) => new PreviewOperationError({ operation: "openLocalSignIn", cause }),
+        ),
+      );
+  });
+
+  const finishLocalSignIn = Effect.fn("PreviewManager.finishLocalSignIn")(function* (
+    send: boolean,
+  ): Effect.fn.Return<PreviewLocalSignInResult | null, PreviewManagerError> {
+    if (!send) {
+      yield* localSignInWindows.discard();
+      return null;
+    }
+    const capture = yield* localSignInWindows
+      .collect()
+      .pipe(
+        Effect.mapError(
+          (cause) => new PreviewOperationError({ operation: "finishLocalSignIn", cause }),
+        ),
+      );
+    yield* localSignInWindows.discard();
+    if (!capture) return null;
+    const signedIn = capture.cookies.length > 0 || (capture.storage?.entries.length ?? 0) > 0;
+    return { signedIn, capture };
+  });
+
+  yield* Effect.addFinalizer(() =>
+    Effect.all([destroy().pipe(Effect.ignore), localSignInWindows.discard()], { discard: true }),
+  );
 
   return {
+    answerHttpSignIn,
+    openLocalSignIn,
+    finishLocalSignIn,
     cancelPickElement,
     captureScreenshot,
     closeTab,
@@ -4207,6 +4397,17 @@ export class PreviewManager extends Context.Service<
     readonly setShown: (tabId: string, shown: boolean) => Effect.Effect<void>;
     readonly setCaptureDrawn: (tabId: string, drawn: boolean) => Effect.Effect<void>;
     readonly openDevTools: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
+    readonly answerHttpSignIn: (
+      tabId: string,
+      answer: PreviewHttpSignInAnswer | null,
+    ) => Effect.Effect<void, PreviewManagerError>;
+    readonly openLocalSignIn: (
+      target: LocalSignInTarget,
+      url: string,
+    ) => Effect.Effect<void, PreviewManagerError>;
+    readonly finishLocalSignIn: (
+      send: boolean,
+    ) => Effect.Effect<PreviewLocalSignInResult | null, PreviewManagerError>;
     readonly clearCookies: (
       partitions?: ReadonlyArray<string>,
     ) => Effect.Effect<void, PreviewManagerError>;
@@ -4372,6 +4573,9 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     setShown: operations.setShown,
     setCaptureDrawn: operations.setCaptureDrawn,
     openDevTools: operations.openDevTools,
+    answerHttpSignIn: operations.answerHttpSignIn,
+    openLocalSignIn: operations.openLocalSignIn,
+    finishLocalSignIn: operations.finishLocalSignIn,
     clearCookies: Effect.fn("PreviewManager.clearCookies")(function* (partitions) {
       yield* browserSession
         .clearCookies(partitions)

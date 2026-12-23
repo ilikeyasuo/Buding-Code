@@ -51,6 +51,7 @@ import {
 import { MemberRequest } from "../../channels/ChannelRequests";
 import { BotEmailConfirmCard } from "../../chat/BotEmailConfirmCard";
 import { BotAskUiCard } from "../../chat/BotAskUiCard";
+import { BotMobileBridgeCard } from "../../chat/BotMobileBridgeCard";
 import { BotNearSignCard } from "../../chat/BotNearSignCard";
 import { BotVaultApprovalCard } from "../../chat/BotVaultApprovalCard";
 import { BotVoiceButton } from "../../chat/BotVoiceButton";
@@ -58,6 +59,7 @@ import { ComposerSpeechControls } from "../../chat/ComposerSpeechButton";
 import { splitTransferredFiles } from "../../chat/workspaceFileDrop";
 import type { ComposerPromptEditorHandle } from "../../ComposerPromptEditorTiptap";
 import { BrowserTakeoverCard } from "../../preview/BrowserTakeoverCard";
+import { OpenBotSafeModeBanner } from "../../sidebar/OpenBotSafeModeBanner";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
@@ -343,12 +345,17 @@ function DockInlineRequests({
           agentIds={[bot.id]}
         />
       ) : null}
-      {showGlobalBotCards ? <BotVaultApprovalCard environmentId={environmentId} /> : null}
+      {showGlobalBotCards ? (
+        <BotVaultApprovalCard environmentId={environmentId} agentId={bot.id} />
+      ) : null}
       {showGlobalBotCards ? (
         <BotNearSignCard environmentId={environmentId} agentId={bot.id} />
       ) : null}
       {showGlobalBotCards ? (
         <BotEmailConfirmCard environmentId={environmentId} agentId={bot.id} />
+      ) : null}
+      {showGlobalBotCards ? (
+        <BotMobileBridgeCard environmentId={environmentId} agentId={bot.id} />
       ) : null}
       {pendingThread ? (
         <MemberRequest
@@ -692,6 +699,8 @@ export default function DockChat({
           <XIcon aria-hidden />
         </Button>
       </header>
+
+      {seat.kind == "bot" ? <OpenBotSafeModeBanner environmentId={environmentId} compact /> : null}
 
       {seat.kind == "bot" ? (
         <DockInlineRequests seat={seat} activeThreadId={threadId} providers={providers ?? []} />
