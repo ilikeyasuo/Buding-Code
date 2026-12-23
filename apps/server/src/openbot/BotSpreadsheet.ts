@@ -1999,6 +1999,33 @@ const updateCalcChainXml = (
   });
   if (survivingCount === 0) {
     delete entries["xl/calcChain.xml"];
+    const contentTypesRaw = entries["[Content_Types].xml"];
+    if (contentTypesRaw) {
+      const contentTypesXml = decoder.decode(contentTypesRaw);
+      const cleanedContentTypes = contentTypesXml.replace(
+        /<Override\b[^>]*\bPartName\s*=\s*(?:"\/?xl\/calcChain\.xml"|'\/?xl\/calcChain\.xml')[^>]*\/?>(?:<\/Override>)?/giu,
+        "",
+      );
+      if (cleanedContentTypes !== contentTypesXml) {
+        entries["[Content_Types].xml"] = encoder.encode(cleanedContentTypes);
+      }
+    }
+    const workbookRelsRaw = entries["xl/_rels/workbook.xml.rels"];
+    if (workbookRelsRaw) {
+      const workbookRelsXml = decoder.decode(workbookRelsRaw);
+      const cleanedWorkbookRels = workbookRelsXml
+        .replace(
+          /<Relationship\b[^>]*\bTarget\s*=\s*(?:"(?:\.\/|\/xl\/)?calcChain\.xml"|'(?:\.\/|\/xl\/)?calcChain\.xml')[^>]*\/?>(?:<\/Relationship>)?/giu,
+          "",
+        )
+        .replace(
+          /<Relationship\b[^>]*\bType\s*=\s*(?:"[^"]*\/calcChain"|'[^']*\/calcChain')[^>]*\/?>(?:<\/Relationship>)?/giu,
+          "",
+        );
+      if (cleanedWorkbookRels !== workbookRelsXml) {
+        entries["xl/_rels/workbook.xml.rels"] = encoder.encode(cleanedWorkbookRels);
+      }
+    }
     return;
   }
   entries["xl/calcChain.xml"] = encoder.encode(updated);

@@ -3,6 +3,7 @@ import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { AuthAccessWriteScope, AuthOrchestrationReadScope } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   openBotDeepLink,
@@ -16,13 +17,16 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { ChannelViewer } from "./AgentAccessStore.ts";
 import {
   HOSTED_SITE_UPLOAD_LIMITS,
   MAX_CLIPBOARD_BYTES,
@@ -39,6 +43,7 @@ import {
   redactBackgroundCommand,
   resolveClipboardWriteCandidates,
   resolveMacosVersion,
+  resolveMacosVersionAsync,
   resolveRemoteDesktopIceServers,
   resolveRemoteDesktopProxyBindHost,
   resolveRemoteDesktopViewerOrigin,
@@ -704,17 +709,30 @@ describe("OpenBot Extensions Platform", () => {
         const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-ext-orgs-" });
 
         const ext = yield* makeBotExtensions(baseDir, () => {});
+        // Missing actor context must fail closed on createOrg
+        const missingActorCreate = yield* ext
+          .createOrg({ name: "No Actor Org", edition: "team", seatLimit: 2 })
+          .pipe(Effect.exit);
+        expect(missingActorCreate._tag).toBe("Failure");
+
         const created = yield* ext.createOrg({
           name: "Acme Robotics",
           edition: "team",
           seatLimit: 2,
           ownerEmail: "alice@acme.test",
           ownerName: "Alice",
+          actorRole: "owner",
         });
         expect(created.slug).toBe("acme-robotics");
         expect(created.edition).toBe("team");
         expect(created.seatLimit).toBe(2);
         expect(created.memberCount).toBe(1);
+
+        // Missing actor context must fail closed on addOrgMember
+        const missingActorAdd = yield* ext
+          .addOrgMember({ orgId: created.id, email: "noactor@acme.test" })
+          .pipe(Effect.exit);
+        expect(missingActorAdd._tag).toBe("Failure");
 
         // Add second member (hits seatLimit = 2)
         const withBob = yield* ext.addOrgMember({
@@ -722,6 +740,7 @@ describe("OpenBot Extensions Platform", () => {
           email: "bob@acme.test",
           displayName: "Bob",
           role: "admin",
+          actorRole: "owner",
         });
         expect(withBob.memberCount).toBe(2);
 
@@ -731,24 +750,26 @@ describe("OpenBot Extensions Platform", () => {
             orgId: created.id,
             email: "carol@acme.test",
             displayName: "Carol",
+            actorRole: "owner",
           })
           .pipe(Effect.exit);
         expect(overLimit._tag).toBe("Failure");
 
         // Shrinking seatLimit below current memberCount must fail
         const shrinkBlocked = yield* ext
-          .updateOrg({ id: created.id, seatLimit: 1 })
+          .updateOrg({ id: created.id, seatLimit: 1, actorRole: "owner" })
           .pipe(Effect.exit);
         expect(shrinkBlocked._tag).toBe("Failure");
 
         // Removing Bob frees a seat so Carol can join
         const bob = withBob.members.find((m) => m.email === "bob@acme.test");
         expect(bob).toBeDefined();
-        yield* ext.removeOrgMember(created.id, bob!.id);
+        yield* ext.removeOrgMember(created.id, bob!.id, undefined, { actorRole: "owner" });
         const withCarol = yield* ext.addOrgMember({
           orgId: created.id,
           email: "carol@acme.test",
           displayName: "Carol",
+          actorRole: "owner",
         });
         expect(withCarol.memberCount).toBe(2);
 
@@ -953,17 +974,20 @@ describe("OpenBot Extensions Platform", () => {
             edition: "team",
             seatLimit: 5,
             ownerEmail: "owner@relay.test",
+            actorRole: "owner",
           });
           const withMember = yield* ext.addOrgMember({
             orgId: org.id,
             email: "dev@relay.test",
             role: "member",
+            actorRole: "owner",
           });
           const dev = withMember.members.find((m) => m.email === "dev@relay.test")!;
           const updated = yield* ext.updateOrgMemberRole({
             orgId: org.id,
             memberId: dev.id,
             role: "admin",
+            actorRole: "owner",
           });
           expect(updated.role).toBe("admin");
           const patchCall = relayRequests.find(
@@ -1633,11 +1657,13 @@ describe("OpenBot Extensions Platform", () => {
             edition: "team",
             seatLimit: 5,
             ownerEmail: "owner@siteorg.test",
+            actorRole: "owner",
           });
           const orgWithMembers = yield* ext.addOrgMember({
             orgId: org.id,
             email: "alice@siteorg.test",
             role: "member",
+            actorRole: "owner",
           });
           const alice = orgWithMembers.members.find((m) => m.email === "alice@siteorg.test")!;
 
@@ -1692,6 +1718,19 @@ describe("OpenBot Extensions Platform", () => {
           const unauthOrg = yield* ext.readSiteFile("org-portal", "index.html").pipe(Effect.flip);
           expect(unauthOrg.reason).toBe("refused");
 
+          // Authenticated caller without orgMember or matching memberEmail MUST fail closed
+          const bareAuthOrg = yield* ext
+            .readSiteFile("org-portal", "index.html", { authenticated: true })
+            .pipe(Effect.flip);
+          expect(bareAuthOrg.reason).toBe("refused");
+
+          // Authenticated orgMember: true (e.g. host admin) succeeds
+          const adminOrg = yield* ext.readSiteFile("org-portal", "index.html", {
+            authenticated: true,
+            orgMember: true,
+          });
+          expect(adminOrg.path).toBe("index.html");
+
           // Authenticated non-member MUST fail
           const nonMemberOrg = yield* ext
             .readSiteFile("org-portal", "index.html", {
@@ -1716,6 +1755,7 @@ describe("OpenBot Extensions Platform", () => {
             orgId: org.id,
             memberId: alice.id,
             disabled: true,
+            actorRole: "owner",
           });
           const disabledMemberOrg = yield* ext
             .readSiteFile("org-portal", "index.html", {
@@ -1897,6 +1937,7 @@ describe("OpenBot Extensions Platform", () => {
             edition: "team",
             seatLimit: 3,
             ownerEmail: "owner@parity.test",
+            actorRole: "owner",
           });
           const owner = org.members.find((m) => m.role === "owner")!;
 
@@ -1905,6 +1946,7 @@ describe("OpenBot Extensions Platform", () => {
             orgId: org.id,
             email: "bob@parity.test",
             role: "member",
+            actorRole: "owner",
           });
           const bob = withRelayMember.members.find((m) => m.email === "bob@parity.test")!;
           expect(bob.id).toBe("relay-mem-999");
@@ -1936,9 +1978,14 @@ describe("OpenBot Extensions Platform", () => {
             ),
           ).toBe(true);
 
-          // Owner cannot be removed, demoted, or disabled
+          // Owner cannot be removed, demoted, or disabled (even by an owner actor)
           const removeOwner = yield* ext
-            .action({ _tag: "removeOrgMember", orgId: org.id, memberId: owner.id })
+            .action({
+              _tag: "removeOrgMember",
+              orgId: org.id,
+              memberId: owner.id,
+              actorMemberId: owner.id,
+            })
             .pipe(Effect.exit);
           expect(removeOwner._tag).toBe("Failure");
           const demoteOwner = yield* ext
@@ -1947,6 +1994,7 @@ describe("OpenBot Extensions Platform", () => {
               orgId: org.id,
               memberId: owner.id,
               role: "admin",
+              actorMemberId: owner.id,
             })
             .pipe(Effect.exit);
           expect(demoteOwner._tag).toBe("Failure");
@@ -1956,6 +2004,7 @@ describe("OpenBot Extensions Platform", () => {
               orgId: org.id,
               memberId: owner.id,
               disabled: true,
+              actorMemberId: owner.id,
             })
             .pipe(Effect.exit);
           expect(disableOwner._tag).toBe("Failure");
@@ -2014,7 +2063,136 @@ describe("OpenBot Extensions Platform", () => {
             })
             .pipe(Effect.exit);
           expect(nonMemberRejected._tag).toBe("Failure");
+
+          // Non-admin ChannelViewer cannot invoke createOrg via action()
+          const nonAdminCreateOrg = yield* reloaded
+            .action({ _tag: "createOrg", name: "Unauthorized Org" })
+            .pipe(
+              Effect.provideService(ChannelViewer, {
+                id: "member-nonadmin",
+                name: "Member",
+                admin: false,
+              }),
+              Effect.exit,
+            );
+          expect(nonAdminCreateOrg._tag).toBe("Failure");
+
+          // Async macOS version resolver works without blocking sync calls
+          expect(yield* resolveMacosVersionAsync("darwin", { MACOS_VERSION: "15.4.1" })).toBe(
+            "15.4.1",
+          );
+          expect(yield* resolveMacosVersionAsync("darwin", {}, "24.3.0")).toBe("15.3.0");
         }),
       ).pipe(Effect.provide(makeTestLayer("t3-ext-orgs-parity-"))),
+  );
+
+  it.effect(
+    "webhookRoute enforces org membership fail-closed on hosted sites with org visibility",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ext-webhook-org-" });
+          const ext = yield* makeBotExtensions(baseDir, () => {});
+          const org = yield* ext.createOrg({
+            name: "Web Org",
+            edition: "team",
+            seatLimit: 5,
+            ownerEmail: "owner@weborg.test",
+            actorRole: "owner",
+          });
+          yield* ext.addOrgMember({
+            orgId: org.id,
+            email: "member@weborg.test",
+            role: "member",
+            actorRole: "owner",
+          });
+          yield* ext.action({
+            _tag: "publishSite",
+            slug: "org-http-site",
+            title: "Org HTTP Site",
+            visibility: "org",
+            files: [{ path: "index.html", content: "<h1>Org Secret</h1>" }],
+          });
+
+          const { layerBotWebhookRoute } = yield* Effect.promise(() => import("./webhookRoute.ts"));
+          const { OpenBotChannels } = yield* Effect.promise(() => import("./OpenBotChannels.ts"));
+          const sessions: Record<
+            string,
+            { readonly subject: string; readonly scopes: readonly string[] }
+          > = {
+            "admin-tok": { subject: "desktop-bootstrap", scopes: [AuthAccessWriteScope] },
+            "member-tok": {
+              subject: "member@weborg.test",
+              scopes: [AuthOrchestrationReadScope],
+            },
+            "outsider-tok": {
+              subject: "outsider@evil.test",
+              scopes: [AuthOrchestrationReadScope],
+            },
+          };
+          const fakeAuth = Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
+            authenticateHttpRequest: (req: {
+              readonly headers: Record<string, string | undefined>;
+            }) => {
+              const authHeader = req.headers["authorization"] ?? "";
+              const token = authHeader.replace(/^Bearer\s+/iu, "");
+              const match = sessions[token];
+              if (!match) return Effect.fail("unauthorized" as never);
+              return Effect.succeed({
+                sessionId: "sess-1" as never,
+                subject: match.subject,
+                method: "bearer-access-token" as const,
+                scopes: match.scopes as never,
+              });
+            },
+          } as unknown as EnvironmentAuth.EnvironmentAuth["Service"]);
+          const fakeChannels = Layer.succeed(OpenBotChannels, {
+            extensions: ext,
+            safeMode: { isActive: () => false },
+          } as unknown as (typeof OpenBotChannels)["Service"]);
+
+          const { handler, dispose } = HttpRouter.toWebHandler(
+            layerBotWebhookRoute.pipe(Layer.provide(Layer.mergeAll(fakeAuth, fakeChannels))),
+            { disableLogger: true },
+          );
+          try {
+            const unauth = yield* Effect.promise(() =>
+              handler(new Request("http://t3.local/api/openbot/sites/org-http-site/index.html")),
+            );
+            expect(unauth.status).toBe(401);
+
+            const outsider = yield* Effect.promise(() =>
+              handler(
+                new Request("http://t3.local/api/openbot/sites/org-http-site/index.html", {
+                  headers: { authorization: "Bearer outsider-tok" },
+                }),
+              ),
+            );
+            expect(outsider.status).toBe(403);
+
+            const member = yield* Effect.promise(() =>
+              handler(
+                new Request("http://t3.local/api/openbot/sites/org-http-site/index.html", {
+                  headers: { authorization: "Bearer member-tok" },
+                }),
+              ),
+            );
+            expect(member.status).toBe(200);
+            expect(yield* Effect.promise(() => member.text())).toContain("Org Secret");
+
+            const admin = yield* Effect.promise(() =>
+              handler(
+                new Request("http://t3.local/api/openbot/sites/org-http-site/index.html", {
+                  headers: { authorization: "Bearer admin-tok" },
+                }),
+              ),
+            );
+            expect(admin.status).toBe(200);
+          } finally {
+            yield* Effect.promise(dispose);
+          }
+        }),
+      ).pipe(Effect.provide(makeTestLayer("t3-ext-webhook-org-"))),
   );
 });

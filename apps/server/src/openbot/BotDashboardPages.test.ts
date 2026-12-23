@@ -4,8 +4,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as HttpRouter from "effect/http/HttpRouter";
 import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   makeBotDashboardPages,
@@ -431,27 +433,136 @@ describe("BotDashboardPages", () => {
           expect(publishedText).not.toContain("http://127.0.0.1/artifacts/");
           expect(publishedText).toContain("/api/openbot/pages/");
 
-          // 2. Password length validation rejects <8 chars and accepts 8+ chars with spaces intact.
+          // 2. Password validation rejects <8 chars, whitespace-only, and CR/LF; accepts NFC & spaces.
           const shortErr = yield* pages
             .action({ _tag: "setProtection", pageId, password: "1234567" })
             .pipe(Effect.flip);
           expect(shortErr.reason).toBe("refused");
 
-          yield* pages.action({ _tag: "setProtection", pageId, password: "  spaces  " });
+          const blankErr = yield* pages
+            .action({ _tag: "setProtection", pageId, password: "        " })
+            .pipe(Effect.flip);
+          expect(blankErr.reason).toBe("refused");
+
+          const newlineErr = yield* pages
+            .action({ _tag: "setProtection", pageId, password: "secret\npass123" })
+            .pipe(Effect.flip);
+          expect(newlineErr.reason).toBe("refused");
+
+          const crErr = yield* pages
+            .action({ _tag: "setProtection", pageId, password: "secret\rpass123" })
+            .pipe(Effect.flip);
+          expect(crErr.reason).toBe("refused");
+
+          // NFD password normalizes to NFC cleanly and verifies via NFC
+          yield* pages.action({ _tag: "setProtection", pageId, password: "cafe\u03011234" });
           const publicUrl = pages.read(pageId)?.publicUrl ?? "";
           expect(publicUrl.startsWith(`${OPENBOT_DASHBOARD_PAGE_PATH_PREFIX}/`)).toBe(true);
           const slug = publicUrl.slice(`${OPENBOT_DASHBOARD_PAGE_PATH_PREFIX}/`.length);
+          const httpsRes = makeMockRes();
+          yield* pages.servePublishedPage(
+            slug,
+            {
+              method: "POST",
+              headers: {
+                "content-type": "application/x-www-form-urlencoded",
+                "x-forwarded-proto": "https",
+              },
+              body: `password=${encodeURIComponent("caf\u00e91234")}`,
+            },
+            httpsRes,
+          );
+          expect(httpsRes.statusCode).toBe(303);
+          expect(httpsRes.headers["set-cookie"]).toContain("; Secure");
+
+          // Updating page content and reverting to same rendered hash still updates pageUpdatedAt so publicOutdated clears
+          yield* pages.action({ _tag: "setProtection", pageId, password: "  spaces  " });
+          const beforeUpdate = pages.read(pageId)!;
+          yield* TestClock.adjust("2 seconds");
+          yield* pages.action({
+            _tag: "update",
+            pageId,
+            title: beforeUpdate.title,
+            markdown: "# Status\n\nTemporary edit.",
+          });
+          yield* TestClock.adjust("2 seconds");
+          yield* pages.action({
+            _tag: "update",
+            pageId,
+            title: beforeUpdate.title,
+            markdown: beforeUpdate.markdown ?? "",
+          });
+          const afterUpdate = pages.read(pageId)!;
+          expect(afterUpdate.updatedAt).not.toBe(beforeUpdate.updatedAt);
+          expect(afterUpdate.publicOutdated).toBe(true);
+          yield* pages.action({ _tag: "publish", pageId });
+          const afterRepublish = pages.read(pageId)!;
+          expect(afterRepublish.publicOutdated).toBeUndefined();
+
           const lockedRes = makeMockRes();
           yield* pages.servePublishedPage(slug, { method: "GET" }, lockedRes);
           expect(lockedRes.statusCode).toBe(401);
 
-          // 3. Concurrent publish calls serialize cleanly.
+          // 3. webhookRoute rate-limits password POSTs per slug+IP and sets Secure cookie on HTTPS
+          const { layerBotWebhookRoute } = yield* Effect.promise(() => import("./webhookRoute.ts"));
+          const { OpenBotChannels } = yield* Effect.promise(() => import("./OpenBotChannels.ts"));
+          const fakeChannels = Layer.succeed(OpenBotChannels, {
+            dashboardPages: pages,
+            safeMode: { isActive: () => false },
+          } as unknown as (typeof OpenBotChannels)["Service"]);
+          const { handler, dispose } = HttpRouter.toWebHandler(
+            layerBotWebhookRoute.pipe(Layer.provide(fakeChannels)),
+            { disableLogger: true },
+          );
+          try {
+            let saw429 = false;
+            for (let i = 0; i < 12; i += 1) {
+              const res = yield* Effect.promise(() =>
+                handler(
+                  new Request(`http://t3.local${OPENBOT_DASHBOARD_PAGE_PATH_PREFIX}/${slug}`, {
+                    method: "POST",
+                    headers: {
+                      "content-type": "application/x-www-form-urlencoded",
+                      "x-forwarded-for": "203.0.113.10",
+                    },
+                    body: "password=wrong-pass",
+                  }),
+                ),
+              );
+              if (res.status === 429) {
+                saw429 = true;
+                break;
+              }
+            }
+            expect(saw429).toBe(true);
+
+            // A different client IP succeeds and gets Secure cookie when x-forwarded-proto: https
+            const httpsWebhookRes = yield* Effect.promise(() =>
+              handler(
+                new Request(`http://t3.local${OPENBOT_DASHBOARD_PAGE_PATH_PREFIX}/${slug}`, {
+                  method: "POST",
+                  headers: {
+                    "content-type": "application/x-www-form-urlencoded",
+                    "x-forwarded-for": "203.0.113.99",
+                    "x-forwarded-proto": "https",
+                  },
+                  body: `password=${encodeURIComponent("  spaces  ")}`,
+                }),
+              ),
+            );
+            expect(httpsWebhookRes.status).toBe(303);
+            expect(httpsWebhookRes.headers.get("set-cookie")).toContain("; Secure");
+          } finally {
+            yield* Effect.promise(dispose);
+          }
+
+          // 4. Concurrent publish calls serialize cleanly.
           yield* Effect.all(
             [pages.action({ _tag: "publish", pageId }), pages.action({ _tag: "publish", pageId })],
             { concurrency: 2 },
           );
 
-          // 4. reconcileAgents removes published slugs for removed agents.
+          // 5. reconcileAgents removes published slugs for removed agents.
           yield* pages.reconcileAgents(new Set(["bot-other"]));
           expect(pages.list().pages).toEqual([]);
           const goneRes = makeMockRes();

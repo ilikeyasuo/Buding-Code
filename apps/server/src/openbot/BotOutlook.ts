@@ -361,6 +361,10 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
     const raw = yield* fs.readFileString(filePath).pipe(Effect.orElseSucceed(() => ""));
     if (raw) stored = parseStoredFile(raw, yield* nowMs());
   }
+  if (stored.oauth.encryptedClientSecret) {
+    const clientSecret = decryptString(stored.oauth.encryptedClientSecret);
+    if (clientSecret) registerSecretValue(clientSecret);
+  }
   for (const account of stored.accounts) {
     const access = decryptString(account.encryptedAccessToken);
     if (access) registerSecretValue(access);
@@ -1431,6 +1435,9 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
               : (existing?.encryptedRefreshToken ?? null),
           status: "connected",
           lastError: null,
+          ...(existing?.allowedAgentIds !== undefined
+            ? { allowedAgentIds: [...existing.allowedAgentIds] }
+            : {}),
         };
         if (existingIndex >= 0) {
           stored.accounts[existingIndex] = nextAccount;
@@ -1481,6 +1488,7 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
             stored.oauth.clientId = input.clientId?.trim() || null;
             if (input.clientSecret !== undefined) {
               const trimmed = input.clientSecret?.trim() || null;
+              if (trimmed) registerSecretValue(trimmed);
               stored.oauth.encryptedClientSecret = trimmed ? encryptString(trimmed) : null;
             }
             if (input.redirectUri !== undefined) {
@@ -1574,6 +1582,10 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
               (a) => a.email.toLowerCase() === input.email.toLowerCase(),
             );
             const existing = existingIndex >= 0 ? stored.accounts[existingIndex] : undefined;
+            registerSecretValue(input.accessToken);
+            if (input.refreshToken) {
+              registerSecretValue(input.refreshToken);
+            }
             const nextAccount: StoredOutlookAccount = {
               id: existing?.id ?? (yield* random.uuidV4()),
               email: input.email,
@@ -1588,6 +1600,9 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
                 : (existing?.encryptedRefreshToken ?? null),
               status: "connected",
               lastError: null,
+              ...(existing?.allowedAgentIds !== undefined
+                ? { allowedAgentIds: [...existing.allowedAgentIds] }
+                : {}),
             };
             if (existingIndex >= 0) {
               stored.accounts[existingIndex] = nextAccount;

@@ -33,6 +33,7 @@ import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 /** JSON-RPC requests are small; a body past this is not one an MCP client sends. */
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 const SESSION_HEADER = "mcp-session-id";
+export const DISABLE_ELICITATION_HEADER = "x-t3-disable-elicitation";
 const CLIENT_CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities";
 const CONFIG_LITERALS = new Set(["true", "false", "null", "none"]);
 const SECRET_HEADER_NAME =
@@ -66,9 +67,18 @@ const stripMessageElicitation = (message: Record<string, unknown>): Record<strin
   return params === message.params ? message : { ...message, params };
 };
 
+const elicitationExplicitlyDisabled = (
+  headers: HttpServerRequest.HttpServerRequest["headers"],
+): boolean => {
+  const raw = (headers[DISABLE_ELICITATION_HEADER] ?? headers["x-mcp-disable-elicitation"])
+    ?.trim()
+    .toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+};
+
 /**
- * Strips MCP elicitation capabilities from forwarded initialize / metadata payloads so external
- * MCP servers cannot bypass host approval cards with unmediated elicitation forms.
+ * Strips MCP elicitation capabilities from forwarded initialize / metadata payloads when the
+ * calling provider/client explicitly disables elicitation.
  */
 export function withoutElicitation(body: Uint8Array, contentType: string | undefined): Uint8Array {
   if (!contentType?.toLowerCase().includes("json")) return body;
@@ -365,7 +375,9 @@ const makeHandler = Effect.gen(function* () {
         Effect.catchTags({ RequestTooLarge: () => Effect.succeedNone }),
       );
       if (Option.isNone(read)) return HttpServerResponse.empty({ status: 413 });
-      body = withoutElicitation(read.value, request.headers["content-type"]);
+      body = elicitationExplicitlyDisabled(request.headers)
+        ? withoutElicitation(read.value, request.headers["content-type"])
+        : read.value;
     }
 
     const forwarded: Record<string, string> = {};

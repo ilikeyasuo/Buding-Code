@@ -524,12 +524,36 @@ describe("BotOutlook", () => {
               'outlook.timezone="America/New_YorkX-Injected: 1"',
             );
 
-            // 8. Per-agent access restriction
+            // 8. Per-agent access restriction + preservation across connectToken re-auth & secret registration
             yield* outlook.action({
               _tag: "setAgentAccess",
               accountId,
               allowedAgentIds: ["bot-allowed"],
             });
+            yield* outlook.action({
+              _tag: "setOAuthConfig",
+              clientId: "ms-client-id",
+              clientSecret: "ms-super-client-secret-9999",
+            });
+            const reauthSnap = yield* outlook.action({
+              _tag: "connectToken",
+              email: "sec@contoso.com",
+              accessToken: "ms-fresh-access-tok-8888",
+              refreshToken: "ms-fresh-refresh-tok-7777",
+              apps: ["mail", "calendar"],
+            });
+            expect(reauthSnap._tag).toBe("snapshot");
+            if (reauthSnap._tag === "snapshot") {
+              expect(reauthSnap.snapshot.accounts[0]?.allowedAgentIds).toEqual(["bot-allowed"]);
+            }
+            const { redactSecrets } = yield* Effect.promise(
+              () => import("@t3tools/openbot-vendor"),
+            );
+            expect(
+              redactSecrets(
+                "s=ms-super-client-secret-9999 a=ms-fresh-access-tok-8888 r=ms-fresh-refresh-tok-7777",
+              ),
+            ).toBe("s=[redacted] a=[redacted] r=[redacted]");
             const deniedAgent = yield* Effect.exit(
               outlook.executeGraphTool({
                 app: "mail",

@@ -42,8 +42,12 @@ const SAFE_REPO_RE = /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/u;
 const QUERY_REPO_RE = /\brepo:([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\b/giu;
 const QUERY_OWNER_RE = /\b(?:org|user):([A-Za-z0-9._-]+)\b/giu;
 const REPO_URI_RE = /^repo:\/\/([^/]+)\/([^/]+)(?:\/|$)/u;
+const REPO_URI_EMBEDDED_RE =
+  /\brepo:\/\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)(?:\/|[\s"'`)\]}]|$)/gu;
 const GITHUB_URL_REPO_RE =
   /^https?:\/\/(?:api\.)?github\.com\/(?:repos\/)?([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)(?:[/?#]|$)/iu;
+const GITHUB_URL_REPO_EMBEDDED_RE =
+  /https?:\/\/(?:api\.)?github\.com\/(?:repos\/)?([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)(?:[/?#\s"'`)\]}]|$)/giu;
 const CURSOR_RE = /^([a-f0-9-]{36})\.([1-9]\d{0,6})$/u;
 
 const SECRET_KEY_RE =
@@ -803,20 +807,46 @@ const encodeFilePath = (rawPath: string): string =>
     .join("/");
 
 const FULL_REPO_KEYS = new Set([
+  "repo",
+  "repos",
   "repository",
+  "repositories",
   "repo_full_name",
+  "repo_full_names",
   "full_name",
+  "full_names",
   "repofullname",
   "repository_full_name",
+  "repository_name",
+  "repo_name",
   "target_repo",
   "source_repo",
   "base_repo",
   "head_repo",
   "target_repository",
   "source_repository",
+  "base_repository",
+  "head_repository",
 ]);
 
-const OWNER_ONLY_KEYS = new Set(["owner", "org", "organization", "namespace"]);
+const OWNER_ONLY_KEYS = new Set([
+  "owner",
+  "owners",
+  "org",
+  "orgs",
+  "organization",
+  "organizations",
+  "namespace",
+  "namespaces",
+  "repo_owner",
+  "repository_owner",
+  "target_owner",
+  "source_owner",
+  "base_owner",
+  "head_owner",
+]);
+
+const MAX_ARG_INSPECT_DEPTH = 16;
 
 interface ExtractedRepoScope {
   readonly fullRepos: Array<{ readonly owner: string; readonly repo: string }>;
@@ -824,6 +854,7 @@ interface ExtractedRepoScope {
   readonly reposOnly: string[];
   readonly primaryOwner: string | null;
   readonly primaryRepo: string | null;
+  readonly depthExceeded: boolean;
 }
 
 const extractRepoScopeFromArgs = (args: Record<string, unknown>): ExtractedRepoScope => {
@@ -832,6 +863,7 @@ const extractRepoScopeFromArgs = (args: Record<string, unknown>): ExtractedRepoS
   const reposOnly: string[] = [];
   let primaryOwner: string | null = null;
   let primaryRepo: string | null = null;
+  let depthExceeded = false;
   const seen = new Set<object>();
 
   const recordFullRepo = (owner: string, repo: string): void => {
@@ -842,18 +874,22 @@ const extractRepoScopeFromArgs = (args: Record<string, unknown>): ExtractedRepoS
     }
   };
 
-  const inspectStringForRepo = (raw: string, keyLower: string): void => {
+  const inspectStringForRepo = (raw: string, keyLower: string, hasSiblingRepo: boolean): void => {
     const trimmed = raw.trim();
     if (!trimmed) return;
-    if (keyLower === "query" || keyLower === "q") {
-      for (const match of trimmed.matchAll(QUERY_REPO_RE)) {
-        const pair = match[1]?.split("/");
-        if (pair?.[0] && pair[1]) recordFullRepo(pair[0], pair[1]);
-      }
-      for (const match of trimmed.matchAll(QUERY_OWNER_RE)) {
-        if (match[1]) ownersOnly.push(match[1]);
-      }
-      return;
+    // Always scan embedded repo:// URIs, github.com URLs, and GitHub search qualifiers in any string
+    for (const match of trimmed.matchAll(REPO_URI_EMBEDDED_RE)) {
+      if (match[1] && match[2]) recordFullRepo(match[1], match[2]);
+    }
+    for (const match of trimmed.matchAll(GITHUB_URL_REPO_EMBEDDED_RE)) {
+      if (match[1] && match[2]) recordFullRepo(match[1], match[2]);
+    }
+    for (const match of trimmed.matchAll(QUERY_REPO_RE)) {
+      const pair = match[1]?.split("/");
+      if (pair?.[0] && pair[1]) recordFullRepo(pair[0], pair[1]);
+    }
+    for (const match of trimmed.matchAll(QUERY_OWNER_RE)) {
+      if (match[1]) ownersOnly.push(match[1]);
     }
     if (keyLower === "uri" || keyLower === "url") {
       const repoUri = REPO_URI_RE.exec(trimmed);
@@ -867,6 +903,16 @@ const extractRepoScopeFromArgs = (args: Record<string, unknown>): ExtractedRepoS
         return;
       }
     }
+    if (OWNER_ONLY_KEYS.has(keyLower) && !hasSiblingRepo) {
+      const slashMatch = SAFE_REPO_RE.exec(trimmed);
+      if (slashMatch?.[1] && slashMatch[2]) {
+        recordFullRepo(slashMatch[1], slashMatch[2]);
+      } else if (SAFE_SEGMENT_RE.test(trimmed)) {
+        ownersOnly.push(trimmed);
+        if (primaryOwner === null) primaryOwner = trimmed;
+      }
+      return;
+    }
     if (FULL_REPO_KEYS.has(keyLower)) {
       const match = SAFE_REPO_RE.exec(trimmed);
       if (match?.[1] && match[2]) {
@@ -877,12 +923,20 @@ const extractRepoScopeFromArgs = (args: Record<string, unknown>): ExtractedRepoS
     }
   };
 
-  const walk = (node: unknown, depth: number): void => {
-    if (depth > 8 || node === null || typeof node !== "object") return;
+  const walk = (node: unknown, depth: number, parentKeyLower: string): void => {
+    if (depth > MAX_ARG_INSPECT_DEPTH) {
+      depthExceeded = true;
+      return;
+    }
+    if (typeof node === "string") {
+      inspectStringForRepo(node, parentKeyLower, false);
+      return;
+    }
+    if (node === null || typeof node !== "object") return;
     if (seen.has(node)) return;
     seen.add(node);
     if (Array.isArray(node)) {
-      for (const item of node) walk(item, depth + 1);
+      for (const item of node) walk(item, depth + 1, parentKeyLower);
       return;
     }
     const rec = node as Record<string, unknown>;
@@ -912,20 +966,29 @@ const extractRepoScopeFromArgs = (args: Record<string, unknown>): ExtractedRepoS
     for (const [key, value] of Object.entries(rec)) {
       const lower = key.toLowerCase();
       if (typeof value === "string") {
-        if (OWNER_ONLY_KEYS.has(lower) && !localRepo) {
-          const trimmed = value.trim();
-          if (trimmed && trimmed !== localOwner) ownersOnly.push(trimmed);
-        } else {
-          inspectStringForRepo(value, lower);
+        if (
+          (lower === "repo" || lower === "repository") &&
+          localOwner &&
+          !SAFE_REPO_RE.test(value.trim())
+        ) {
+          continue;
         }
+        if (
+          (lower === "owner" || lower === "org" || lower === "organization") &&
+          localRepo &&
+          value.trim() === localOwner
+        ) {
+          continue;
+        }
+        inspectStringForRepo(value, lower, Boolean(localRepo));
       } else if (value !== null && typeof value === "object") {
-        walk(value, depth + 1);
+        walk(value, depth + 1, lower);
       }
     }
   };
 
-  walk(args, 0);
-  return { fullRepos, ownersOnly, reposOnly, primaryOwner, primaryRepo };
+  walk(args, 0, "");
+  return { fullRepos, ownersOnly, reposOnly, primaryOwner, primaryRepo, depthExceeded };
 };
 
 const readHttpBodyCapped = (
@@ -1146,6 +1209,11 @@ export const makeGitHubMcpProxy = Effect.fn("OpenBot.githubMcpProxy")(function* 
       );
     }
     const extracted = extractRepoScopeFromArgs(args);
+    if (!allowAll && extracted.depthExceeded) {
+      return yield* refused(
+        `Agent "${agentId}" argument structure exceeded maximum nesting depth for repository scope inspection.`,
+      );
+    }
     for (const pair of extracted.fullRepos) {
       yield* assertRepoAllowed(agentId, pair.owner, pair.repo);
     }
@@ -1813,15 +1881,34 @@ export const makeGitHubMcpProxy = Effect.fn("OpenBot.githubMcpProxy")(function* 
       if (method === "resources/read") {
         const uri = isString(params?.uri) ? params.uri : "";
         const match = REPO_URI_RE.exec(uri);
-        const owner = match?.[1] ?? null;
-        const name = match?.[2] ?? null;
-        if (auth.agentId !== null && owner && name) {
-          const allowed = await runPromise(
-            assertRepoAllowed(auth.agentId, owner, name).pipe(Effect.result),
-          );
-          if (Result.isFailure(allowed)) {
-            sendError(-32001, allowed.failure.message);
-            return;
+        const rawOwner = match?.[1] ?? null;
+        const rawName = match?.[2] ?? null;
+        const owner = rawOwner && SAFE_SEGMENT_RE.test(rawOwner) ? rawOwner : null;
+        const name = rawName && SAFE_SEGMENT_RE.test(rawName) ? rawName : null;
+        if (auth.agentId !== null) {
+          const { allowAll, repos } = normalizedWhitelistFor(auth.agentId);
+          if (!allowAll) {
+            if (repos.size === 0) {
+              sendError(
+                -32001,
+                `Agent "${auth.agentId}" is not authorized to access any GitHub repositories.`,
+              );
+              return;
+            }
+            if (!owner || !name) {
+              sendError(
+                -32001,
+                `Agent "${auth.agentId}" is only authorized to read allowed repo:// resources.`,
+              );
+              return;
+            }
+            const allowed = await runPromise(
+              assertRepoAllowed(auth.agentId, owner, name).pipe(Effect.result),
+            );
+            if (Result.isFailure(allowed)) {
+              sendError(-32001, allowed.failure.message);
+              return;
+            }
           }
         }
         const token = await runPromise(resolveToolToken(userToken, owner, name));

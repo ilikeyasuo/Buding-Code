@@ -53,6 +53,8 @@ const FORM_MEDIA_TYPE = "application/x-www-form-urlencoded";
 const BEARER_PATTERN = /^Bearer\s+(\S+)$/iu;
 const MCP_LINK_MAX_BYTES = 512 * 1024;
 const PUBLISHED_PAGE_FORM_MAX_BYTES = 16_384;
+const PUBLISHED_PAGE_POST_WINDOW_MS = 60_000;
+const PUBLISHED_PAGE_POST_MAX_ATTEMPTS = 10;
 const MOBILE_INSTALL_REDEEM_MAX_BYTES = 8 * 1024;
 const CLIENT_BROWSER_CONTROL_MAX_BYTES = 256 * 1024;
 const CLIENT_BROWSER_RESULT_MAX_BYTES = 2 * 1024 * 1024;
@@ -178,6 +180,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
     const maybeBots = yield* Effect.serviceOption(OpenBotBots);
     const maybeAuth = yield* Effect.serviceOption(EnvironmentAuth.EnvironmentAuth);
     const windows = new Map<string, { since: number; count: number }>();
+    const publishedPagePostWindows = new Map<string, { since: number; count: number }>();
 
     const servePublishedPage = Effect.fn("OpenBotWebhookRoute.servePublishedPage")(
       function* (request: HttpServerRequest.HttpServerRequest) {
@@ -186,6 +189,31 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
         const method = request.method.toUpperCase();
         let bodyText: string | undefined;
         if (method === "POST") {
+          const now = yield* Clock.currentTimeMillis;
+          const clientIp =
+            Option.getOrNull(request.remoteAddress) ??
+            request.headers["x-forwarded-for"]?.split(",")[0]?.trim() ??
+            "unknown";
+          const rateKey = `${slug.trim().toLowerCase()}:${clientIp}`;
+          const current = publishedPagePostWindows.get(rateKey);
+          if (current && now - current.since < PUBLISHED_PAGE_POST_WINDOW_MS) {
+            if (++current.count > PUBLISHED_PAGE_POST_MAX_ATTEMPTS) {
+              return HttpServerResponse.empty({
+                status: 429,
+                headers: {
+                  "cache-control": "no-store",
+                  "retry-after": String(Math.ceil(PUBLISHED_PAGE_POST_WINDOW_MS / 1_000)),
+                },
+              });
+            }
+          } else {
+            publishedPagePostWindows.delete(rateKey);
+            if (publishedPagePostWindows.size >= 10_000) {
+              const oldest = publishedPagePostWindows.keys().next();
+              if (!oldest.done) publishedPagePostWindows.delete(oldest.value);
+            }
+            publishedPagePostWindows.set(rateKey, { since: now, count: 1 });
+          }
           const length = Number(request.headers["content-length"] ?? "0");
           if (!Number.isFinite(length) || length > PUBLISHED_PAGE_FORM_MAX_BYTES) {
             return answer(413);
@@ -202,11 +230,18 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
           }
           bodyText = Buffer.from(body.value).toString("utf8");
         }
+        const forwardedProto = request.headers["x-forwarded-proto"]
+          ?.split(",")[0]
+          ?.trim()
+          .toLowerCase();
+        const secure =
+          forwardedProto === "https" || request.url.toLowerCase().startsWith("https://");
         const response = yield* dashboardPages.handlePublishedPageRequest(slug, {
           method,
           cookieHeader: request.headers["cookie"],
           contentType: request.headers["content-type"],
           body: bodyText,
+          secure,
         });
         if (response.body.length === 0) {
           return HttpServerResponse.empty({
@@ -331,16 +366,30 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
     const serveSiteFile = Effect.fn("OpenBotWebhookRoute.serveSiteFile")(
       function* (request: HttpServerRequest.HttpServerRequest, slug: string, filePath: string) {
         const requiresAuth = extensions.siteRequiresAuth(slug);
-        let authenticated = false;
+        let accessOptions: {
+          readonly authenticated: boolean;
+          readonly orgMember?: boolean;
+          readonly memberEmail?: string;
+          readonly memberId?: string;
+        } = { authenticated: false };
         if (requiresAuth) {
           if (Option.isNone(maybeAuth)) return answer(401);
           const session = yield* maybeAuth.value
             .authenticateHttpRequest(request)
             .pipe(Effect.option);
           if (Option.isNone(session)) return answer(401);
-          authenticated = true;
+          const isAdminSession = session.value.scopes.includes(AuthAccessWriteScope);
+          const subjectTrimmed = session.value.subject.trim();
+          const memberEmail = subjectTrimmed.includes("@") ? subjectTrimmed : undefined;
+          const memberId = !memberEmail && subjectTrimmed.length > 0 ? subjectTrimmed : undefined;
+          accessOptions = {
+            authenticated: true,
+            ...(isAdminSession ? { orgMember: true } : {}),
+            ...(memberEmail !== undefined ? { memberEmail } : {}),
+            ...(memberId !== undefined ? { memberId } : {}),
+          };
         }
-        const file = yield* extensions.readSiteFile(slug, filePath, { authenticated }).pipe(
+        const file = yield* extensions.readSiteFile(slug, filePath, accessOptions).pipe(
           Effect.map((result) => ({ _tag: "ok" as const, result })),
           Effect.catch((error) => Effect.succeed({ _tag: "err" as const, error })),
         );
