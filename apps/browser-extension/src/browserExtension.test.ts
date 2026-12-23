@@ -12,6 +12,29 @@ import {
   validateComposerAttachment,
 } from "./attachments.ts";
 import {
+  DEFAULT_DICTATION_TRANSCRIPTION_OPTIONS,
+  DICTATION_EVENT_MESSAGE,
+  DICTATION_MESSAGE,
+  DICTATION_OFFSCREEN_MESSAGE,
+  type SpeechRecognitionErrorEventLike,
+  type SpeechRecognitionEventLike,
+  type SpeechRecognitionLike,
+  appendVoiceTranscript,
+  computeAudioLevel,
+  decodeBase64ToBytes,
+  decodeDictationEvent,
+  decodeDictationRequest,
+  decodeDictationStopResponse,
+  encodeBytesToBase64,
+  encodeVoiceTranscribeBody,
+  formatDictationDuration,
+  getWebSpeechRecognitionCtor,
+  pcm16ToFloat32Bytes,
+  resampleMonoTo16kPcm16,
+  startWebSpeechDictation,
+  transcribePcm16OnServer,
+} from "./dictation.ts";
+import {
   EXTERNAL_PING_TYPE,
   EXTERNAL_SIGN_IN_TYPE,
   clearPendingExternalSignIn,
@@ -1074,5 +1097,197 @@ describe("browser-extension external sign-in validation", () => {
         (globalThis as { chrome?: unknown }).chrome = originalChrome;
       }
     }
+  });
+});
+
+describe("browser-extension voice dictation & offscreen audio", () => {
+  it("encodes 16 kHz mono PCM, level meters, transcripts, and T3 /api/voice/transcribe frames", () => {
+    expect(formatDictationDuration(0)).toBe("0:00");
+    expect(formatDictationDuration(65)).toBe("1:05");
+    expect(formatDictationDuration(-4)).toBe("0:00");
+
+    expect(appendVoiceTranscript("", "  Hello world  ")).toBe("Hello world");
+    expect(appendVoiceTranscript("Draft", "more text")).toBe("Draft more text");
+    expect(appendVoiceTranscript("Draft\n", "next line")).toBe("Draft\nnext line");
+    expect(appendVoiceTranscript("Keep", "   ")).toBe("Keep");
+
+    expect(computeAudioLevel([])).toBe(0);
+    expect(computeAudioLevel([0, 0, 0, 0])).toBe(0);
+    expect(computeAudioLevel([0.5, -0.5, 0.5, -0.5])).toBeGreaterThan(0.5);
+    expect(computeAudioLevel([1, -1])).toBeLessThanOrEqual(1);
+
+    // Resample 48 kHz -> 16 kHz (3:1 downsampling) and verify base64 + float32 conversion.
+    const input48k = new Float32Array(48);
+    input48k.fill(0.5);
+    const pcm16 = resampleMonoTo16kPcm16(input48k, 48_000);
+    expect(pcm16.byteLength).toBe(16 * 2);
+    const roundtripped = decodeBase64ToBytes(encodeBytesToBase64(pcm16));
+    expect(Array.from(roundtripped)).toEqual(Array.from(pcm16));
+
+    const float32Bytes = pcm16ToFloat32Bytes(pcm16);
+    expect(float32Bytes.byteLength).toBe(16 * 4);
+    const body = encodeVoiceTranscribeBody(float32Bytes);
+    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const metaLen = view.getUint32(0, true);
+    const decodedMeta = JSON.parse(new TextDecoder().decode(body.subarray(4, 4 + metaLen)));
+    expect(decodedMeta).toEqual(DEFAULT_DICTATION_TRANSCRIPTION_OPTIONS);
+    expect(body.byteLength).toBe(4 + metaLen + float32Bytes.byteLength);
+  });
+
+  it("decodes dictation messages/events and posts audio to /api/voice/transcribe", async () => {
+    expect(
+      decodeDictationRequest({ kind: DICTATION_MESSAGE, action: "start" }, DICTATION_MESSAGE),
+    ).toEqual({ kind: DICTATION_MESSAGE, action: "start" });
+    expect(
+      decodeDictationRequest(
+        { kind: DICTATION_OFFSCREEN_MESSAGE, action: "stop" },
+        DICTATION_OFFSCREEN_MESSAGE,
+      ),
+    ).toEqual({ kind: DICTATION_OFFSCREEN_MESSAGE, action: "stop" });
+    expect(
+      decodeDictationRequest({ kind: DICTATION_MESSAGE, action: "invalid" }, DICTATION_MESSAGE),
+    ).toBeNull();
+
+    expect(
+      decodeDictationEvent({
+        kind: DICTATION_EVENT_MESSAGE,
+        event: "level",
+        level: 1.5,
+        seconds: 4.9,
+      }),
+    ).toEqual({
+      kind: DICTATION_EVENT_MESSAGE,
+      event: "level",
+      level: 1,
+      seconds: 4,
+    });
+    expect(decodeDictationEvent({ kind: DICTATION_EVENT_MESSAGE, event: "max-duration" })).toEqual({
+      kind: DICTATION_EVENT_MESSAGE,
+      event: "max-duration",
+    });
+    expect(decodeDictationStopResponse({ ok: true, text: "ship it" })).toEqual({
+      ok: true,
+      text: "ship it",
+    });
+
+    const pcm16 = resampleMonoTo16kPcm16(new Float32Array([0.25, -0.25, 0.25, -0.25]), 16_000);
+    const captured: { url: string; auth: string | null; contentType: string | null } = {
+      url: "",
+      auth: null,
+      contentType: null,
+    };
+    const okResult = await transcribePcm16OnServer({
+      serverUrl: "http://localhost:3773/",
+      authToken: "t3_token_123",
+      pcm16,
+      fetchImpl: (async (url, init) => {
+        captured.url = String(url);
+        const headers = new Headers(init?.headers);
+        captured.auth = headers.get("authorization");
+        captured.contentType = headers.get("content-type");
+        return new Response(JSON.stringify({ text: "  deploy staging now  " }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as typeof fetch,
+    });
+    expect(okResult).toEqual({ ok: true, text: "deploy staging now" });
+    expect(captured).toEqual({
+      url: "http://localhost:3773/api/voice/transcribe",
+      auth: "Bearer t3_token_123",
+      contentType: "application/octet-stream",
+    });
+
+    // Server speech unavailable maps to code: "unavailable" so Web Speech fallback can activate.
+    const unavailableResult = await transcribePcm16OnServer({
+      serverUrl: "http://localhost:3773",
+      authToken: "t3_token_123",
+      pcm16,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ code: "speech_unavailable", message: "No local model" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        })) as typeof fetch,
+    });
+    expect(unavailableResult).toEqual({
+      ok: false,
+      code: "unavailable",
+      error: "No local model",
+    });
+  });
+
+  it("runs Web Speech API fallback cleanly across transcript, error, and cancel flows", () => {
+    const instances: FakeRecognition[] = [];
+    class FakeRecognition implements SpeechRecognitionLike {
+      continuous = false;
+      interimResults = false;
+      lang = "";
+      onresult: ((event: SpeechRecognitionEventLike) => void) | null = null;
+      onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null = null;
+      onend: (() => void) | null = null;
+      started = false;
+      stopped = false;
+      aborted = false;
+
+      constructor() {
+        instances.push(this);
+      }
+      start(): void {
+        this.started = true;
+      }
+      stop(): void {
+        this.stopped = true;
+        this.onend?.();
+      }
+      abort(): void {
+        this.aborted = true;
+      }
+    }
+
+    expect(getWebSpeechRecognitionCtor({ webkitSpeechRecognition: FakeRecognition })).toBe(
+      FakeRecognition,
+    );
+    expect(getWebSpeechRecognitionCtor({})).toBeNull();
+
+    const transcripts: string[] = [];
+    const errors: Array<{ code: string; message: string }> = [];
+    let ended = 0;
+
+    const session = startWebSpeechDictation({
+      ctor: FakeRecognition,
+      lang: "en-US",
+      onTranscript: (text) => transcripts.push(text),
+      onError: (code, message) => errors.push({ code, message }),
+      onEnd: () => {
+        ended += 1;
+      },
+    });
+    const first = instances.at(-1);
+    expect(first?.started).toBe(true);
+    first?.onresult?.({
+      resultIndex: 0,
+      results: [
+        { isFinal: true, 0: { transcript: "Hello" } },
+        { isFinal: false, 0: { transcript: "world" } },
+      ],
+    });
+    session.stop();
+    expect(transcripts).toEqual(["Hello world"]);
+    expect(errors).toEqual([]);
+    expect(ended).toBe(1);
+
+    // Cancel must abort without emitting transcript or error callbacks.
+    const cancelled = startWebSpeechDictation({
+      ctor: FakeRecognition,
+      onTranscript: (text) => transcripts.push(text),
+      onError: (code, message) => errors.push({ code, message }),
+      onEnd: () => {
+        ended += 1;
+      },
+    });
+    cancelled.cancel();
+    expect(instances.at(-1)?.aborted).toBe(true);
+    expect(transcripts).toEqual(["Hello world"]);
+    expect(ended).toBe(1);
   });
 });

@@ -155,12 +155,64 @@
           >
             +
           </button>
+          <div id="channel-dictation-strip" class="sp-dictation-strip hidden" role="status">
+            <span class="sp-dictation-lead">
+              <i class="sp-dictation-dot" aria-hidden="true"></i>
+              <span id="channel-dictation-time" class="sp-dictation-time">0:00</span>
+            </span>
+            <div id="channel-dictation-wave" class="sp-dictation-wave" aria-hidden="true"></div>
+            <button
+              id="channel-dictation-cancel"
+              type="button"
+              class="sp-dictation-cancel"
+              aria-label="Cancel dictation"
+              title="Cancel dictation (Esc)"
+            >
+              &times;
+            </button>
+          </div>
           <textarea
             id="channel-input"
             class="sp-textarea"
             rows="1"
             placeholder="Message channel… (paste or attach files)"
           ></textarea>
+          <button
+            id="channel-mic-btn"
+            type="button"
+            class="sp-icon-btn sp-mic-btn"
+            aria-label="Start voice dictation"
+            aria-pressed="false"
+            title="Voice dictation"
+          >
+            <svg
+              class="sp-mic-glyph"
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+              <path d="M5 10a7 7 0 0 0 14 0"></path>
+              <line x1="12" y1="17" x2="12" y2="22"></line>
+              <line x1="8" y1="22" x2="16" y2="22"></line>
+            </svg>
+            <svg
+              class="sp-mic-stop"
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <rect x="5" y="5" width="14" height="14" rx="2.5"></rect>
+            </svg>
+          </button>
           <button id="channel-send" type="submit" class="sp-btn sp-btn-primary">Send</button>
         </form>
       </section>
@@ -204,12 +256,64 @@
           >
             +
           </button>
+          <div id="bot-dictation-strip" class="sp-dictation-strip hidden" role="status">
+            <span class="sp-dictation-lead">
+              <i class="sp-dictation-dot" aria-hidden="true"></i>
+              <span id="bot-dictation-time" class="sp-dictation-time">0:00</span>
+            </span>
+            <div id="bot-dictation-wave" class="sp-dictation-wave" aria-hidden="true"></div>
+            <button
+              id="bot-dictation-cancel"
+              type="button"
+              class="sp-dictation-cancel"
+              aria-label="Cancel dictation"
+              title="Cancel dictation (Esc)"
+            >
+              &times;
+            </button>
+          </div>
           <textarea
             id="bot-input"
             class="sp-textarea"
             rows="1"
             placeholder="Message agent… (paste or attach files)"
           ></textarea>
+          <button
+            id="bot-mic-btn"
+            type="button"
+            class="sp-icon-btn sp-mic-btn"
+            aria-label="Start voice dictation"
+            aria-pressed="false"
+            title="Voice dictation"
+          >
+            <svg
+              class="sp-mic-glyph"
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+              <path d="M5 10a7 7 0 0 0 14 0"></path>
+              <line x1="12" y1="17" x2="12" y2="22"></line>
+              <line x1="8" y1="22" x2="16" y2="22"></line>
+            </svg>
+            <svg
+              class="sp-mic-stop"
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <rect x="5" y="5" width="14" height="14" rx="2.5"></rect>
+            </svg>
+          </button>
           <button id="bot-send" type="submit" class="sp-btn sp-btn-primary">Send</button>
         </form>
       </section>

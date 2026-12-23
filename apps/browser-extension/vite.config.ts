@@ -52,6 +52,7 @@ function budingCodeExtensionManifest(development: boolean): Plugin {
           "alarms",
           "scripting",
           "sidePanel",
+          "offscreen",
         ],
         host_permissions: [
           "http://localhost/*",
@@ -122,6 +123,8 @@ export default defineConfig(({ mode }) => {
         input: {
           popup: "popup.html",
           sidepanel: "sidepanel.html",
+          offscreen: "offscreen.html",
+          microphone: "microphone.html",
           background: "src/background.ts",
           "x-content": "src/x-content.ts",
         },

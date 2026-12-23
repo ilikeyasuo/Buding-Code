@@ -9,6 +9,19 @@ import {
 } from "../../../packages/contracts/src/openbotBrowserExtensionX.ts";
 import { ClientBrowserBridge } from "./bridge.ts";
 import {
+  DICTATION_MESSAGE,
+  DICTATION_OFFSCREEN_MESSAGE,
+  type DictationStartResponse,
+  type DictationStopResponse,
+  MICROPHONE_PAGE,
+  OFFSCREEN_PAGE,
+  decodeBase64ToBytes,
+  decodeDictationRequest,
+  isDictationErrorResult,
+  isDictationOffscreenStopResult,
+  transcribePcm16OnServer,
+} from "./dictation.ts";
+import {
   EXTERNAL_PING_TYPE,
   clearPendingExternalSignIn,
   decodeExternalExtensionRequest,
@@ -46,6 +59,123 @@ const PANEL_PAGE = "sidepanel.html";
 const OUTBOX_ALARM = "openbot-x-outbox";
 const X_SENT_NOTIFICATION = "openbot-x-sent-";
 const RULES_CHECK_MS = 60 * 60 * 1_000;
+
+let creatingOffscreen: Promise<void> | null = null;
+
+async function hasOffscreenDocument(): Promise<boolean> {
+  if (typeof chrome.runtime.getContexts === "function") {
+    const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_PAGE);
+    const contexts = await chrome.runtime
+      .getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"], documentUrls: [offscreenUrl] })
+      .catch(() => []);
+    return contexts.length > 0;
+  }
+  if (typeof chrome.offscreen?.hasDocument === "function") {
+    return chrome.offscreen.hasDocument().catch(() => false);
+  }
+  return false;
+}
+
+async function ensureOffscreenDocument(): Promise<void> {
+  if (await hasOffscreenDocument()) return;
+  if (!creatingOffscreen) {
+    creatingOffscreen = chrome.offscreen
+      .createDocument({
+        url: OFFSCREEN_PAGE,
+        reasons: ["USER_MEDIA"],
+        justification: "Capture microphone audio and level metering for voice dictation.",
+      })
+      .finally(() => {
+        creatingOffscreen = null;
+      });
+  }
+  await creatingOffscreen;
+}
+
+async function closeOffscreenDocument(): Promise<void> {
+  if (!(await hasOffscreenDocument())) return;
+  await chrome.offscreen.closeDocument().catch(() => undefined);
+}
+
+async function openMicrophonePermissionTab(): Promise<void> {
+  const url = chrome.runtime.getURL(MICROPHONE_PAGE);
+  const existing = await chrome.tabs.query({ url: [url] }).catch(() => []);
+  const tab = existing[0];
+  if (tab?.id !== undefined) {
+    await chrome.tabs.update(tab.id, { active: true }).catch(() => undefined);
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+    return;
+  }
+  await chrome.tabs.create({ url, active: true }).catch(() => undefined);
+}
+
+async function handleDictationStart(): Promise<DictationStartResponse> {
+  try {
+    await ensureOffscreenDocument();
+  } catch (error) {
+    return {
+      ok: false,
+      code: "unavailable",
+      error:
+        error instanceof Error && error.message
+          ? error.message
+          : "Offscreen audio capture is unavailable.",
+    };
+  }
+  const answer = await chrome.runtime
+    .sendMessage({ kind: DICTATION_OFFSCREEN_MESSAGE, action: "start" })
+    .catch(() => null);
+  if (isDynamicRecord(answer) && answer.ok === true) {
+    return { ok: true };
+  }
+  if (isDictationErrorResult(answer)) {
+    await closeOffscreenDocument();
+    if (answer.code === "needs-permission-tab") {
+      await openMicrophonePermissionTab();
+    }
+    return answer;
+  }
+  await closeOffscreenDocument();
+  return {
+    ok: false,
+    code: "failed",
+    error: "Could not start voice dictation.",
+  };
+}
+
+async function handleDictationStop(): Promise<DictationStopResponse> {
+  const answer = await chrome.runtime
+    .sendMessage({ kind: DICTATION_OFFSCREEN_MESSAGE, action: "stop" })
+    .catch(() => null);
+  await closeOffscreenDocument();
+  if (isDictationErrorResult(answer)) {
+    return answer;
+  }
+  if (!isDictationOffscreenStopResult(answer)) {
+    return {
+      ok: false,
+      code: "failed",
+      error: "Could not finalize audio capture.",
+    };
+  }
+  const config = await readConfig();
+  const pcm16 = decodeBase64ToBytes(answer.pcm16Base64);
+  return transcribePcm16OnServer({
+    serverUrl: config.serverUrl,
+    authToken: config.authToken,
+    pcm16,
+  });
+}
+
+async function handleDictationCancel(): Promise<{ readonly ok: true }> {
+  if (await hasOffscreenDocument()) {
+    await chrome.runtime
+      .sendMessage({ kind: DICTATION_OFFSCREEN_MESSAGE, action: "cancel" })
+      .catch(() => undefined);
+    await closeOffscreenDocument();
+  }
+  return { ok: true };
+}
 
 const bridge = new ClientBrowserBridge();
 bridge.start();
@@ -370,6 +500,41 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (!fromExtension || !isDynamicRecord(message)) return undefined;
+
+  const dictationRequest = decodeDictationRequest(message, DICTATION_MESSAGE);
+  if (dictationRequest) {
+    if (dictationRequest.action === "start") {
+      void handleDictationStart().then(sendResponse, () =>
+        sendResponse({
+          ok: false,
+          code: "failed",
+          error: "Could not start voice dictation.",
+        }),
+      );
+      return true;
+    }
+    if (dictationRequest.action === "stop") {
+      void handleDictationStop().then(sendResponse, () =>
+        sendResponse({
+          ok: false,
+          code: "failed",
+          error: "Voice transcription failed.",
+        }),
+      );
+      return true;
+    }
+    if (dictationRequest.action === "cancel") {
+      void handleDictationCancel().then(sendResponse, () => sendResponse({ ok: true }));
+      return true;
+    }
+    if (dictationRequest.action === "openMicrophonePermission") {
+      void openMicrophonePermissionTab().then(
+        () => sendResponse({ ok: true }),
+        () => sendResponse({ ok: false }),
+      );
+      return true;
+    }
+  }
 
   if (message.kind === OUTBOX_FLUSH_MESSAGE) {
     void flushOutbox(true).then(

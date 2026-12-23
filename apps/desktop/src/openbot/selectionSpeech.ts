@@ -19,6 +19,13 @@ import {
   releaseMacShortcutLock,
   reserveMacShortcutLock,
 } from "./macHotkeyProbe.ts";
+import {
+  createMacSelectionReader,
+  type OsSelectionAnchor,
+  readLinuxPrimarySelection,
+  readWindowsSelectionText,
+  watchSelectedText,
+} from "./selectedTextWatcher.ts";
 import { createNonGlassWindow } from "./windowAppearance.ts";
 
 const SELECTION_SPEECH_STATE_FILE = "selection-speech.json";
@@ -105,6 +112,9 @@ let activePopup: SelectionSpeechPopup | null = null;
 let activePopupNotifyAnchor: ((anchor: SelectionSpeechAnchor | null) => void) | null = null;
 let activePopupIpcDetach: (() => void) | null = null;
 let activePopupSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+let activePlatform: NodeJS.Platform | null = null;
+let activeAutoDismissMs: number | undefined;
+let activeOsWatcherStop: (() => void) | null = null;
 const suspendedReasons = new Set<"lock" | "sleep">();
 let powerListenersDetach: (() => void) | null = null;
 
@@ -220,12 +230,50 @@ function attachPopupActionIpcListener(): void {
       return;
     }
     if (action.action === "play" && anchor) {
-      popup.reading();
-      schedulePopupSafetyDismiss(anchor.text.length);
-      const delivered = triggerCallback?.({ text: anchor.text, fromFocusedApp: false });
-      if (delivered === false) {
-        dismissSelectionSpeechPopup();
+      const deliver = (text: string) => {
+        if (text.length === 0) {
+          dismissSelectionSpeechPopup();
+          return;
+        }
+        popup.reading();
+        schedulePopupSafetyDismiss(text.length, activeAutoDismissMs);
+        const delivered = triggerCallback?.({ text, fromFocusedApp: false });
+        if (delivered === false) {
+          dismissSelectionSpeechPopup();
+        }
+      };
+      if (anchor.text && anchor.text.length > 0) {
+        deliver(anchor.text);
+        return;
       }
+      if (anchor.current && !anchor.current()) {
+        dismissSelectionSpeechPopup();
+        return;
+      }
+      cancelActiveSelectionRead();
+      if (!activePlatform) {
+        dismissSelectionSpeechPopup();
+        return;
+      }
+      const controller = new AbortController();
+      activeReadAbort = controller;
+      void readSelectedTextForPlatform(activePlatform, controller.signal, anchor)
+        .then((text) => {
+          if (activeReadAbort === controller) {
+            activeReadAbort = null;
+          }
+          if (controller.signal.aborted || (anchor.current && !anchor.current())) {
+            dismissSelectionSpeechPopup();
+            return;
+          }
+          deliver(text);
+        })
+        .catch(() => {
+          if (activeReadAbort === controller) {
+            activeReadAbort = null;
+          }
+          dismissSelectionSpeechPopup();
+        });
       return;
     }
     if (action.action === "settings" && anchor) {
@@ -239,9 +287,56 @@ function attachPopupActionIpcListener(): void {
   };
 }
 
+function startOsSelectionWatcher(
+  platform: NodeJS.Platform,
+  changed: (anchor: SelectionSpeechAnchor | null) => void,
+  customWatcher?: (changed: (anchor: OsSelectionAnchor | null) => void) => () => void,
+): () => void {
+  const forward = (anchor: OsSelectionAnchor | null) => {
+    if (suspendedReasons.size > 0) {
+      changed(null);
+      return;
+    }
+    changed(anchor);
+  };
+  if (customWatcher) {
+    return customWatcher(forward);
+  }
+  return watchSelectedText(
+    {
+      platform,
+      hasAccessibility: (prompt) => {
+        try {
+          if (typeof Electron.systemPreferences?.isTrustedAccessibilityClient === "function") {
+            return Electron.systemPreferences.isTrustedAccessibilityClient(prompt);
+          }
+        } catch {}
+        return false;
+      },
+      hasPrimaryText: () =>
+        readLinuxPrimarySelection()
+          .then((text) => text.length > 0)
+          .catch(() => false),
+      screen: {
+        screenToDipRect: (window, rect) =>
+          typeof Electron.screen?.screenToDipRect === "function"
+            ? Electron.screen.screenToDipRect(window, rect)
+            : rect,
+      },
+    },
+    forward,
+  );
+}
+
+function stopOsSelectionWatcher(): void {
+  activeOsWatcherStop?.();
+  activeOsWatcherStop = null;
+}
+
 function ensureLiveSelectionSpeechPopup(
   platform: NodeJS.Platform,
   preloadPath?: string,
+  customWatcher?: (changed: (anchor: OsSelectionAnchor | null) => void) => () => void,
 ): SelectionSpeechPopup | null {
   if (activePopup) return activePopup;
   if (
@@ -295,7 +390,10 @@ function ensureLiveSelectionSpeechPopup(
     },
     watch: (changed) => {
       activePopupNotifyAnchor = changed;
+      stopOsSelectionWatcher();
+      activeOsWatcherStop = startOsSelectionWatcher(platform, changed, customWatcher);
       return () => {
+        stopOsSelectionWatcher();
         if (activePopupNotifyAnchor === changed) activePopupNotifyAnchor = null;
       };
     },
@@ -509,8 +607,9 @@ export function restoreClipboardSnapshot(
 
 export interface SelectionSpeechAnchor {
   readonly key: string;
-  readonly text: string;
+  readonly text?: string;
   readonly bounds?: Electron.Rectangle | null;
+  readonly current?: () => boolean;
 }
 
 export interface SelectionSpeechPopupState {
@@ -784,7 +883,7 @@ export class SelectionSpeechPopup {
   }
 }
 
-async function readMacSelectedText(signal?: AbortSignal): Promise<string> {
+async function readMacSelectedText(signal?: AbortSignal, expectedKey?: string): Promise<string> {
   if (signal?.aborted) return "";
   try {
     if (
@@ -796,6 +895,18 @@ async function readMacSelectedText(signal?: AbortSignal): Promise<string> {
   } catch {
     // Continue if Accessibility check is unavailable in mocked environments.
   }
+
+  // Prefer direct Carbon/AX selection read when koffi Accessibility bindings are available.
+  const nativeReader = createMacSelectionReader();
+  if (nativeReader && signal) {
+    try {
+      const nativeText = normalizeSelectedText(await nativeReader.text(signal, expectedKey));
+      if (nativeText.length > 0 || signal.aborted) return nativeText;
+    } catch {
+      // Fall through to AppleScript AX + clipboard-preserving Cmd+C fallback.
+    }
+  }
+
   if (await isMacFocusedElementSecure(signal)) return "";
   if (signal?.aborted) return "";
 
@@ -861,46 +972,26 @@ async function readMacSelectedText(signal?: AbortSignal): Promise<string> {
 
 async function readLinuxSelectedText(signal?: AbortSignal): Promise<string> {
   if (signal?.aborted) return "";
-  const wl = normalizeSelectedText(
-    await execFileStdout("wl-paste", ["--primary", "--no-newline"], signal),
-  );
-  if (wl.length > 0 || signal?.aborted) return wl;
-  const xclip = normalizeSelectedText(
-    await execFileStdout("xclip", ["-o", "-selection", "primary"], signal),
-  );
-  if (xclip.length > 0 || signal?.aborted) return xclip;
-  return normalizeSelectedText(await execFileStdout("xsel", ["-o", "-p"], signal));
+  return normalizeSelectedText(await readLinuxPrimarySelection(signal));
 }
 
-async function readWindowsSelectedText(signal?: AbortSignal): Promise<string> {
+async function readWindowsSelectedText(
+  signal?: AbortSignal,
+  expectedKey?: string,
+): Promise<string> {
   if (signal?.aborted) return "";
-  const script = [
-    "Add-Type -AssemblyName UIAutomationClient",
-    "$el = [System.Windows.Automation.AutomationElement]::FocusedElement",
-    "if ($el -ne $null -and -not $el.Current.IsPassword) {",
-    "  $pat = $null",
-    "  if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pat)) {",
-    "    $sel = $pat.GetSelection()",
-    "    if ($sel.Length -gt 0) { Write-Output ($sel[0].GetText(12000)); exit 0 }",
-    "  }",
-    "}",
-  ].join("\n");
-  return normalizeSelectedText(
-    await execFileStdout(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", script],
-      signal,
-    ),
-  );
+  return normalizeSelectedText(await readWindowsSelectionText(signal, expectedKey));
 }
 
 async function readSelectedTextForPlatform(
   platform: NodeJS.Platform,
   signal?: AbortSignal,
+  expected?: SelectionSpeechAnchor,
 ): Promise<string> {
-  if (platform === "darwin") return readMacSelectedText(signal);
+  if (expected?.current && !expected.current()) return "";
+  if (platform === "darwin") return readMacSelectedText(signal, expected?.key);
   if (platform === "linux") return readLinuxSelectedText(signal);
-  if (platform === "win32") return readWindowsSelectedText(signal);
+  if (platform === "win32") return readWindowsSelectedText(signal, expected?.key);
   return "";
 }
 
@@ -975,13 +1066,19 @@ export function applySelectionSpeechShortcut(
     readonly preloadPath?: string;
     readonly onPopupAction?: (action: SelectionSpeechPopupAction["action"]) => void;
     readonly autoDismissMs?: number;
+    readonly watchSelectedText?: (
+      changed: (anchor: OsSelectionAnchor | null) => void,
+    ) => () => void;
   },
 ): SelectionSpeechState {
   cancelActiveSelectionRead();
   dismissSelectionSpeechPopup();
   unregisterSelectionSpeechShortcut();
+  stopOsSelectionWatcher();
   triggerCallback = onTrigger;
   popupActionCallback = options?.onPopupAction ?? null;
+  activePlatform = platform;
+  activeAutoDismissMs = options?.autoDismissMs;
 
   const trimmed = config.accelerator?.trim() ?? "";
   const normalizedAccelerator = trimmed.length > 0 ? trimmed : null;
@@ -1026,7 +1123,19 @@ export function applySelectionSpeechShortcut(
     }
 
     attachPowerLifecycleListeners();
-    const popup = ensureLiveSelectionSpeechPopup(platform, options?.preloadPath);
+    const popup = ensureLiveSelectionSpeechPopup(
+      platform,
+      options?.preloadPath,
+      options?.watchSelectedText,
+    );
+    if (!popup && options?.watchSelectedText) {
+      // When running headless/unit tests without BrowserWindow, still honor injected watcher lifecycle.
+      activeOsWatcherStop = startOsSelectionWatcher(
+        platform,
+        () => undefined,
+        options.watchSelectedText,
+      );
+    }
 
     const ok = Electron.globalShortcut.register(normalizedAccelerator, () => {
       if (suspendedReasons.size > 0) return;
@@ -1081,8 +1190,15 @@ export function applySelectionSpeechShortcut(
   } catch {
     registeredAccelerator = null;
   } finally {
-    if (!registered && lockFd !== null) {
-      releaseMacShortcutLock(lockFd);
+    if (!registered) {
+      stopOsSelectionWatcher();
+      activePopupIpcDetach?.();
+      activePopup?.disable();
+      activePopup = null;
+      activePopupNotifyAnchor = null;
+      if (lockFd !== null) {
+        releaseMacShortcutLock(lockFd);
+      }
     }
   }
 
@@ -1093,6 +1209,7 @@ export function disposeSelectionSpeech(): void {
   clearPopupSafetyTimer();
   cancelActiveSelectionRead();
   unregisterSelectionSpeechShortcut();
+  stopOsSelectionWatcher();
   activePopupIpcDetach?.();
   activePopup?.disable();
   activePopup = null;

@@ -8,9 +8,15 @@ import * as NodePath from "node:path";
 const DARWIN_O_EXLOCK = 0x20;
 
 const CARBON_PATH = "/System/Library/Frameworks/Carbon.framework/Carbon";
+const CORE_FOUNDATION_PATH = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 const EVENT_HOT_KEY_EXCLUSIVE = 1;
 const EVENT_HOT_KEY_EXISTS = -9878;
 const PROBE_SIGNATURE = 0x4f425354;
+const CF_STRING_ENCODING_UTF8 = 0x08000100;
+const UC_KEY_ACTION_DISPLAY = 3;
+const UC_KEY_TRANSLATE_NO_DEAD_KEYS_MASK = 1;
+// Carbon UCKeyTranslate takes (modifierFlags >> 8) & 0xff; shiftKey is 1 << 9 so shifted = 2.
+const UC_MODIFIER_SHIFT = 1 << 1;
 
 const CARBON_MODIFIERS = {
   meta: 1 << 8,
@@ -19,7 +25,7 @@ const CARBON_MODIFIERS = {
   ctrl: 1 << 12,
 } as const;
 
-const LAYOUT_INDEPENDENT_KEY_CODES: ReadonlyMap<string, number> = new Map([
+export const LAYOUT_INDEPENDENT_KEY_CODES: ReadonlyMap<string, number> = new Map([
   ["Space", 49],
   ["Escape", 53],
   ["Tab", 48],
@@ -51,6 +57,10 @@ const LAYOUT_INDEPENDENT_KEY_CODES: ReadonlyMap<string, number> = new Map([
   ["F18", 79],
   ["F19", 80],
   ["F20", 90],
+]);
+
+// Fallback used only when macOS TIS/UCKeyTranslate layout lookup is unavailable.
+export const US_QWERTY_FALLBACK_KEY_CODES: ReadonlyMap<string, number> = new Map([
   ["A", 0],
   ["S", 1],
   ["D", 2],
@@ -89,12 +99,22 @@ const LAYOUT_INDEPENDENT_KEY_CODES: ReadonlyMap<string, number> = new Map([
   ["M", 46],
 ]);
 
+// Exclude numeric keypad virtual key codes so 0-9 resolve to the main keyboard number row.
+const KEYPAD_VIRTUAL_KEY_CODES: ReadonlySet<number> = new Set([
+  65, 67, 69, 71, 75, 76, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92,
+]);
+
 export interface ParsedMacHotkey {
   readonly code: string;
   readonly ctrl: boolean;
   readonly alt: boolean;
   readonly shift: boolean;
   readonly meta: boolean;
+}
+
+export interface MacKeyboardLayoutTranslator {
+  readonly sourceId: string;
+  readonly translate: (keyCode: number, shift: boolean) => string | null;
 }
 
 interface CarbonHotKeys {
@@ -110,7 +130,41 @@ interface CarbonHotKeys {
   applicationTarget: () => unknown;
 }
 
+interface CarbonKeyboardLayoutApi {
+  readonly copyCurrentInputSource: () => unknown;
+  readonly copyCurrentAsciiInputSource: () => unknown;
+  readonly getInputSourceProperty: (source: unknown, propertyKey: unknown) => unknown;
+  readonly getKeyboardType: () => number;
+  readonly translateKey: (
+    keyLayoutPtr: unknown,
+    virtualKeyCode: number,
+    keyAction: number,
+    modifierKeyState: number,
+    keyboardType: number,
+    keyTranslateOptions: number,
+    deadKeyState: [number],
+    maxStringLength: number,
+    actualStringLength: [number],
+    unicodeString: number[],
+  ) => number;
+  readonly createCFString: (allocator: unknown, value: string, encoding: number) => unknown;
+  readonly getCFStringLength: (value: unknown) => number;
+  readonly getCFStringCString: (
+    value: unknown,
+    buffer: Buffer,
+    bufferSize: number,
+    encoding: number,
+  ) => boolean;
+  readonly getCFDataBytePtr: (data: unknown) => unknown;
+  readonly releaseCF: (value: unknown) => void;
+}
+
 let carbonCache: CarbonHotKeys | null | undefined;
+let carbonLayoutCache: CarbonKeyboardLayoutApi | null | undefined;
+let resolvedLayoutCache: {
+  readonly sourceId: string;
+  readonly map: ReadonlyMap<string, number>;
+} | null = null;
 
 export function parseAcceleratorForMacProbe(accelerator: string): ParsedMacHotkey | null {
   const parts = accelerator
@@ -177,6 +231,194 @@ function loadCarbonHotKeys(): CarbonHotKeys | null {
   }
 }
 
+function loadCarbonKeyboardLayoutApi(): CarbonKeyboardLayoutApi | null {
+  if (carbonLayoutCache !== undefined) return carbonLayoutCache;
+  try {
+    const requireModule = NodeModule.createRequire(import.meta.url);
+    const koffi = requireModule("koffi") as {
+      load: (path: string) => { func: (sig: string) => (...args: never[]) => unknown };
+    };
+    const carbon = koffi.load(CARBON_PATH);
+    const cf = koffi.load(CORE_FOUNDATION_PATH);
+    carbonLayoutCache = {
+      copyCurrentInputSource: carbon.func(
+        "void *TISCopyCurrentKeyboardLayoutInputSource()",
+      ) as CarbonKeyboardLayoutApi["copyCurrentInputSource"],
+      copyCurrentAsciiInputSource: carbon.func(
+        "void *TISCopyCurrentASCIICapableKeyboardLayoutInputSource()",
+      ) as CarbonKeyboardLayoutApi["copyCurrentAsciiInputSource"],
+      getInputSourceProperty: carbon.func(
+        "void *TISGetInputSourceProperty(void *inputSource, void *propertyKey)",
+      ) as CarbonKeyboardLayoutApi["getInputSourceProperty"],
+      getKeyboardType: carbon.func(
+        "uint8_t LMGetKbdType()",
+      ) as CarbonKeyboardLayoutApi["getKeyboardType"],
+      translateKey: carbon.func(
+        "int32_t UCKeyTranslate(void *keyLayoutPtr, uint16_t virtualKeyCode, uint16_t keyAction, uint32_t modifierKeyState, uint32_t keyboardType, uint32_t keyTranslateOptions, _Inout_ uint32_t *deadKeyState, uintptr_t maxStringLength, _Out_ uintptr_t *actualStringLength, _Out_ uint16_t *unicodeString)",
+      ) as CarbonKeyboardLayoutApi["translateKey"],
+      createCFString: cf.func(
+        "void *CFStringCreateWithCString(void *allocator, const char *cStr, uint32_t encoding)",
+      ) as CarbonKeyboardLayoutApi["createCFString"],
+      getCFStringLength: cf.func(
+        "long CFStringGetLength(void *theString)",
+      ) as CarbonKeyboardLayoutApi["getCFStringLength"],
+      getCFStringCString: cf.func(
+        "bool CFStringGetCString(void *theString, char *buffer, long bufferSize, uint32_t encoding)",
+      ) as CarbonKeyboardLayoutApi["getCFStringCString"],
+      getCFDataBytePtr: cf.func(
+        "void *CFDataGetBytePtr(void *theData)",
+      ) as CarbonKeyboardLayoutApi["getCFDataBytePtr"],
+      releaseCF: cf.func("void CFRelease(void *cf)") as CarbonKeyboardLayoutApi["releaseCF"],
+    };
+    return carbonLayoutCache;
+  } catch {
+    carbonLayoutCache = null;
+    return null;
+  }
+}
+
+export function buildKeyboardLayoutKeyMap(
+  translate: (keyCode: number, shift: boolean) => string | null,
+): ReadonlyMap<string, number> {
+  const map = new Map<string, number>();
+
+  // Pass 1: unshifted scan maps A-Z, standard 0-9, and primary punctuation on active layout.
+  for (let keyCode = 0; keyCode < 128; keyCode += 1) {
+    if (KEYPAD_VIRTUAL_KEY_CODES.has(keyCode)) continue;
+    const translated = translate(keyCode, false);
+    if (!translated || translated.length !== 1) continue;
+    const normalized = translated.toUpperCase();
+    if (!map.has(normalized)) {
+      map.set(normalized, keyCode);
+    }
+  }
+
+  // Pass 2: shifted scan fills digits/letters placed on shifted layer (e.g. 0-9 on AZERTY).
+  for (let keyCode = 0; keyCode < 128; keyCode += 1) {
+    if (KEYPAD_VIRTUAL_KEY_CODES.has(keyCode)) continue;
+    const translated = translate(keyCode, true);
+    if (!translated || translated.length !== 1) continue;
+    const normalized = translated.toUpperCase();
+    if (/^[A-Z0-9]$/u.test(normalized) && !map.has(normalized)) {
+      map.set(normalized, keyCode);
+    }
+  }
+
+  return map;
+}
+
+function readCFString(api: CarbonKeyboardLayoutApi, ref: unknown): string {
+  if (!ref) return "";
+  const length = Number(api.getCFStringLength(ref));
+  if (!Number.isFinite(length) || length <= 0 || length > 512) return "";
+  const buffer = Buffer.alloc(length * 4 + 1);
+  if (!api.getCFStringCString(ref, buffer, buffer.length, CF_STRING_ENCODING_UTF8)) return "";
+  const end = buffer.indexOf(0);
+  return buffer.toString("utf8", 0, end === -1 ? buffer.length : end);
+}
+
+function resolveCurrentMacLayoutMap(): ReadonlyMap<string, number> | null {
+  const api = loadCarbonKeyboardLayoutApi();
+  if (!api) return null;
+
+  const ownedRefs: unknown[] = [];
+  const own = (ref: unknown): unknown => {
+    if (ref) ownedRefs.push(ref);
+    return ref;
+  };
+
+  try {
+    const layoutDataKey = own(
+      api.createCFString(null, "TISPropertyUnicodeKeyLayoutData", CF_STRING_ENCODING_UTF8),
+    );
+    const sourceIdKey = own(
+      api.createCFString(null, "TISPropertyInputSourceID", CF_STRING_ENCODING_UTF8),
+    );
+    if (!layoutDataKey) return null;
+
+    let source = own(api.copyCurrentInputSource());
+    let layoutData = source ? api.getInputSourceProperty(source, layoutDataKey) : null;
+    if (!layoutData) {
+      // Non-ASCII IMEs (e.g. CJK) may omit uchr layout data; fall back to ASCII-capable layout.
+      source = own(api.copyCurrentAsciiInputSource());
+      layoutData = source ? api.getInputSourceProperty(source, layoutDataKey) : null;
+    }
+    if (!source || !layoutData) return null;
+
+    const sourceId = sourceIdKey
+      ? readCFString(api, api.getInputSourceProperty(source, sourceIdKey))
+      : "";
+    if (sourceId && resolvedLayoutCache?.sourceId === sourceId) {
+      return resolvedLayoutCache.map;
+    }
+
+    const layoutPtr = api.getCFDataBytePtr(layoutData);
+    if (!layoutPtr) return null;
+    const keyboardType = api.getKeyboardType();
+
+    const map = buildKeyboardLayoutKeyMap((keyCode, shift) => {
+      const deadKeyState: [number] = [0];
+      const actualLength: [number] = [0];
+      const chars = [0, 0, 0, 0];
+      const status = api.translateKey(
+        layoutPtr,
+        keyCode,
+        UC_KEY_ACTION_DISPLAY,
+        shift ? UC_MODIFIER_SHIFT : 0,
+        keyboardType,
+        UC_KEY_TRANSLATE_NO_DEAD_KEYS_MASK,
+        deadKeyState,
+        chars.length,
+        actualLength,
+        chars,
+      );
+      if (status !== 0 || actualLength[0] <= 0) return null;
+      return String.fromCharCode(...chars.slice(0, actualLength[0]));
+    });
+
+    if (sourceId && map.size > 0) {
+      resolvedLayoutCache = { sourceId, map };
+    }
+    return map.size > 0 ? map : null;
+  } catch {
+    return null;
+  } finally {
+    for (const ref of ownedRefs.reverse()) {
+      try {
+        api.releaseCF(ref);
+      } catch {}
+    }
+  }
+}
+
+export function resolveMacVirtualKeyCode(
+  code: string,
+  options: {
+    readonly platform: NodeJS.Platform;
+    readonly layoutTranslator?: MacKeyboardLayoutTranslator | null;
+  },
+): number | undefined {
+  const fixed = LAYOUT_INDEPENDENT_KEY_CODES.get(code);
+  if (fixed !== undefined) return fixed;
+
+  if (options.platform === "darwin") {
+    try {
+      const dynamicMap =
+        options.layoutTranslator !== undefined
+          ? options.layoutTranslator
+            ? buildKeyboardLayoutKeyMap(options.layoutTranslator.translate)
+            : null
+          : resolveCurrentMacLayoutMap();
+      const dynamicCode = dynamicMap?.get(code);
+      if (dynamicCode !== undefined) return dynamicCode;
+    } catch {
+      // Fall back to US-QWERTY mapping if dynamic layout lookup fails.
+    }
+  }
+
+  return US_QWERTY_FALLBACK_KEY_CODES.get(code);
+}
+
 function carbonModifiers(shortcut: ParsedMacHotkey): number {
   let modifiers = 0;
   if (shortcut.ctrl) modifiers |= CARBON_MODIFIERS.ctrl;
@@ -191,12 +433,18 @@ export function macHotkeyHeldByAnotherApp(
   options: {
     readonly platform: NodeJS.Platform;
     readonly carbon?: CarbonHotKeys | null;
+    readonly layoutTranslator?: MacKeyboardLayoutTranslator | null;
   },
 ): boolean {
   if (options.platform !== "darwin") return false;
   const shortcut = parseAcceleratorForMacProbe(accelerator);
   if (!shortcut) return false;
-  const keyCode = LAYOUT_INDEPENDENT_KEY_CODES.get(shortcut.code);
+  const keyCode = resolveMacVirtualKeyCode(shortcut.code, {
+    platform: options.platform,
+    ...(options.layoutTranslator !== undefined
+      ? { layoutTranslator: options.layoutTranslator }
+      : {}),
+  });
   if (keyCode === undefined) return false;
   try {
     const api = options.carbon !== undefined ? options.carbon : loadCarbonHotKeys();

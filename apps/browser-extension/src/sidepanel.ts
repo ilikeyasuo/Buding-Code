@@ -14,6 +14,21 @@ import {
   validateComposerAttachment,
 } from "./attachments.ts";
 import {
+  DICTATION_MESSAGE,
+  DICTATION_WAVE_BAR_COUNT,
+  type DictationPhase,
+  type DictationTarget,
+  MICROPHONE_GRANTED_MESSAGE,
+  type WebSpeechDictationSession,
+  appendVoiceTranscript,
+  decodeDictationEvent,
+  decodeDictationStopResponse,
+  formatDictationDuration,
+  getWebSpeechRecognitionCtor,
+  isDictationErrorResult,
+  startWebSpeechDictation,
+} from "./dictation.ts";
+import {
   PENDING_SIGN_IN_KEY,
   type PendingExternalSignIn,
   readPendingExternalSignIn,
@@ -138,7 +153,14 @@ const channelAttachmentsEl = document.getElementById("channel-attachments") as H
 const channelFileInput = document.getElementById("channel-file-input") as HTMLInputElement;
 const channelAttachBtn = document.getElementById("channel-attach-btn") as HTMLButtonElement;
 const channelForm = document.getElementById("channel-form") as HTMLFormElement;
+const channelDictationStrip = document.getElementById("channel-dictation-strip") as HTMLDivElement;
+const channelDictationTime = document.getElementById("channel-dictation-time") as HTMLSpanElement;
+const channelDictationWave = document.getElementById("channel-dictation-wave") as HTMLDivElement;
+const channelDictationCancelBtn = document.getElementById(
+  "channel-dictation-cancel",
+) as HTMLButtonElement;
 const channelInput = document.getElementById("channel-input") as HTMLTextAreaElement;
+const channelMicBtn = document.getElementById("channel-mic-btn") as HTMLButtonElement;
 const channelSendBtn = document.getElementById("channel-send") as HTMLButtonElement;
 
 const botThreadSelect = document.getElementById("bot-thread-select") as HTMLSelectElement;
@@ -152,7 +174,12 @@ const botAttachmentsEl = document.getElementById("bot-attachments") as HTMLDivEl
 const botFileInput = document.getElementById("bot-file-input") as HTMLInputElement;
 const botAttachBtn = document.getElementById("bot-attach-btn") as HTMLButtonElement;
 const botForm = document.getElementById("bot-form") as HTMLFormElement;
+const botDictationStrip = document.getElementById("bot-dictation-strip") as HTMLDivElement;
+const botDictationTime = document.getElementById("bot-dictation-time") as HTMLSpanElement;
+const botDictationWave = document.getElementById("bot-dictation-wave") as HTMLDivElement;
+const botDictationCancelBtn = document.getElementById("bot-dictation-cancel") as HTMLButtonElement;
 const botInput = document.getElementById("bot-input") as HTMLTextAreaElement;
+const botMicBtn = document.getElementById("bot-mic-btn") as HTMLButtonElement;
 const botSendBtn = document.getElementById("bot-send") as HTMLButtonElement;
 
 const newBotForm = document.getElementById("new-bot-form") as HTMLFormElement;
@@ -268,6 +295,277 @@ let disconnectedCredentials: string | null = null;
 // Composer attachment state for channel and bot chat screens.
 let channelAttachments: ComposerAttachment[] = [];
 let botAttachments: ComposerAttachment[] = [];
+
+// Voice dictation state shared across channel and bot composers.
+let dictationPhase: DictationPhase = "idle";
+let dictationTarget: DictationTarget | null = null;
+let dictationMode: "offscreen" | "web-speech" = "offscreen";
+let dictationSeconds = 0;
+let dictationLevels: number[] = new Array<number>(DICTATION_WAVE_BAR_COUNT).fill(0);
+let dictationGeneration = 0;
+let serverSpeechUnavailable = false;
+let webSpeechSession: WebSpeechDictationSession | null = null;
+let webSpeechTimer: number | undefined;
+
+const CHANNEL_PLACEHOLDER = channelInput.placeholder;
+const BOT_PLACEHOLDER = botInput.placeholder;
+
+function dictationElements(target: DictationTarget) {
+  return target === "channel"
+    ? {
+        strip: channelDictationStrip,
+        time: channelDictationTime,
+        wave: channelDictationWave,
+        input: channelInput,
+        micBtn: channelMicBtn,
+        errorEl: channelError,
+        placeholder: CHANNEL_PLACEHOLDER,
+      }
+    : {
+        strip: botDictationStrip,
+        time: botDictationTime,
+        wave: botDictationWave,
+        input: botInput,
+        micBtn: botMicBtn,
+        errorEl: botError,
+        placeholder: BOT_PLACEHOLDER,
+      };
+}
+
+function renderDictationComposer(target: DictationTarget, uploading: boolean): void {
+  const els = dictationElements(target);
+  const activeHere = dictationTarget === target;
+  const recording = activeHere && dictationPhase === "recording";
+  const transcribing = activeHere && dictationPhase === "transcribing";
+  const starting = activeHere && dictationPhase === "starting";
+
+  els.strip.classList.toggle("hidden", !recording);
+  els.input.classList.toggle("hidden", recording);
+  els.input.readOnly = transcribing;
+  els.input.placeholder = transcribing ? "Transcribing…" : els.placeholder;
+
+  if (recording) {
+    els.time.textContent = formatDictationDuration(dictationSeconds);
+    els.wave.replaceChildren();
+    for (let i = 0; i < dictationLevels.length; i += 1) {
+      const bar = document.createElement("span");
+      bar.className = "sp-dictation-bar";
+      const level = dictationLevels[i] ?? 0;
+      const heightPx = Math.round(3 + 17 * Math.min(1, level * 1.4));
+      bar.style.height = `${heightPx}px`;
+      bar.style.opacity = String(Math.min(1, (i + 1) / 5));
+      els.wave.append(bar);
+    }
+  }
+
+  const canDictate =
+    (rpcStatus.phase === "connected" && Boolean(config.serverUrl && config.authToken)) ||
+    getWebSpeechRecognitionCtor() !== null;
+  els.micBtn.dataset.active = recording ? "true" : "false";
+  els.micBtn.setAttribute("aria-pressed", recording ? "true" : "false");
+  els.micBtn.setAttribute(
+    "aria-label",
+    recording ? "Stop voice dictation" : "Start voice dictation",
+  );
+  els.micBtn.disabled =
+    starting ||
+    transcribing ||
+    uploading ||
+    (!activeHere && dictationPhase !== "idle") ||
+    (!recording && !canDictate);
+}
+
+function insertDictatedText(target: DictationTarget, text: string): void {
+  const els = dictationElements(target);
+  els.input.value = appendVoiceTranscript(els.input.value, text);
+  els.input.focus();
+}
+
+function stopWebSpeechTimer(): void {
+  if (webSpeechTimer !== undefined) {
+    window.clearInterval(webSpeechTimer);
+    webSpeechTimer = undefined;
+  }
+}
+
+function resetDictationState(): void {
+  stopWebSpeechTimer();
+  webSpeechSession = null;
+  dictationPhase = "idle";
+  dictationTarget = null;
+  dictationSeconds = 0;
+  dictationLevels = new Array<number>(DICTATION_WAVE_BAR_COUNT).fill(0);
+}
+
+function cancelDictation(): void {
+  if (dictationPhase === "idle") return;
+  dictationGeneration += 1;
+  const mode = dictationMode;
+  if (mode === "web-speech") {
+    webSpeechSession?.cancel();
+  } else {
+    void chrome.runtime
+      .sendMessage({ kind: DICTATION_MESSAGE, action: "cancel" })
+      .catch(() => undefined);
+  }
+  resetDictationState();
+  render();
+}
+
+function startWebSpeechFallback(target: DictationTarget, generation: number): boolean {
+  const ctor = getWebSpeechRecognitionCtor();
+  if (!ctor) return false;
+  const els = dictationElements(target);
+  dictationMode = "web-speech";
+  dictationTarget = target;
+  dictationSeconds = 0;
+  dictationLevels = new Array<number>(DICTATION_WAVE_BAR_COUNT).fill(0.18);
+  dictationPhase = "recording";
+  render();
+
+  const startedAt = Date.now();
+  webSpeechTimer = window.setInterval(() => {
+    if (generation !== dictationGeneration || dictationPhase !== "recording") return;
+    dictationSeconds = Math.floor((Date.now() - startedAt) / 1_000);
+    const pulse = 0.25 + (dictationSeconds % 3) * 0.2;
+    dictationLevels = [...dictationLevels.slice(1), pulse];
+    render();
+  }, 1_000);
+
+  try {
+    webSpeechSession = startWebSpeechDictation({
+      ctor,
+      onTranscript: (text) => {
+        if (generation !== dictationGeneration) return;
+        insertDictatedText(target, text);
+      },
+      onError: (code, message) => {
+        if (generation !== dictationGeneration) return;
+        if (code === "permission-denied") {
+          void chrome.runtime
+            .sendMessage({ kind: DICTATION_MESSAGE, action: "openMicrophonePermission" })
+            .catch(() => undefined);
+        }
+        showInlineError(els.errorEl, message);
+      },
+      onEnd: () => {
+        if (generation !== dictationGeneration) return;
+        resetDictationState();
+        render();
+      },
+    });
+    return true;
+  } catch {
+    resetDictationState();
+    render();
+    return false;
+  }
+}
+
+async function startDictation(target: DictationTarget): Promise<void> {
+  if (dictationPhase !== "idle") return;
+  const generation = ++dictationGeneration;
+  const els = dictationElements(target);
+  showInlineError(els.errorEl, "");
+
+  const serverReady =
+    !serverSpeechUnavailable &&
+    rpcStatus.phase === "connected" &&
+    Boolean(config.serverUrl && config.authToken);
+
+  if (!serverReady) {
+    if (!startWebSpeechFallback(target, generation)) {
+      showInlineError(
+        els.errorEl,
+        "Connect to Buding-Code server or use a browser supporting Web Speech to dictate.",
+      );
+    }
+    return;
+  }
+
+  dictationMode = "offscreen";
+  dictationTarget = target;
+  dictationSeconds = 0;
+  dictationLevels = new Array<number>(DICTATION_WAVE_BAR_COUNT).fill(0);
+  dictationPhase = "starting";
+  render();
+
+  const response = await chrome.runtime
+    .sendMessage({ kind: DICTATION_MESSAGE, action: "start" })
+    .catch(() => null);
+  if (generation !== dictationGeneration) return;
+
+  if (isDynamicRecord(response) && response.ok === true) {
+    dictationPhase = "recording";
+    render();
+    return;
+  }
+
+  if (isDictationErrorResult(response) && response.code === "unavailable") {
+    serverSpeechUnavailable = true;
+    if (startWebSpeechFallback(target, generation)) return;
+  }
+
+  resetDictationState();
+  showInlineError(
+    els.errorEl,
+    isDictationErrorResult(response) ? response.error : "Could not start voice dictation.",
+  );
+  render();
+}
+
+async function stopDictation(): Promise<void> {
+  if (dictationPhase !== "recording" || !dictationTarget) return;
+  const target = dictationTarget;
+  const els = dictationElements(target);
+  const generation = dictationGeneration;
+
+  if (dictationMode === "web-speech") {
+    dictationPhase = "transcribing";
+    stopWebSpeechTimer();
+    render();
+    webSpeechSession?.stop();
+    return;
+  }
+
+  dictationPhase = "transcribing";
+  render();
+
+  const raw = await chrome.runtime
+    .sendMessage({ kind: DICTATION_MESSAGE, action: "stop" })
+    .catch(() => null);
+  if (generation !== dictationGeneration) return;
+
+  const decoded = decodeDictationStopResponse(raw);
+  resetDictationState();
+
+  if (decoded?.ok) {
+    insertDictatedText(target, decoded.text);
+  } else if (decoded) {
+    if (decoded.code === "unavailable") {
+      serverSpeechUnavailable = true;
+      const hint = getWebSpeechRecognitionCtor()
+        ? `${decoded.error} Click the microphone again to use browser speech recognition.`
+        : decoded.error;
+      showInlineError(els.errorEl, hint);
+    } else {
+      showInlineError(els.errorEl, decoded.error);
+    }
+  } else {
+    showInlineError(els.errorEl, "Voice transcription failed.");
+  }
+  render();
+}
+
+function toggleDictation(target: DictationTarget): void {
+  if (dictationPhase === "recording" && dictationTarget === target) {
+    void stopDictation();
+    return;
+  }
+  if (dictationPhase === "idle") {
+    void startDictation(target);
+  }
+}
 
 // Form states for Create Bot, Create Channel, and Bot Settings screens.
 let newBotHue: OpenBotAvatarHue | null = 215;
@@ -523,6 +821,9 @@ function takeReadyAttachments(target: "channel" | "bot"): ChatAttachmentPayload[
 }
 
 function setRoute(next: SidePanelRoute): void {
+  if (dictationPhase !== "idle") {
+    cancelDictation();
+  }
   const prevChannelId = route.kind === "channel" ? route.channelId : null;
   const nextChannelId = next.kind === "channel" ? next.channelId : null;
   const prevBotId = route.kind === "bot" ? route.agentId : null;
@@ -1060,8 +1361,11 @@ function renderChannelView(): void {
     removeComposerAttachment("channel", localId),
   );
   const uploading = channelAttachments.some((item) => item.status === "uploading");
-  channelAttachBtn.disabled = rpcStatus.phase !== "connected";
-  channelSendBtn.disabled = channelSending || uploading || rpcStatus.phase !== "connected";
+  renderDictationComposer("channel", uploading);
+  const dictating = dictationTarget === "channel" && dictationPhase !== "idle";
+  channelAttachBtn.disabled = rpcStatus.phase !== "connected" || dictating;
+  channelSendBtn.disabled =
+    channelSending || uploading || dictating || rpcStatus.phase !== "connected";
 }
 
 function renderBotView(): void {
@@ -1131,8 +1435,10 @@ function renderBotView(): void {
     removeComposerAttachment("bot", localId),
   );
   const uploading = botAttachments.some((item) => item.status === "uploading");
-  botAttachBtn.disabled = rpcStatus.phase !== "connected";
-  botSendBtn.disabled = botSending || uploading || rpcStatus.phase !== "connected";
+  renderDictationComposer("bot", uploading);
+  const dictating = dictationTarget === "bot" && dictationPhase !== "idle";
+  botAttachBtn.disabled = rpcStatus.phase !== "connected" || dictating;
+  botSendBtn.disabled = botSending || uploading || dictating || rpcStatus.phase !== "connected";
 }
 
 function renderNewBotView(): void {
@@ -1395,6 +1701,7 @@ rpc.onStatus((next) => {
   const becameConnected = rpcStatus.phase !== "connected" && next.phase === "connected";
   rpcStatus = next;
   if (becameConnected) {
+    serverSpeechUnavailable = false;
     void chrome.runtime.sendMessage({ kind: OUTBOX_FLUSH_MESSAGE }).catch(() => undefined);
     void openPendingXChat();
   }
@@ -1484,6 +1791,8 @@ homeSearchForm.addEventListener("submit", (event) => {
 
 // Channel composer & attachments.
 channelAttachBtn.addEventListener("click", () => channelFileInput.click());
+channelMicBtn.addEventListener("click", () => toggleDictation("channel"));
+channelDictationCancelBtn.addEventListener("click", () => cancelDictation());
 channelFileInput.addEventListener("change", () => {
   const files = channelFileInput.files ? Array.from(channelFileInput.files) : [];
   channelFileInput.value = "";
@@ -1574,6 +1883,8 @@ botStopTaskBtn.addEventListener("click", () => {
 });
 
 botAttachBtn.addEventListener("click", () => botFileInput.click());
+botMicBtn.addEventListener("click", () => toggleDictation("bot"));
+botDictationCancelBtn.addEventListener("click", () => cancelDictation());
 botFileInput.addEventListener("change", () => {
   const files = botFileInput.files ? Array.from(botFileInput.files) : [];
   botFileInput.value = "";
@@ -1901,8 +2212,26 @@ function connectPort(): void {
 }
 connectPort();
 
-// Handle X status & send requests routed from background.ts.
+// Handle dictation level/permission events and X status & send requests routed from background.ts.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!sender.tab && isDynamicRecord(message) && message.kind === MICROPHONE_GRANTED_MESSAGE) {
+    showInlineError(channelError, "");
+    showInlineError(botError, "");
+    return undefined;
+  }
+  const dictationEvent = !sender.tab ? decodeDictationEvent(message) : null;
+  if (dictationEvent) {
+    if (dictationPhase === "recording" && dictationMode === "offscreen" && dictationTarget) {
+      if (dictationEvent.event === "max-duration") {
+        void stopDictation();
+      } else {
+        dictationSeconds = dictationEvent.seconds;
+        dictationLevels = [...dictationLevels.slice(1), dictationEvent.level];
+        renderDictationComposer(dictationTarget, false);
+      }
+    }
+    return undefined;
+  }
   const request = decodeXRequest(message, X_PANEL_MESSAGE);
   if (!request || sender.tab || request.action === "rules") return undefined;
   const target = xTarget();
@@ -1956,8 +2285,16 @@ window.setInterval(() => {
   }
 }, 1_000);
 
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && dictationPhase === "recording") {
+    event.preventDefault();
+    cancelDictation();
+  }
+});
+
 window.addEventListener("pagehide", () => {
   closed = true;
+  cancelDictation();
   channelAttachments = clearAttachments(channelAttachments, true);
   botAttachments = clearAttachments(botAttachments, true);
   unsubscribeChannel?.();

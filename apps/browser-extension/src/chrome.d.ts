@@ -73,6 +73,14 @@ declare namespace chrome {
       addListener(listener: (port: Port) => void): void;
       removeListener(listener: (port: Port) => void): void;
     };
+    interface ExtensionContext {
+      contextType: string;
+      documentUrl?: string;
+    }
+    function getContexts(filter: {
+      contextTypes?: string[];
+      documentUrls?: string[];
+    }): Promise<ExtensionContext[]>;
     function sendMessage(message: object): Promise<unknown>;
     type MessageListener = (
       message: unknown,
@@ -150,6 +158,16 @@ declare namespace chrome {
       height?: number;
     }): Promise<Window>;
   }
+  export namespace offscreen {
+    type Reason = "USER_MEDIA" | "AUDIO_PLAYBACK" | "DOM_PARSER" | "CLIPBOARD";
+    function createDocument(parameters: {
+      url: string;
+      reasons: Reason[];
+      justification: string;
+    }): Promise<void>;
+    function closeDocument(): Promise<void>;
+    const hasDocument: (() => Promise<boolean>) | undefined;
+  }
   export namespace tabs {
     interface Tab {
       id?: number;
@@ -162,6 +180,7 @@ declare namespace chrome {
       lastAccessed?: number;
       discarded?: boolean;
     }
+    function getCurrent(): Promise<Tab | undefined>;
     function create(properties: { url: string; windowId?: number; active?: boolean }): Promise<Tab>;
     function get(tabId: number): Promise<Tab>;
     function query(filter: {

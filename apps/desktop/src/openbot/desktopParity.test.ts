@@ -38,11 +38,25 @@ import {
 import { KeepAwake } from "./keepAwake.ts";
 import { createLinuxAutostartLoginItem, isEnabledAutostartEntry } from "./loginItem.ts";
 import {
+  buildKeyboardLayoutKeyMap,
   macHotkeyHeldByAnotherApp,
   parseAcceleratorForMacProbe,
   releaseMacShortcutLock,
   reserveMacShortcutLock,
+  resolveMacVirtualKeyCode,
+  US_QWERTY_FALLBACK_KEY_CODES,
 } from "./macHotkeyProbe.ts";
+import {
+  type LinuxX11Api,
+  type OsSelectionAnchor,
+  parseWindowsAnchorLine,
+  readLinuxPrimarySelection,
+  watchLinuxSelection,
+  watchMacSelection,
+  watchSelectedText,
+  watchWindowsSelection,
+  type WindowsWindowApi,
+} from "./selectedTextWatcher.ts";
 import {
   clearScreenAskDraft,
   computeFloatingReplyBounds,
@@ -55,8 +69,10 @@ import {
   takeWaylandPortalScreenshotBuffer,
 } from "./screenAskWindow.ts";
 import {
+  applySelectionSpeechShortcut,
   captureClipboardSnapshot,
   computeSelectionPopupPlacement,
+  disposeSelectionSpeech,
   redactSelectionSecrets,
   restoreClipboardSnapshot,
 } from "./selectionSpeech.ts";
@@ -897,5 +913,325 @@ describe("OpenBot desktop shell parity", () => {
     busy = false;
     vi.advanceTimersByTime(150);
     assert.deepEqual(relaunches, ["windows-gpu-software-rendering-when-idle"]);
+  });
+
+  it("resolves macOS virtual keycodes dynamically for AZERTY/QWERTZ/Dvorak/Colemak and falls back to US-QWERTY", () => {
+    // AZERTY swaps Q/A, W/Z, moves M, and puts digits 0-9 on the shifted layer.
+    const azertyTable: Record<number, { unshifted: string; shifted?: string }> = {
+      0: { unshifted: "q" },
+      12: { unshifted: "a" },
+      6: { unshifted: "w" },
+      13: { unshifted: "z" },
+      41: { unshifted: "m" },
+      18: { unshifted: "&", shifted: "1" },
+      29: { unshifted: "à", shifted: "0" },
+    };
+    const azertyTranslator = {
+      sourceId: "com.apple.keylayout.French",
+      translate: (keyCode: number, shift: boolean) => {
+        const entry = azertyTable[keyCode];
+        if (!entry) return null;
+        return shift ? (entry.shifted ?? entry.unshifted.toUpperCase()) : entry.unshifted;
+      },
+    };
+
+    const azertyMap = buildKeyboardLayoutKeyMap(azertyTranslator.translate);
+    assert.equal(azertyMap.get("A"), 12);
+    assert.equal(azertyMap.get("Q"), 0);
+    assert.equal(azertyMap.get("Z"), 13);
+    assert.equal(azertyMap.get("W"), 6);
+    assert.equal(azertyMap.get("M"), 41);
+    assert.equal(azertyMap.get("1"), 18);
+    assert.equal(azertyMap.get("0"), 29);
+
+    // QWERTZ swaps Y and Z.
+    const qwertzTranslator = {
+      sourceId: "com.apple.keylayout.German",
+      translate: (keyCode: number) => (keyCode === 6 ? "y" : keyCode === 16 ? "z" : null),
+    };
+    assert.equal(
+      resolveMacVirtualKeyCode("Y", { platform: "darwin", layoutTranslator: qwertzTranslator }),
+      6,
+    );
+    assert.equal(
+      resolveMacVirtualKeyCode("Z", { platform: "darwin", layoutTranslator: qwertzTranslator }),
+      16,
+    );
+
+    // Dvorak & Colemak resolve remapped letters dynamically.
+    const dvorakTranslator = {
+      sourceId: "com.apple.keylayout.DVORAK",
+      translate: (keyCode: number) => (keyCode === 1 ? "o" : keyCode === 2 ? "e" : null),
+    };
+    assert.equal(
+      resolveMacVirtualKeyCode("O", { platform: "darwin", layoutTranslator: dvorakTranslator }),
+      1,
+    );
+    assert.equal(
+      resolveMacVirtualKeyCode("E", { platform: "darwin", layoutTranslator: dvorakTranslator }),
+      2,
+    );
+
+    const colemakTranslator = {
+      sourceId: "com.apple.keylayout.Colemak",
+      translate: (keyCode: number) => (keyCode === 14 ? "f" : keyCode === 15 ? "p" : null),
+    };
+    assert.equal(
+      resolveMacVirtualKeyCode("F", { platform: "darwin", layoutTranslator: colemakTranslator }),
+      14,
+    );
+    assert.equal(
+      resolveMacVirtualKeyCode("P", { platform: "darwin", layoutTranslator: colemakTranslator }),
+      15,
+    );
+
+    // Layout-independent keys bypass layout lookup completely.
+    assert.equal(
+      resolveMacVirtualKeyCode("Space", { platform: "darwin", layoutTranslator: null }),
+      49,
+    );
+    assert.equal(
+      resolveMacVirtualKeyCode("F12", { platform: "darwin", layoutTranslator: null }),
+      111,
+    );
+
+    // Fallback to US-QWERTY when dynamic layout lookup fails or returns null.
+    assert.equal(
+      resolveMacVirtualKeyCode("R", { platform: "darwin", layoutTranslator: null }),
+      US_QWERTY_FALLBACK_KEY_CODES.get("R"),
+    );
+    const throwingTranslator = {
+      sourceId: "broken",
+      translate: () => {
+        throw new Error("TIS unavailable");
+      },
+    };
+    assert.equal(
+      resolveMacVirtualKeyCode("A", { platform: "darwin", layoutTranslator: throwingTranslator }),
+      0,
+    );
+
+    // macHotkeyHeldByAnotherApp passes the dynamically resolved AZERTY keycode to RegisterEventHotKey.
+    const probedKeyCodes: number[] = [];
+    const held = macHotkeyHeldByAnotherApp("CommandOrControl+Shift+A", {
+      platform: "darwin",
+      layoutTranslator: azertyTranslator,
+      carbon: {
+        register: (keyCode) => {
+          probedKeyCodes.push(keyCode);
+          return -9878;
+        },
+        unregister: () => 0,
+        applicationTarget: () => null,
+      },
+    });
+    assert.isTrue(held);
+    assert.deepEqual(probedKeyCodes, [12]);
+
+    // Live TIS + UCKeyTranslate lookup on darwin (or US-QWERTY fallback on other hosts) returns a valid virtual keycode.
+    const liveA = resolveMacVirtualKeyCode("A", { platform: "darwin" });
+    assert.isNumber(liveA);
+    assert.isAtLeast(liveA!, 0);
+    assert.isBelow(liveA!, 128);
+  });
+
+  it("watches OS selected text on macOS, Windows, and Linux and tears down cleanly when disabled", async () => {
+    vi.useFakeTimers();
+
+    // 1. macOS watcher: respects Accessibility permission, drag settling, and abort on stop.
+    let macAccessibility = false;
+    let macDragging = false;
+    let macStamp = "100:1:0:0";
+    let macAnchorQueries = 0;
+    const macAnchors: Array<OsSelectionAnchor | null> = [];
+    let currentTime = 1_000;
+    const stopMac = watchMacSelection(
+      {
+        hasAccessibility: () => macAccessibility,
+        now: () => currentTime,
+        intervalMs: 100,
+        reader: {
+          activity: () => ({ dragging: macDragging, stamp: macStamp }),
+          anchor: async () => {
+            macAnchorQueries += 1;
+            return { key: "100:5:12", bounds: { x: 40, y: 80, width: 120, height: 18 } };
+          },
+          text: async () => "selected",
+        },
+      },
+      (anchor) => macAnchors.push(anchor),
+    );
+
+    // Not trusted yet -> zero AX queries.
+    vi.advanceTimersByTime(500);
+    assert.equal(macAnchorQueries, 0);
+
+    // Grant accessibility after 1s -> first tick records stamp, second tick settles and reads anchor.
+    macAccessibility = true;
+    currentTime = 2_500;
+    await vi.advanceTimersByTimeAsync(100);
+    assert.equal(macAnchorQueries, 0);
+    await vi.advanceTimersByTimeAsync(100);
+    assert.equal(macAnchorQueries, 1);
+    assert.equal(macAnchors.at(-1)?.key, "100:5:12");
+
+    // Dragging pauses AX queries.
+    macDragging = true;
+    macStamp = "100:2:0:0";
+    await vi.advanceTimersByTimeAsync(300);
+    assert.equal(macAnchorQueries, 1);
+
+    // Stop tears down timer cleanly; no further queries occur.
+    macDragging = false;
+    stopMac();
+    await vi.advanceTimersByTimeAsync(1_000);
+    assert.equal(macAnchorQueries, 1);
+
+    // 2. Windows watcher: parses UIA anchor lines, maps DIP bounds, and kills PowerShell host on stop.
+    const parsedWin = parseWindowsAnchorLine("42.1.7,100,200,300,40", "999", {
+      screenToDipRect: (_w, rect) => ({
+        x: rect.x / 2,
+        y: rect.y / 2,
+        width: rect.width / 2,
+        height: rect.height / 2,
+      }),
+    });
+    assert.deepEqual(parsedWin, {
+      key: "999:42.1.7,100,200,300,40",
+      bounds: { x: 50, y: 100, width: 150, height: 20 },
+    });
+    assert.isNull(
+      parseWindowsAnchorLine("invalid", "999", { screenToDipRect: (_w, rect) => rect }),
+    );
+
+    const { PassThrough } = await import("node:stream");
+    const fakeStdin = new PassThrough();
+    const fakeStdout = new PassThrough();
+    let winKilled = false;
+    let winChecks = 0;
+    fakeStdin.on("data", () => {
+      winChecks += 1;
+      fakeStdout.write("42.1.7,20,30,100,20\n");
+    });
+    const fakeWinApi: WindowsWindowApi = {
+      foreground: () => 555,
+      input: (buf) => {
+        buf.writeUInt32LE(1234, 4);
+        return 1;
+      },
+      button: () => 0,
+    };
+    const winAnchors: Array<OsSelectionAnchor | null> = [];
+    const stopWin = watchWindowsSelection(
+      {
+        screen: { screenToDipRect: (_w, rect) => rect },
+        loadWindowApi: () => fakeWinApi,
+        powershellPath: () => "powershell.exe",
+        intervalMs: 100,
+        spawnProcess: () => ({
+          stdin: fakeStdin,
+          stdout: fakeStdout,
+          exitCode: null,
+          kill: () => {
+            winKilled = true;
+            return true;
+          },
+          once: () => ({}) as never,
+        }),
+      },
+      (anchor) => winAnchors.push(anchor),
+    );
+    await vi.advanceTimersByTimeAsync(150);
+    assert.equal(winChecks, 1);
+    assert.equal(winAnchors.at(-1)?.key, "555:42.1.7,20,30,100,20");
+    stopWin();
+    assert.isTrue(winKilled);
+    assert.isNull(winAnchors.at(-1));
+
+    // 3. Linux watcher: X11 XFixes selection notify + primary CLI fallback + clean display close.
+    let pendingEvents = 1;
+    let x11Closed = false;
+    const fakeX11: LinuxX11Api = {
+      openDisplay: () => ({ id: 1 }),
+      closeDisplay: () => {
+        x11Closed = true;
+        return 0;
+      },
+      defaultRootWindow: () => 1,
+      getSelectionOwner: () => 77,
+      getInputFocus: (_d, focusOut) => {
+        focusOut[0] = 88;
+        return 1;
+      },
+      queryPointer: (_d, _r, _rr, _cr, _rx, _ry, _wx, _wy, maskOut) => {
+        maskOut[0] = 0;
+        return 1;
+      },
+      pending: () => pendingEvents,
+      nextEvent: (_d, buf) => {
+        pendingEvents = Math.max(0, pendingEvents - 1);
+        buf.writeInt32LE(85, 0);
+        return 0;
+      },
+      queryXFixes: (_d, eventBaseOut) => {
+        eventBaseOut[0] = 85;
+        return 1;
+      },
+      selectSelectionInput: () => undefined,
+      longSize: 8,
+    };
+    const linuxAnchors: Array<OsSelectionAnchor | null> = [];
+    const stopLinux = watchLinuxSelection(
+      {
+        hasPrimaryText: async () => true,
+        loadX11Api: () => fakeX11,
+        intervalMs: 100,
+      },
+      (anchor) => linuxAnchors.push(anchor),
+    );
+    await vi.advanceTimersByTimeAsync(120);
+    assert.equal(linuxAnchors.at(-1)?.key, "x11:1");
+    stopLinux();
+    assert.isTrue(x11Closed);
+
+    // Linux primary selection CLI fallback order: wl-paste -> xclip -> xsel.
+    const seenCmds: string[] = [];
+    const primaryText = await readLinuxPrimarySelection(undefined, {
+      execFileStdout: async (cmd) => {
+        seenCmds.push(cmd);
+        return cmd === "xclip" ? "selected via xclip\n" : null;
+      },
+    });
+    assert.equal(primaryText, "selected via xclip");
+    assert.deepEqual(seenCmds, ["wl-paste", "xclip"]);
+
+    // Unified watchSelectedText degrades cleanly on unsupported platform.
+    const noopStop = watchSelectedText(
+      {
+        platform: "freebsd",
+        hasAccessibility: () => false,
+        hasPrimaryText: async () => false,
+        screen: { screenToDipRect: (_w, rect) => rect },
+      },
+      () => undefined,
+    );
+    noopStop();
+
+    // Opt-in gating in selectionSpeech: disabled config must NEVER start the OS watcher.
+    let watcherStarts = 0;
+    const disabledState = applySelectionSpeechShortcut(
+      { enabled: false, accelerator: "CommandOrControl+Shift+R" },
+      "darwin",
+      () => undefined,
+      {
+        watchSelectedText: () => {
+          watcherStarts += 1;
+          return () => undefined;
+        },
+      },
+    );
+    assert.isFalse(disabledState.enabled);
+    assert.equal(watcherStarts, 0);
+    disposeSelectionSpeech();
   });
 });

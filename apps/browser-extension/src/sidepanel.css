@@ -831,6 +831,128 @@ body {
   word-break: break-all;
 }
 
+.sp-mic-btn .sp-mic-stop {
+  display: none;
+}
+
+.sp-mic-btn[data-active="true"] {
+  border-color: color-mix(in srgb, var(--sp-danger) 55%, transparent);
+  background: color-mix(in srgb, var(--sp-danger) 16%, transparent);
+  color: var(--sp-danger);
+}
+
+.sp-mic-btn[data-active="true"] .sp-mic-glyph {
+  display: none;
+}
+
+.sp-mic-btn[data-active="true"] .sp-mic-stop {
+  display: block;
+}
+
+.sp-mic-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sp-dictation-strip {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--sp-danger) 45%, var(--sp-border));
+  background: var(--sp-bg);
+}
+
+.sp-dictation-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.sp-dictation-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--sp-danger);
+  display: inline-block;
+}
+
+.sp-dictation-time {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--sp-text);
+  min-width: 28px;
+}
+
+.sp-dictation-wave {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.sp-dictation-bar {
+  width: 3px;
+  min-height: 3px;
+  max-height: 20px;
+  border-radius: 999px;
+  background: var(--sp-accent);
+  flex: none;
+}
+
+.sp-dictation-cancel {
+  border: none;
+  background: transparent;
+  color: var(--sp-muted);
+  cursor: pointer;
+  padding: 0 3px;
+  font-size: 15px;
+  line-height: 1;
+  flex: none;
+}
+
+.sp-dictation-cancel:hover {
+  color: var(--sp-text);
+}
+
+.mic-page-body {
+  overflow: auto;
+}
+
+.mic-page {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.mic-card {
+  width: 100%;
+  max-width: 380px;
+}
+
+.mic-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.mic-description {
+  margin: 0;
+  font-size: 13px;
+  color: var(--sp-muted);
+}
+
 .hidden {
   display: none !important;
 }
