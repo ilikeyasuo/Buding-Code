@@ -17,11 +17,34 @@ export const OpenBotAskUiFieldKind = Schema.Literals([
 ]);
 export type OpenBotAskUiFieldKind = typeof OpenBotAskUiFieldKind.Type;
 
+export const OpenBotAskUiChoiceOption = Schema.Struct({
+  id: Id,
+  label: Schema.String.check(Schema.isMaxLength(512)),
+  meta: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+  selected: Schema.optionalKey(Schema.Boolean),
+});
+export type OpenBotAskUiChoiceOption = typeof OpenBotAskUiChoiceOption.Type;
+
+export const OpenBotAskUiConfirmField = Schema.Union([
+  Schema.Struct({
+    label: Schema.String.check(Schema.isMaxLength(256)),
+    value: Schema.String.check(Schema.isMaxLength(2_000)),
+  }),
+  Schema.Struct({
+    label: Schema.String.check(Schema.isMaxLength(256)),
+    select: Schema.String.check(Schema.isMaxLength(512)),
+    options: Schema.Array(Schema.String.check(Schema.isMaxLength(512))),
+  }),
+]);
+export type OpenBotAskUiConfirmField = typeof OpenBotAskUiConfirmField.Type;
+
 export const OpenBotAskUiField = Schema.Struct({
   id: Id,
   label: Schema.String.check(Schema.isMaxLength(512)),
   kind: OpenBotAskUiFieldKind,
   options: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(512)))),
+  choiceOptions: Schema.optionalKey(Schema.Array(OpenBotAskUiChoiceOption)),
+  value: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000))),
   required: Schema.Boolean,
   secret: Schema.optionalKey(Schema.Boolean),
   multiple: Schema.optionalKey(Schema.Boolean),
@@ -76,6 +99,8 @@ export const OpenBotAskUiRequest = Schema.Struct({
   steps: Schema.Array(Schema.String.check(Schema.isMaxLength(2_000))),
   estimatedMinutes: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   fields: Schema.Array(OpenBotAskUiField),
+  confirmFields: Schema.optionalKey(Schema.Array(OpenBotAskUiConfirmField)),
+  submitLabel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
   actions: Schema.Array(OpenBotAskUiButton),
   preview: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8_000))),
   confirmHold: Schema.optionalKey(
