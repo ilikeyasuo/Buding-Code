@@ -5,7 +5,13 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, OpenBotBot, OpenBotQueueItem } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OpenBotBot,
+  OpenBotQueueAttachment,
+  OpenBotQueueItem,
+  OpenBotQueueSnapshot,
+} from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowDownIcon,
@@ -15,9 +21,11 @@ import {
   ChevronUpIcon,
   CornerUpRightIcon,
   ListOrderedIcon,
+  PaperclipIcon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   SquareIcon,
   Trash2Icon,
   XIcon,
@@ -25,8 +33,15 @@ import {
 } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 
+import type { ComposerFileAttachment } from "../../../composerDraftStore";
 import { requestConfirmDialog } from "../../../confirmDialog";
 import { useStableCallback } from "../../../hooks/useStableCallback";
+import {
+  awaitAttachmentUploads,
+  getUploadedAttachments,
+  releaseDraftAttachments,
+  startAttachmentUpload,
+} from "../../../lib/attachmentUploadQueue";
 import { useOwnerWindow } from "../../../lib/ownerWindow";
 import { cn, randomUUID } from "../../../lib/utils";
 import { serverEnvironment } from "../../../state/server";
@@ -66,6 +81,9 @@ interface ActiveQueueEdit {
   readonly deliveryId: string;
   readonly editId: string;
   readonly text: string;
+  readonly existingAttachments: readonly OpenBotQueueAttachment[];
+  readonly removedAttachmentIds: readonly string[];
+  readonly addedFiles: readonly ComposerFileAttachment[];
 }
 
 export type OpenBotChannelTaskActionHandler = (
@@ -95,6 +113,7 @@ function useOpenBotQueueState({
     reportDefect: false,
   });
   const [deliveries, setDeliveries] = useState<readonly OpenBotQueueItem[]>([]);
+  const [snapshotActiveTurnId, setSnapshotActiveTurnId] = useState<string | null>(null);
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busyDeliveryId, setBusyDeliveryId] = useState<string | null>(null);
@@ -108,10 +127,11 @@ function useOpenBotQueueState({
     return next;
   };
 
-  const commitDeliveries = (agentId: string, nextDeliveries: readonly OpenBotQueueItem[]) => {
+  const commitSnapshot = (agentId: string, snapshot: OpenBotQueueSnapshot) => {
     bumpVersion(agentId);
-    deliveriesRef.current = nextDeliveries;
-    setDeliveries(nextDeliveries);
+    deliveriesRef.current = snapshot.deliveries;
+    setDeliveries(snapshot.deliveries);
+    setSnapshotActiveTurnId(snapshot.activeTurnId ?? null);
     setLoadedOnce(true);
   };
 
@@ -145,6 +165,7 @@ function useOpenBotQueueState({
     if (result._tag === "Success") {
       deliveriesRef.current = result.value.snapshot.deliveries;
       setDeliveries(result.value.snapshot.deliveries);
+      setSnapshotActiveTurnId(result.value.snapshot.activeTurnId ?? null);
       setLoadedOnce(true);
     }
   };
@@ -203,11 +224,12 @@ function useOpenBotQueueState({
   return {
     deliveries,
     deliveriesRef,
+    snapshotActiveTurnId,
     loadedOnce,
     loading,
     busyDeliveryId,
     setBusyDeliveryId,
-    commitDeliveries,
+    commitSnapshot,
     applyOptimisticEdit,
     rollBackOptimisticEdit,
     syncQueue,
@@ -221,6 +243,7 @@ function QueueControlsContent({
   defaultAgentId,
   deliveries,
   deliveriesRef,
+  snapshotActiveTurnId,
   selectedAgentId,
   loading,
   busyDeliveryId,
@@ -228,7 +251,7 @@ function QueueControlsContent({
   activeTurnId,
   onSelectAgent,
   onRefresh,
-  onCommitDeliveries,
+  onCommitSnapshot,
   onApplyOptimisticEdit,
   onRollBackOptimisticEdit,
   onSetBusyDeliveryId,
@@ -240,6 +263,7 @@ function QueueControlsContent({
   readonly defaultAgentId: string;
   readonly deliveries: readonly OpenBotQueueItem[];
   readonly deliveriesRef: RefObject<readonly OpenBotQueueItem[]>;
+  readonly snapshotActiveTurnId?: string | null | undefined;
   readonly selectedAgentId: string;
   readonly loading: boolean;
   readonly busyDeliveryId: string | null;
@@ -247,7 +271,7 @@ function QueueControlsContent({
   readonly activeTurnId?: string | null | undefined;
   readonly onSelectAgent: (agentId: string) => void;
   readonly onRefresh: (agentId: string) => Promise<void>;
-  readonly onCommitDeliveries: (agentId: string, items: readonly OpenBotQueueItem[]) => void;
+  readonly onCommitSnapshot: (agentId: string, snapshot: OpenBotQueueSnapshot) => void;
   readonly onApplyOptimisticEdit: (
     agentId: string,
     edit: OpenBotQueueEdit | null,
@@ -271,15 +295,18 @@ function QueueControlsContent({
   });
   const [editing, setEditing] = useState<ActiveQueueEdit | null>(null);
   const activeEditRef = useRef<ActiveQueueEdit | null>(null);
+  const editFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const effectiveAgentId = selectedAgentId || defaultAgentId;
   const activeDeliveries = presentQueueDeliveries(deliveries);
   const reorderableIds = reorderableDmDeliveryIds(activeDeliveries, editing?.deliveryId ?? null);
-  const resolvedActiveTurnId = activeQueueTurnId(
-    deliveries,
-    effectiveAgentId,
-    effectiveAgentId === defaultAgentId ? activeTurnId : null,
-  );
+  const resolvedActiveTurnId =
+    snapshotActiveTurnId ??
+    activeQueueTurnId(
+      deliveries,
+      effectiveAgentId,
+      effectiveAgentId === defaultAgentId ? activeTurnId : null,
+    );
   const resolvedActiveTurnIdRef = useRef<string | null>(resolvedActiveTurnId);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep latest active turn id available to in-flight async steer/send-now race checks.
@@ -311,6 +338,9 @@ function QueueControlsContent({
   const releaseActiveEdit = (target?: ActiveQueueEdit | null) => {
     const current = target ?? activeEditRef.current;
     if (!current) return Promise.resolve(null);
+    if (current.addedFiles.length > 0) {
+      releaseDraftAttachments(current.addedFiles);
+    }
     if (activeEditRef.current?.editId === current.editId) {
       activeEditRef.current = null;
     }
@@ -352,19 +382,48 @@ function QueueControlsContent({
     });
     onSetBusyDeliveryId(null);
     if (result._tag === "Success") {
+      const updatedItem =
+        result.value.snapshot.deliveries.find((entry) => entry.deliveryId === item.deliveryId) ??
+        item;
       const nextEdit: ActiveQueueEdit = {
         environmentId,
         agentId: effectiveAgentId,
         deliveryId: item.deliveryId,
         editId,
-        text: item.text,
+        text: updatedItem.text,
+        existingAttachments: updatedItem.attachments ?? [],
+        removedAttachmentIds: [],
+        addedFiles: [],
       };
       activeEditRef.current = nextEdit;
-      onCommitDeliveries(effectiveAgentId, result.value.snapshot.deliveries);
+      onCommitSnapshot(effectiveAgentId, result.value.snapshot);
       setEditing(nextEdit);
       return;
     }
     reportFailureToast(gt`Could not start editing queued message`, result);
+  };
+
+  const handleAddEditFiles = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0 || !editing) return;
+    const picked = Array.from(fileList);
+    const nextStaged: ComposerFileAttachment[] = picked.map((file) => {
+      const staged: ComposerFileAttachment = {
+        type: "file",
+        id: randomUUID(),
+        name: file.name,
+        mimeType: file.type || "application/octet-stream",
+        sizeBytes: file.size,
+        file,
+      };
+      startAttachmentUpload({ environmentId, image: staged });
+      return staged;
+    });
+    setEditing((prev) => {
+      if (!prev) return null;
+      const next = { ...prev, addedFiles: [...prev.addedFiles, ...nextStaged] };
+      activeEditRef.current = next;
+      return next;
+    });
   };
 
   const handleSaveEdit = async () => {
@@ -376,6 +435,33 @@ function QueueControlsContent({
       editTextQueueEdit(snapshot, currentEdit.deliveryId, currentEdit.text),
     );
     onSetBusyDeliveryId(currentEdit.deliveryId);
+    let attachmentDraftIds: string[] | undefined;
+    if (currentEdit.addedFiles.length > 0) {
+      await awaitAttachmentUploads(currentEdit.addedFiles.map((file) => file.id));
+      const uploaded = getUploadedAttachments({
+        environmentId,
+        images: currentEdit.addedFiles,
+      });
+      if (!uploaded) {
+        onSetBusyDeliveryId(null);
+        onRollBackOptimisticEdit(shown);
+        toastManager.add({
+          type: "error",
+          title: gt`One or more attachments failed to upload`,
+        });
+        return;
+      }
+      attachmentDraftIds = uploaded.map((att) => att.id);
+    }
+    const removedSet = new Set(currentEdit.removedAttachmentIds);
+    const hasAttachmentChanges =
+      currentEdit.removedAttachmentIds.length > 0 ||
+      (attachmentDraftIds !== undefined && attachmentDraftIds.length > 0);
+    const keepAttachmentIds = hasAttachmentChanges
+      ? currentEdit.existingAttachments
+          .filter((att) => !removedSet.has(att.id))
+          .map((att) => att.id)
+      : undefined;
     const result = await runQueue({
       environmentId,
       input: {
@@ -384,6 +470,11 @@ function QueueControlsContent({
         deliveryId: currentEdit.deliveryId,
         editId: currentEdit.editId,
         text: currentEdit.text,
+        ...(keepAttachmentIds !== undefined ? { keepAttachmentIds } : {}),
+        ...(currentEdit.removedAttachmentIds.length > 0
+          ? { removeAttachmentIds: [...currentEdit.removedAttachmentIds] }
+          : {}),
+        ...(attachmentDraftIds && attachmentDraftIds.length > 0 ? { attachmentDraftIds } : {}),
       },
     });
     onSetBusyDeliveryId(null);
@@ -391,7 +482,7 @@ function QueueControlsContent({
       if (activeEditRef.current?.editId === currentEdit.editId) {
         activeEditRef.current = null;
       }
-      onCommitDeliveries(currentEdit.agentId, result.value.snapshot.deliveries);
+      onCommitSnapshot(currentEdit.agentId, result.value.snapshot);
       setEditing(null);
       toastManager.add({ type: "success", title: gt`Queued message updated` });
       return;
@@ -407,7 +498,7 @@ function QueueControlsContent({
     const result = await releaseActiveEdit(currentEdit);
     onSetBusyDeliveryId(null);
     if (result && result._tag === "Success") {
-      onCommitDeliveries(currentEdit.agentId, result.value.snapshot.deliveries);
+      onCommitSnapshot(currentEdit.agentId, result.value.snapshot);
     }
     setEditing(null);
   };
@@ -434,7 +525,7 @@ function QueueControlsContent({
     });
     onSetBusyDeliveryId(null);
     if (result._tag === "Success") {
-      onCommitDeliveries(effectiveAgentId, result.value.snapshot.deliveries);
+      onCommitSnapshot(effectiveAgentId, result.value.snapshot);
       return;
     }
     onRollBackOptimisticEdit(shown);
@@ -454,7 +545,7 @@ function QueueControlsContent({
     });
     onSetBusyDeliveryId(null);
     if (result._tag === "Success") {
-      onCommitDeliveries(effectiveAgentId, result.value.snapshot.deliveries);
+      onCommitSnapshot(effectiveAgentId, result.value.snapshot);
       if (result.value._tag === "promoted") {
         toastManager.add({
           type: "success",
@@ -487,8 +578,11 @@ function QueueControlsContent({
     });
     onSetBusyDeliveryId(null);
     if (result._tag === "Success") {
-      onCommitDeliveries(effectiveAgentId, result.value.snapshot.deliveries);
+      onCommitSnapshot(effectiveAgentId, result.value.snapshot);
       if (result.value._tag === "steered") {
+        if (result.value.quiet) {
+          return;
+        }
         if (
           result.value.outcome === "rejected" &&
           resolvedActiveTurnIdRef.current !== expectedTurnId
@@ -517,47 +611,36 @@ function QueueControlsContent({
   };
 
   const handleSendNow = async (item: OpenBotQueueItem) => {
-    if (
-      !canOperate ||
-      !effectiveAgentId ||
-      isChannelQueueItem(item) ||
-      !onInterruptActiveTurn ||
-      isHeadEditedElsewhere
-    ) {
+    if (!canOperate || !effectiveAgentId || isChannelQueueItem(item) || isHeadEditedElsewhere) {
       return;
     }
-    const turnId = resolvedActiveTurnIdRef.current;
-    if (!turnId) return;
-    if (reorderableIds[0] !== item.deliveryId) {
-      const nextIds = [item.deliveryId, ...reorderableIds.filter((id) => id !== item.deliveryId)];
-      const snapshot = { agentId: effectiveAgentId, deliveries: [...deliveriesRef.current] };
-      const shown = onApplyOptimisticEdit(effectiveAgentId, reorderQueueEdit(snapshot, nextIds));
-      onSetBusyDeliveryId(item.deliveryId);
-      const reorderResult = await runQueue({
-        environmentId,
-        input: {
-          _tag: "reorder",
-          agentId: effectiveAgentId,
-          deliveryIds: nextIds,
-        },
-      });
-      if (reorderResult._tag !== "Success") {
-        onSetBusyDeliveryId(null);
-        onRollBackOptimisticEdit(shown);
-        reportFailureToast(gt`Could not move queued message to front`, reorderResult);
-        return;
-      }
-      onCommitDeliveries(effectiveAgentId, reorderResult.value.snapshot.deliveries);
-    } else {
-      onSetBusyDeliveryId(item.deliveryId);
-    }
-    if (resolvedActiveTurnIdRef.current !== turnId) {
+    const expectedTurnId = resolvedActiveTurnIdRef.current;
+    onSetBusyDeliveryId(item.deliveryId);
+    const result = await runQueue({
+      environmentId,
+      input: {
+        _tag: "sendNow",
+        agentId: effectiveAgentId,
+        deliveryId: item.deliveryId,
+        ...(expectedTurnId ? { expectedTurnId } : {}),
+      },
+    });
+    if (result._tag !== "Success") {
       onSetBusyDeliveryId(null);
+      reportFailureToast(gt`Could not send queued message now`, result);
       return;
     }
-    await onInterruptActiveTurn();
+    onCommitSnapshot(effectiveAgentId, result.value.snapshot);
+    if (
+      result.value._tag === "sentNow" &&
+      !result.value.interrupted &&
+      expectedTurnId &&
+      onInterruptActiveTurn
+    ) {
+      await onInterruptActiveTurn();
+      await onRefresh(effectiveAgentId);
+    }
     onSetBusyDeliveryId(null);
-    await onRefresh(effectiveAgentId);
   };
 
   const handleCancel = async (item: OpenBotQueueItem) => {
@@ -590,7 +673,7 @@ function QueueControlsContent({
       if (activeEditRef.current?.deliveryId === item.deliveryId) {
         activeEditRef.current = null;
       }
-      onCommitDeliveries(effectiveAgentId, result.value.snapshot.deliveries);
+      onCommitSnapshot(effectiveAgentId, result.value.snapshot);
       if (editing?.deliveryId === item.deliveryId) setEditing(null);
       toastManager.add({ type: "info", title: gt`Queued message cancelled` });
       return;
@@ -676,8 +759,7 @@ function QueueControlsContent({
             const actionable =
               !isChannelItem && item.status === "queued" && !isEditedElsewhere && !isBusy;
             const canSteerNow = actionable && resolvedActiveTurnId !== null;
-            const canSendNow =
-              canSteerNow && onInterruptActiveTurn !== undefined && !isHeadEditedElsewhere;
+            const canSendNow = actionable && !isHeadEditedElsewhere;
             const reorderIndex = reorderableIds.indexOf(item.deliveryId);
             const canActOnChannelTask =
               isChannelItem &&
@@ -803,19 +885,17 @@ function QueueControlsContent({
                       >
                         <CornerUpRightIcon aria-hidden />
                       </Button>
-                      {onInterruptActiveTurn ? (
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          disabled={!canSendNow}
-                          aria-label={gt`Send queued message now`}
-                          title={gt`Send now`}
-                          onClick={() => void handleSendNow(item)}
-                        >
-                          <ZapIcon aria-hidden />
-                        </Button>
-                      ) : null}
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        disabled={!canSendNow}
+                        aria-label={gt`Send queued message now`}
+                        title={gt`Send now`}
+                        onClick={() => void handleSendNow(item)}
+                      >
+                        <ZapIcon aria-hidden />
+                      </Button>
                       <Button
                         type="button"
                         size="icon-xs"
@@ -869,27 +949,123 @@ function QueueControlsContent({
                         })
                       }
                     />
-                    <div className="flex items-center justify-end gap-1.5">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        disabled={isBusy}
-                        onClick={() => void handleCancelEdit()}
-                      >
-                        <XIcon className="size-3" aria-hidden />
-                        <T>Cancel</T>
-                      </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="default"
-                        disabled={isBusy}
-                        onClick={() => void handleSaveEdit()}
-                      >
-                        <CheckIcon className="size-3" aria-hidden />
-                        <T>Save</T>
-                      </Button>
+                    {editing.existingAttachments.length > 0 || editing.addedFiles.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {editing.existingAttachments.map((att) => {
+                          const removed = editing.removedAttachmentIds.includes(att.id);
+                          return (
+                            <span key={att.id} className={removed ? "opacity-60" : undefined}>
+                              <Badge size="sm" variant={removed ? "outline" : "secondary"}>
+                                <PaperclipIcon className="size-3" aria-hidden />
+                                <span
+                                  className={cn("max-w-36 truncate", removed && "line-through")}
+                                >
+                                  {att.name}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  aria-label={
+                                    removed
+                                      ? gt`Restore ${{ name: att.name }}`
+                                      : gt`Remove ${{ name: att.name }}`
+                                  }
+                                  onClick={() =>
+                                    setEditing((prev) => {
+                                      if (!prev) return null;
+                                      const nextRemoved = removed
+                                        ? prev.removedAttachmentIds.filter((id) => id !== att.id)
+                                        : [...prev.removedAttachmentIds, att.id];
+                                      const next = { ...prev, removedAttachmentIds: nextRemoved };
+                                      activeEditRef.current = next;
+                                      return next;
+                                    })
+                                  }
+                                >
+                                  {removed ? (
+                                    <RotateCcwIcon className="size-3" aria-hidden />
+                                  ) : (
+                                    <XIcon className="size-3" aria-hidden />
+                                  )}
+                                </button>
+                              </Badge>
+                            </span>
+                          );
+                        })}
+                        {editing.addedFiles.map((file) => (
+                          <Badge key={file.id} size="sm" variant="info">
+                            <PaperclipIcon className="size-3" aria-hidden />
+                            <span className="max-w-36 truncate">{file.name}</span>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              aria-label={gt`Remove ${{ name: file.name }}`}
+                              onClick={() => {
+                                releaseDraftAttachments([file]);
+                                setEditing((prev) => {
+                                  if (!prev) return null;
+                                  const next = {
+                                    ...prev,
+                                    addedFiles: prev.addedFiles.filter(
+                                      (candidate) => candidate.id !== file.id,
+                                    ),
+                                  };
+                                  activeEditRef.current = next;
+                                  return next;
+                                });
+                              }}
+                            >
+                              <XIcon className="size-3" aria-hidden />
+                            </button>
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div>
+                        <input
+                          ref={editFileInputRef}
+                          type="file"
+                          multiple
+                          className="hidden"
+                          onChange={(event) => {
+                            handleAddEditFiles(event.target.files);
+                            event.target.value = "";
+                          }}
+                        />
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={isBusy}
+                          onClick={() => editFileInputRef.current?.click()}
+                        >
+                          <PaperclipIcon className="size-3" aria-hidden />
+                          <T>Attach</T>
+                        </Button>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={isBusy}
+                          onClick={() => void handleCancelEdit()}
+                        >
+                          <XIcon className="size-3" aria-hidden />
+                          <T>Cancel</T>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="default"
+                          disabled={isBusy}
+                          onClick={() => void handleSaveEdit()}
+                        >
+                          <CheckIcon className="size-3" aria-hidden />
+                          <T>Save</T>
+                        </Button>
+                      </div>
                     </div>
                   </div>
                 ) : null}
@@ -1003,6 +1179,7 @@ export function OpenBotQueueBar({
             defaultAgentId={fallbackAgentId}
             deliveries={queue.deliveries}
             deliveriesRef={queue.deliveriesRef}
+            snapshotActiveTurnId={queue.snapshotActiveTurnId}
             selectedAgentId={effectiveAgentId}
             loading={queue.loading}
             busyDeliveryId={queue.busyDeliveryId}
@@ -1013,7 +1190,7 @@ export function OpenBotQueueBar({
               void queue.refreshQueue(agentId);
             }}
             onRefresh={queue.refreshQueue}
-            onCommitDeliveries={queue.commitDeliveries}
+            onCommitSnapshot={queue.commitSnapshot}
             onApplyOptimisticEdit={queue.applyOptimisticEdit}
             onRollBackOptimisticEdit={queue.rollBackOptimisticEdit}
             onSetBusyDeliveryId={queue.setBusyDeliveryId}
@@ -1133,7 +1310,7 @@ export function OpenBotQueueHeaderButton({
                   void queue.refreshQueue(agentId);
                 }}
                 onRefresh={queue.refreshQueue}
-                onCommitDeliveries={queue.commitDeliveries}
+                onCommitSnapshot={queue.commitSnapshot}
                 onApplyOptimisticEdit={queue.applyOptimisticEdit}
                 onRollBackOptimisticEdit={queue.rollBackOptimisticEdit}
                 onSetBusyDeliveryId={queue.setBusyDeliveryId}

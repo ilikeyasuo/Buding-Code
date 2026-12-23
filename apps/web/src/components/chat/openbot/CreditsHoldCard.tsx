@@ -125,7 +125,7 @@ export function CreditsHoldCard({ cardKey, data, onReply }: CreditsHoldCardProps
               size="xs"
               variant="default"
               disabled={busy}
-              onClick={() => void navigate({ to: "/usage" })}
+              onClick={() => void navigate({ to: "/usage", hash: "credits-billing" })}
             >
               <CoinsIcon className="size-3" aria-hidden />
               <T>Buy credits</T>
@@ -153,7 +153,9 @@ export function CreditsHoldCard({ cardKey, data, onReply }: CreditsHoldCardProps
               size="xs"
               variant="default"
               disabled={busy}
-              onClick={() => void navigate({ to: "/settings/general" })}
+              onClick={() =>
+                void navigate({ to: "/settings/platform", hash: "server-media-approval" })
+              }
             >
               <T>Turn on</T>
             </Button>

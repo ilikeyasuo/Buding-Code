@@ -10,6 +10,8 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as WelcomeRouteImport } from './routes/welcome'
+import { Route as UpdateRequiredRouteImport } from './routes/update-required'
+import { Route as ServerSetupRouteImport } from './routes/server-setup'
 import { Route as PairRouteImport } from './routes/pair'
 import { Route as GuestRouteImport } from './routes/guest'
 import { Route as ConnectAgentRouteImport } from './routes/connect-agent'
@@ -68,6 +70,16 @@ import { Route as ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRou
 const WelcomeRoute = WelcomeRouteImport.update({
   id: '/welcome',
   path: '/welcome',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const UpdateRequiredRoute = UpdateRequiredRouteImport.update({
+  id: '/update-required',
+  path: '/update-required',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ServerSetupRoute = ServerSetupRouteImport.update({
+  id: '/server-setup',
+  path: '/server-setup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PairRoute = PairRouteImport.update({
@@ -360,6 +372,8 @@ export interface FileRoutesByFullPath {
   '/connect-agent': typeof ConnectAgentRoute
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
+  '/server-setup': typeof ServerSetupRoute
+  '/update-required': typeof UpdateRequiredRoute
   '/welcome': typeof WelcomeRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
@@ -415,6 +429,8 @@ export interface FileRoutesByTo {
   '/connect-agent': typeof ConnectAgentRoute
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
+  '/server-setup': typeof ServerSetupRoute
+  '/update-required': typeof UpdateRequiredRoute
   '/welcome': typeof WelcomeRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
@@ -473,6 +489,8 @@ export interface FileRoutesById {
   '/connect-agent': typeof ConnectAgentRoute
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
+  '/server-setup': typeof ServerSetupRoute
+  '/update-required': typeof UpdateRequiredRoute
   '/welcome': typeof WelcomeRoute
   '/_chat/issues': typeof ChatIssuesRoute
   '/_chat/new': typeof ChatNewRoute
@@ -532,6 +550,8 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/guest'
     | '/pair'
+    | '/server-setup'
+    | '/update-required'
     | '/welcome'
     | '/issues'
     | '/new'
@@ -587,6 +607,8 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/guest'
     | '/pair'
+    | '/server-setup'
+    | '/update-required'
     | '/welcome'
     | '/issues'
     | '/new'
@@ -644,6 +666,8 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/guest'
     | '/pair'
+    | '/server-setup'
+    | '/update-required'
     | '/welcome'
     | '/_chat/issues'
     | '/_chat/new'
@@ -702,6 +726,8 @@ export interface RootRouteChildren {
   ConnectAgentRoute: typeof ConnectAgentRoute
   GuestRoute: typeof GuestRoute
   PairRoute: typeof PairRoute
+  ServerSetupRoute: typeof ServerSetupRoute
+  UpdateRequiredRoute: typeof UpdateRequiredRoute
   WelcomeRoute: typeof WelcomeRoute
   ProjectsProjectKeyRoute: typeof ProjectsProjectKeyRoute
   ThreadsEnvironmentIdThreadIdRoute: typeof ThreadsEnvironmentIdThreadIdRoute
@@ -714,6 +740,20 @@ declare module '@tanstack/react-router' {
       path: '/welcome'
       fullPath: '/welcome'
       preLoaderRoute: typeof WelcomeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/update-required': {
+      id: '/update-required'
+      path: '/update-required'
+      fullPath: '/update-required'
+      preLoaderRoute: typeof UpdateRequiredRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/server-setup': {
+      id: '/server-setup'
+      path: '/server-setup'
+      fullPath: '/server-setup'
+      preLoaderRoute: typeof ServerSetupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/pair': {
@@ -1216,6 +1256,8 @@ const rootRouteChildren: RootRouteChildren = {
   ConnectAgentRoute: ConnectAgentRoute,
   GuestRoute: GuestRoute,
   PairRoute: PairRoute,
+  ServerSetupRoute: ServerSetupRoute,
+  UpdateRequiredRoute: UpdateRequiredRoute,
   WelcomeRoute: WelcomeRoute,
   ProjectsProjectKeyRoute: ProjectsProjectKeyRoute,
   ThreadsEnvironmentIdThreadIdRoute: ThreadsEnvironmentIdThreadIdRoute,

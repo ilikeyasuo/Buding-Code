@@ -88,6 +88,7 @@ type MemoryChange = OpenBotBotMemoryInput["change"];
 interface BotMemoriesRequest {
   readonly environmentId: EnvironmentId;
   readonly bot: OpenBotBot;
+  readonly initialTab?: "active" | "archived" | "settings" | undefined;
 }
 
 const useBotMemoriesRequest = create<{ request: BotMemoriesRequest | null }>(() => ({
@@ -650,11 +651,23 @@ function BotMemoriesModal({
   const canEdit = useAtomValue(
     serverEnvironment.changeOpenBotBotMemory.permissionAtom(environmentId),
   );
+  const canEditSettings = useAtomValue(
+    serverEnvironment.changeOpenBotBotMemory.permissionAtom(environmentId, {
+      botId: bot.id,
+      change: {
+        _tag: "update-settings",
+        mode: memorySettings.mode,
+      },
+    }),
+  );
   const deniedReason = gt`You do not have permission to change bot memories on this environment.`;
+  const settingsDeniedReason = gt`Only server admins can change memory source settings.`;
   const change = useAtomCommand(serverEnvironment.changeOpenBotBotMemory, {
     reportFailure: false,
   });
-  const [tab, setTab] = useState<"active" | "archived" | "settings">("active");
+  const [tab, setTab] = useState<"active" | "archived" | "settings">(
+    request.initialTab ?? "active",
+  );
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -750,9 +763,12 @@ function BotMemoriesModal({
               <BotMemorySettingsForm
                 settings={memorySettings}
                 saving={saving}
-                canEdit={canEdit}
-                deniedReason={deniedReason}
-                onSave={(next) => run(next, gt`Could not save memory settings.`)}
+                canEdit={canEditSettings}
+                deniedReason={settingsDeniedReason}
+                onSave={(next) => {
+                  if (!canEditSettings) return Promise.resolve(false);
+                  return run(next, gt`Could not save memory settings.`);
+                }}
               />
             ) : tab === "archived" ? (
               archivedMemories.length === 0 ? (
@@ -884,7 +900,7 @@ export function BotMemoriesDialogHost() {
   if (request === null) return null;
   return (
     <BotMemoriesModal
-      key={`${request.environmentId}:${request.bot.id}`}
+      key={`${request.environmentId}:${request.bot.id}:${request.initialTab ?? "active"}`}
       request={request}
       onClose={() => useBotMemoriesRequest.setState({ request: null })}
     />

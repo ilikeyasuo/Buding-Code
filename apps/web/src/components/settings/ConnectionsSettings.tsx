@@ -2,7 +2,7 @@ import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime
 
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
-import { useSearch } from "@tanstack/react-router";
+import { Link, useSearch } from "@tanstack/react-router";
 import { ChevronRightIcon, EllipsisIcon, PencilIcon, PinIcon, PinOffIcon } from "lucide-react";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { Fragment, type ReactNode, useState } from "react";
@@ -51,6 +51,7 @@ import { useSearchableSetting } from "./settingsSearch";
 import { ConnectDeviceApprovalSettings } from "./ConnectDeviceApprovalSettings";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
+import { DefaultServerRecovery } from "../servers/DefaultServerRecovery";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { EnvironmentsMap } from "./EnvironmentsMap";
 import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
@@ -1989,6 +1990,18 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         : null}
       <LoadBalancingSettings environments={loadBalancingEnvironments} />
       <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
+      <DefaultServerRecovery />
+      <SettingsSection id="headless-server-setup" title={gt`Headless server setup`}>
+        <SettingsRow
+          title={gt`Set up a headless server`}
+          description={gt`Open the browser setup wizard to sign in or pair a remote headless host.`}
+          control={
+            <Button size="sm" variant="outline" render={<Link to="/server-setup" />}>
+              <T>Open setup</T>
+            </Button>
+          }
+        />
+      </SettingsSection>
     </SettingsPageContainer>
   );
 }

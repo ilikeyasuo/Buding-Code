@@ -43,6 +43,7 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/men
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
+import { ServerNotificationRulesSection } from "./OpenBotServerRuntimeSections";
 import { toastManager } from "../ui/toast";
 import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -850,20 +851,29 @@ export function NotificationAdvancedRows() {
         }
       />
       {openBotEnvironments.length > 0 ? (
-        <SettingsRow
-          title={gt`Per-bot & channel levels`}
-          description={gt`Choose which bots and channels notify you for all replies, only when they need your input or approval, or nothing, or mute them temporarily.`}
-        >
-          <div className="space-y-3 pt-1">
-            {openBotEnvironments.map((environment) => (
-              <EnvironmentNotificationMatrix
-                key={environment.environmentId}
-                environment={environment}
-                showEnvironmentLabel={openBotEnvironments.length > 1}
-              />
-            ))}
-          </div>
-        </SettingsRow>
+        <>
+          <SettingsRow
+            title={gt`Per-bot & channel levels`}
+            description={gt`Choose which bots and channels notify you for all replies, only when they need your input or approval, or nothing, or mute them temporarily.`}
+          >
+            <div className="space-y-3 pt-1">
+              {openBotEnvironments.map((environment) => (
+                <EnvironmentNotificationMatrix
+                  key={environment.environmentId}
+                  environment={environment}
+                  showEnvironmentLabel={openBotEnvironments.length > 1}
+                />
+              ))}
+            </div>
+          </SettingsRow>
+          {openBotEnvironments.map((environment) => (
+            <ServerNotificationRulesSection
+              key={`notif-rules:${environment.environmentId}`}
+              environmentId={environment.environmentId}
+              environmentLabel={openBotEnvironments.length > 1 ? environment.label : undefined}
+            />
+          ))}
+        </>
       ) : null}
     </>
   );

@@ -61,6 +61,7 @@ import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../..
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
+import { ServerRemovableRuntimesSection } from "./OpenBotServerRuntimeSections";
 import {
   canCheckForUpdate,
   getDesktopUpdateButtonTooltip,
@@ -3030,6 +3031,13 @@ export function MaintenanceSettingsPanel() {
       </SettingsSection>
 
       <StorageCleanupSections />
+
+      {environment?.connection.phase === "connected" && environment.serverConfig !== null ? (
+        <ServerRemovableRuntimesSection
+          key={`removable-runtimes:${environment.environmentId}`}
+          environmentId={environment.environmentId}
+        />
+      ) : null}
 
       <T3CodeImportSection />
 

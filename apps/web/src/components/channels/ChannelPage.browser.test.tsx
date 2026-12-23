@@ -329,6 +329,27 @@ vi.mock(import("../../state/server"), async (original) => {
         ...actual.serverEnvironment.markOpenBotChannelRead,
         run: state.read,
       },
+      openbotChannelMessageMarks: {
+        ...actual.serverEnvironment.openbotChannelMessageMarks,
+        run: () =>
+          Effect.succeed({
+            channelId: "launch",
+            pins: [],
+            reactions: {},
+            reactionsByMessage: {},
+          }),
+      },
+      openbotChannelMessageMark: {
+        ...actual.serverEnvironment.openbotChannelMessageMark,
+        permissionAtom: () => canOperate,
+        run: () =>
+          Effect.succeed({
+            channelId: "launch",
+            pins: [],
+            reactions: {},
+            reactionsByMessage: {},
+          }),
+      },
     },
   };
 });

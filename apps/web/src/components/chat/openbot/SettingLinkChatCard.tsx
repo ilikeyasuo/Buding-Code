@@ -17,6 +17,7 @@ import { serverEnvironment } from "../../../state/server";
 import { readEnvironmentScope } from "../../../state/session";
 import { openBotDialog } from "../../BotDialog";
 import { openBotMemoriesDialog } from "../../settings/BotMemoriesDialog";
+import { useBotDirectMessages } from "../../sidebar/botDirectMessages";
 import {
   openOpenBotWorkspaceModal,
   type OpenBotWorkspaceModal,
@@ -58,18 +59,45 @@ interface ResolvedSettingTarget {
   readonly isCreditsExplainer?: boolean;
 }
 
+/** Exact Web route & DOM anchor targets for every OpenBotSettingLinkId (closes contract anchor gaps). */
+const SETTING_LINK_WEB_ROUTES: Readonly<Partial<Record<OpenBotSettingLinkId, string>>> = {
+  "general.agent-steps": "/settings/chat#openbot-show-agent-steps",
+  "general.compact-message-actions": "/settings/chat#openbot-compact-message-actions",
+  "appearance.interface-size": "/settings/appearance#openbot-interface-size",
+  "appearance.chat-color": "/settings/appearance#openbot-own-chat-color",
+  "appearance.bubble-style": "/settings/appearance#openbot-chat-bubble-style",
+  "appearance.chat-background": "/settings/appearance#openbot-chat-background",
+  "appearance.chat-backdrop": "/settings/appearance#openbot-chat-backdrop",
+  "appearance.logo-color": "/settings/appearance#openbot-logo-color",
+  "notifications.desktop": "/settings/general#notifications",
+  "notifications.preview": "/settings/general#in-app-notifications",
+  "notifications.task-sound": "/settings/general#bot-notifications",
+  "notifications.action-sounds": "/settings/general#bot-notifications",
+  "voice.codex-live": "/settings/voice#speech-models",
+  "app.launch-at-login": "/settings/general#desktop",
+  "app.restore-workspace": "/settings/general#openbot-restore-last-workspace",
+  "computer-use.permissions": "/settings/remote-control#mac-automation-permissions",
+  "credits.explainer": "/usage#credits-billing",
+  "agent.access": "/settings/platform#server-rbac-access",
+  "agent.busy-message": "/settings/platform#server-agent-defaults",
+  "agent.notification-level": "/settings/general#bot-notifications",
+  "agent.browser-profile": "/settings/browser#browser",
+};
+
 function parseSettingsRoute(
   rawRoute: string | undefined,
 ): { readonly to: string; readonly hash?: string } | null {
   if (!rawRoute) return null;
   const trimmed = rawRoute.trim();
-  if (trimmed === "/usage") return { to: "/usage" };
-  if (!trimmed.startsWith("/settings/")) return null;
   const hashIndex = trimmed.indexOf("#");
   const pathname = (hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed).replace(/\/+$/u, "");
   const rawHash = hashIndex >= 0 ? trimmed.slice(hashIndex + 1).trim() : "";
-  if (!/^\/settings\/[a-z0-9-]+$/u.test(pathname)) return null;
   if (rawHash && !/^[a-z0-9_-]+$/iu.test(rawHash)) return null;
+  if (pathname === "/usage") {
+    return rawHash ? { to: "/usage", hash: rawHash } : { to: "/usage" };
+  }
+  if (!pathname.startsWith("/settings/")) return null;
+  if (!/^\/settings\/[a-z0-9-]+$/u.test(pathname)) return null;
   const hash =
     pathname === "/settings/browser" && rawHash === "browser-profiles" ? "browser" : rawHash;
   return hash ? { to: pathname, hash } : { to: pathname };
@@ -260,14 +288,16 @@ function resolveSettingTarget(
     return {
       title: gt`Credits & usage`,
       path: [gt`Usage`, gt`Credits`],
-      route: "/usage",
+      route: "/usage#credits-billing",
       isCreditsExplainer: true,
     };
   }
 
   if (isOpenBotSettingLinkId(normalized)) {
-    const canonicalRoute = OPENBOT_SETTING_LINK_ROUTES[normalized];
-    const effectiveRoute = parseSettingsRoute(explicitRoute) ? explicitRoute! : canonicalRoute;
+    const webOverride = SETTING_LINK_WEB_ROUTES[normalized];
+    const canonicalRoute = webOverride ?? OPENBOT_SETTING_LINK_ROUTES[normalized];
+    const effectiveRoute =
+      webOverride ?? (parseSettingsRoute(explicitRoute) ? explicitRoute! : canonicalRoute);
     const section = sectionLabelForRoute(effectiveRoute, gt);
     const title = canonicalTitleForSettingId(normalized, gt);
     const isAgentSetting = normalized.startsWith("agent.");
@@ -276,7 +306,6 @@ function resolveSettingTarget(
       title,
       path,
       route: effectiveRoute,
-      ...(normalized === "agent.routines" ? { modal: "schedule" as const } : {}),
       isAgentSetting,
     };
   }
@@ -546,6 +575,7 @@ export function SettingLinkChatCard({
 }: SettingLinkChatCardProps) {
   const gt = useGT();
   const navigate = useNavigate();
+  const { open: openBotDm } = useBotDirectMessages();
   const { environments } = useEnvironments();
   const botsResult = useAtomValue(
     environmentId
@@ -598,18 +628,29 @@ export function SettingLinkChatCard({
       return;
     }
     if (isAgentSetting && environmentId && targetBot) {
-      if (normalizedId === "agent.memories" || normalizedId === "agent.builtin-memory") {
-        openBotMemoriesDialog({ environmentId, bot: targetBot });
+      if (normalizedId === "agent.new-chat") {
+        void openBotDm(environmentId, targetBot, true);
         return;
       }
-      if (normalizedId === "agent.routines") {
-        openOpenBotWorkspaceModal("schedule");
+      if (normalizedId === "agent.memories") {
+        openBotMemoriesDialog({ environmentId, bot: targetBot, initialTab: "active" });
         return;
       }
-      if (normalizedId !== "agent.computer-use" && normalizedId !== "agent.browser-profile") {
-        openBotDialog({ kind: "edit", environmentId, bot: targetBot });
+      if (normalizedId === "agent.builtin-memory") {
+        openBotMemoriesDialog({ environmentId, bot: targetBot, initialTab: "settings" });
         return;
       }
+      if (isOpenBotSettingLinkId(normalizedId)) {
+        openBotDialog({
+          kind: "edit",
+          environmentId,
+          bot: targetBot,
+          focusSettingId: normalizedId,
+        });
+        return;
+      }
+      openBotDialog({ kind: "edit", environmentId, bot: targetBot });
+      return;
     }
     if (resolved.modal) {
       openOpenBotWorkspaceModal(resolved.modal);

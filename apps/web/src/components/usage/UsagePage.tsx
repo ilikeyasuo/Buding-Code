@@ -5,8 +5,11 @@ import { useAtomValue } from "@effect/atom-react";
 import type { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { Atom } from "effect/reactivity";
 import {
+  openbotAnalyticsDate,
   USAGE_CONTRACT_VERSION,
   type EnvironmentId,
+  type OpenBotHostAnalytics,
+  type OpenBotMemberMessageStats,
   type OpenBotWrappedSummary,
   type UsageProviderKind,
   type UsageSummaryInput,
@@ -93,6 +96,7 @@ import {
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { UsageAccessQuestion, type UsageAccessPrompt } from "./UsageAccessDialog";
+import { AccountCreditsBillingPanel } from "./AccountCreditsBillingPanel";
 import { AgentUsageReport } from "./AgentUsageReport";
 import { ProfileActivity, type ProfileActivityPhase } from "./ProfileActivity";
 import { UsageLimitsSection } from "./UsageLimits";
@@ -695,13 +699,28 @@ function UsageOverview({
       readonly environmentId: EnvironmentId;
       readonly summary: OpenBotWrappedSummary;
     }[];
+    readonly hostAnalytics: readonly {
+      readonly environmentId: EnvironmentId;
+      readonly analytics: OpenBotHostAnalytics;
+    }[];
+    readonly memberMessageStats: readonly OpenBotMemberMessageStats[];
     readonly failed: boolean;
   } | null>(null);
   const runWrappedSummary = useAtomCommand(serverEnvironment.openbotWrappedSummary, {
     reportFailure: false,
     reportDefect: false,
   });
+  const runHostAnalytics = useAtomCommand(serverEnvironment.openbotHostAnalytics, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const runMemberMessageStats = useAtomCommand(serverEnvironment.openbotMemberMessageStats, {
+    reportFailure: false,
+    reportDefect: false,
+  });
   const fetchWrappedSummary = useStableCallback(runWrappedSummary);
+  const fetchHostAnalytics = useStableCallback(runHostAnalytics);
+  const fetchMemberMessageStats = useStableCallback(runMemberMessageStats);
   const openBotEnvironments = useOpenBotEnvironments();
   const connectedEnvIdsKey = selectedEnvironments
     .filter((environment) => environment.isConnected)
@@ -709,23 +728,45 @@ function UsageOverview({
     .join("\0");
   const wrappedQueryKey = `${connectedEnvIdsKey}\u0001${shownWindow.timeZone}\u0001${wrappedReloadNonce}`;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queries server-side openbotWrappedSummary for selected environments to populate ProfileActivity
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queries server-side openbotWrappedSummary and openbot.analytics.* for selected environments to populate ProfileActivity
   useEffect(() => {
     if (!connectedEnvIdsKey) return;
     const envIds = connectedEnvIdsKey.split("\0") as EnvironmentId[];
     const controller = new AbortController();
     let active = true;
+    const now = new Date();
+    const endDate = openbotAnalyticsDate(now, shownWindow.timeZone);
+    const startDate = openbotAnalyticsDate(
+      new Date(now.getTime() - 364 * 86_400_000),
+      shownWindow.timeZone,
+    );
 
     const load = async () => {
       const results = await Promise.all(
         envIds.map(async (environmentId) => {
-          const result = await fetchWrappedSummary(
-            { environmentId, input: { timeZone: shownWindow.timeZone } },
-            { signal: controller.signal },
-          );
+          const [wrappedResult, analyticsResult, memberResult] = await Promise.all([
+            fetchWrappedSummary(
+              { environmentId, input: { timeZone: shownWindow.timeZone } },
+              { signal: controller.signal },
+            ),
+            fetchHostAnalytics(
+              {
+                environmentId,
+                input: {
+                  startDate,
+                  endDate,
+                  timeZone: shownWindow.timeZone,
+                },
+              },
+              { signal: controller.signal },
+            ),
+            fetchMemberMessageStats({ environmentId, input: {} }, { signal: controller.signal }),
+          ]);
           return {
             environmentId,
-            summary: result._tag === "Success" ? result.value : null,
+            summary: wrappedResult._tag === "Success" ? wrappedResult.value : null,
+            analytics: analyticsResult._tag === "Success" ? analyticsResult.value : null,
+            memberStats: memberResult._tag === "Success" ? memberResult.value : null,
           };
         }),
       );
@@ -736,12 +777,24 @@ function UsageOverview({
         ): entry is {
           readonly environmentId: EnvironmentId;
           readonly summary: OpenBotWrappedSummary;
+          readonly analytics: OpenBotHostAnalytics | null;
+          readonly memberStats: OpenBotMemberMessageStats | null;
         } => entry.summary !== null,
+      );
+      const hostAnalytics = results.flatMap((entry) =>
+        entry.analytics !== null
+          ? [{ environmentId: entry.environmentId, analytics: entry.analytics }]
+          : [],
+      );
+      const memberMessageStats = results.flatMap((entry) =>
+        entry.memberStats !== null ? [entry.memberStats] : [],
       );
       setWrappedState({
         key: wrappedQueryKey,
         summaries,
-        failed: summaries.length === 0 && envIds.length > 0,
+        hostAnalytics,
+        memberMessageStats,
+        failed: summaries.length === 0 && hostAnalytics.length === 0 && envIds.length > 0,
       });
     };
     void load();
@@ -750,7 +803,14 @@ function UsageOverview({
       active = false;
       controller.abort();
     };
-  }, [connectedEnvIdsKey, fetchWrappedSummary, shownWindow.timeZone, wrappedQueryKey]);
+  }, [
+    connectedEnvIdsKey,
+    fetchWrappedSummary,
+    fetchHostAnalytics,
+    fetchMemberMessageStats,
+    shownWindow.timeZone,
+    wrappedQueryKey,
+  ]);
 
   const liveAgents = new Map<string, ProfileAgentSummary>();
   for (const environment of openBotEnvironments) {
@@ -771,6 +831,8 @@ function UsageOverview({
 
   const wrappedLoaded = wrappedState !== null && wrappedState.key === wrappedQueryKey;
   const wrappedSummaries = wrappedLoaded ? wrappedState.summaries : [];
+  const hostAnalytics = wrappedLoaded ? wrappedState.hostAnalytics : [];
+  const memberMessageStats = wrappedLoaded ? wrappedState.memberMessageStats : [];
   const profilePhase: ProfileActivityPhase =
     !wrappedLoaded && connectedEnvIdsKey.length > 0 && merged.totalTokens === 0
       ? "loading"
@@ -781,6 +843,8 @@ function UsageOverview({
     merged,
     windowDays: days,
     wrappedSummaries,
+    hostAnalytics,
+    memberMessageStats,
     liveAgents,
   });
   const savings = computeUsageSavings(merged, days, savingsPlans, windowDays);
@@ -1292,6 +1356,10 @@ function UsageOverview({
           selectedEnvironments.length === 1 ? (selectedEnvironments[0]?.label ?? null) : null
         }
         onRetry={() => setWrappedReloadNonce((nonce) => nonce + 1)}
+      />
+
+      <AccountCreditsBillingPanel
+        workspaceNames={selectedEnvironments.map((environment) => environment.label)}
       />
 
       <UsageMachineMeter machine={merged.machine} machines={merged.machines} />

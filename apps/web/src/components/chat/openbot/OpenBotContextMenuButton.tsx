@@ -47,6 +47,12 @@ function OpenBotContextControlsInner({
   const canOperate = useAtomValue(
     serverEnvironment.openbotContextAction.permissionAtom(environmentId),
   );
+  const canConfigureCacheExpiry = useAtomValue(
+    serverEnvironment.openbotContextAction.permissionAtom(environmentId, {
+      _tag: "setCacheExpiry",
+      enabled: true,
+    }),
+  );
   const runContext = useAtomCommand(serverEnvironment.openbotContextAction);
 
   const [selectedAgentId, setSelectedAgentId] = useState("");
@@ -140,7 +146,7 @@ function OpenBotContextControlsInner({
   };
 
   const handleCacheExpiryChange = async (enabled: boolean, delayMs?: number) => {
-    if (!canOperate) return;
+    if (!canConfigureCacheExpiry) return;
     setBusyAction("setCacheExpiry");
     const result = await runContext({
       environmentId,
@@ -320,14 +326,27 @@ function OpenBotContextControlsInner({
               <T>Automatically compact idle context before prompt cache expires.</T>
             </div>
           </div>
-          <Switch
-            checked={contextResult?.cacheExpiryEnabled ?? false}
-            disabled={!canOperate || busyAction !== null || contextResult === null}
-            aria-label={gt`Auto-compact on cache expiry`}
-            onCheckedChange={(checked) =>
-              void handleCacheExpiryChange(Boolean(checked), cacheDelayMs)
-            }
-          />
+          {canConfigureCacheExpiry ? (
+            <Switch
+              checked={contextResult?.cacheExpiryEnabled ?? false}
+              disabled={busyAction !== null || contextResult === null}
+              aria-label={gt`Auto-compact on cache expiry`}
+              onCheckedChange={(checked) =>
+                void handleCacheExpiryChange(Boolean(checked), cacheDelayMs)
+              }
+            />
+          ) : (
+            <SharedTooltipTrigger
+              render={<span className="inline-flex" />}
+              label={<T>Only server admins can change cache-expiry compaction.</T>}
+            >
+              <Switch
+                checked={contextResult?.cacheExpiryEnabled ?? false}
+                disabled
+                aria-label={gt`Auto-compact on cache expiry`}
+              />
+            </SharedTooltipTrigger>
+          )}
         </div>
         {contextResult?.cacheExpiryEnabled ? (
           <div className="flex items-center justify-between gap-2">
@@ -336,7 +355,7 @@ function OpenBotContextControlsInner({
             </span>
             <Select
               value={String(cacheDelayMs)}
-              disabled={!canOperate || busyAction !== null}
+              disabled={!canConfigureCacheExpiry || busyAction !== null}
               onValueChange={(value) => {
                 if (!value) return;
                 const parsed = Number.parseInt(value, 10);

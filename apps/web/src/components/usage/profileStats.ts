@@ -1,6 +1,8 @@
 import type {
   EnvironmentId,
   OpenBotAvatarHue,
+  OpenBotHostAnalytics,
+  OpenBotMemberMessageStats,
   OpenBotWrappedSummary,
   UsageProviderKind,
 } from "@t3tools/contracts";
@@ -131,29 +133,66 @@ export interface ProfileStatsBuildInput {
     readonly environmentId: EnvironmentId;
     readonly summary: OpenBotWrappedSummary;
   }[];
+  readonly hostAnalytics?: readonly {
+    readonly environmentId: EnvironmentId;
+    readonly analytics: OpenBotHostAnalytics;
+  }[];
+  readonly memberMessageStats?: readonly OpenBotMemberMessageStats[];
   readonly liveAgents?: ReadonlyMap<string, ProfileAgentSummary>;
 }
 
 /**
  * Combines T3 Code's MergedUsage (exact per-day tokens, cost, providers, models, bots)
- * with server-backed openbotWrappedSummary metrics (calendar42Days messages, yearly streaks,
- * active days, top bots/models) into OpenBot's ProfileStats shape.
+ * with server-backed openbotWrappedSummary (full-year daily/dayparts/weekly arrays)
+ * and openbot.analytics.* (host analytics & member message stats) into OpenBot's ProfileStats shape.
  */
 export function buildProfileStats({
   merged,
   windowDays,
   wrappedSummaries,
+  hostAnalytics = [],
+  memberMessageStats = [],
   liveAgents,
 }: ProfileStatsBuildInput): ProfileStats<ProfileAgentSummary> {
   const tokensByDate = new Map<string, number>();
   for (const row of merged.daily) {
     tokensByDate.set(row.day, (tokensByDate.get(row.day) ?? 0) + row.totalTokens);
   }
+  for (const { analytics } of hostAnalytics) {
+    for (const day of analytics.daily) {
+      if (day.processedTokens > 0) {
+        const existing = tokensByDate.get(day.date) ?? 0;
+        if (existing === 0) {
+          tokensByDate.set(day.date, day.processedTokens);
+        }
+      }
+    }
+  }
 
   const messagesByDate = new Map<string, number>();
   for (const { summary } of wrappedSummaries) {
+    if (summary.start && summary.daily && summary.daily.length > 0) {
+      const startMs = Date.parse(`${summary.start}T00:00:00Z`);
+      if (!Number.isNaN(startMs)) {
+        for (let index = 0; index < summary.daily.length; index += 1) {
+          const count = summary.daily[index] ?? 0;
+          if (count <= 0) continue;
+          const date = new Date(startMs + index * DAY_MS).toISOString().slice(0, 10);
+          messagesByDate.set(date, (messagesByDate.get(date) ?? 0) + count);
+        }
+        continue;
+      }
+    }
     for (const day of summary.calendar42Days) {
       messagesByDate.set(day.date, (messagesByDate.get(day.date) ?? 0) + day.messages);
+    }
+  }
+  for (const { analytics } of hostAnalytics) {
+    for (const day of analytics.daily) {
+      const dayMessages = day.userMessages + day.assistantMessages;
+      if (dayMessages > 0 && !messagesByDate.has(day.date)) {
+        messagesByDate.set(day.date, dayMessages);
+      }
     }
   }
 
@@ -214,19 +253,49 @@ export function buildProfileStats({
     (sum, entry) => sum + entry.summary.totalMessages,
     0,
   );
+  const analyticsMessages = hostAnalytics.reduce(
+    (sum, entry) =>
+      sum + entry.analytics.totals.userMessages + entry.analytics.totals.assistantMessages,
+    0,
+  );
+  const memberSentMessages = memberMessageStats.reduce((sum, entry) => sum + entry.sentCount, 0);
   const wrappedTokens = wrappedSummaries.reduce(
-    (sum, entry) => sum + entry.summary.estimatedTotalTokens,
+    (sum, entry) => sum + (entry.summary.tokens ?? entry.summary.estimatedTotalTokens),
+    0,
+  );
+  const analyticsTokens = hostAnalytics.reduce(
+    (sum, entry) => sum + entry.analytics.totals.processedTokens,
     0,
   );
   const wrappedCost = wrappedSummaries.reduce(
     (sum, entry) => sum + entry.summary.estimatedCostUsd,
     0,
   );
+  const analyticsCost = hostAnalytics.reduce(
+    (sum, entry) => sum + (entry.analytics.totals.estimatedCostUsd ?? 0),
+    0,
+  );
 
-  const tokens = merged.totalTokens > 0 ? merged.totalTokens : wrappedTokens;
-  const messages =
-    wrappedMessages > 0 ? wrappedMessages : days.reduce((sum, day) => sum + day.messages, 0);
-  const cost = merged.costUsd > 0 ? merged.costUsd : wrappedCost > 0 ? wrappedCost : null;
+  const tokens =
+    merged.totalTokens > 0
+      ? merged.totalTokens
+      : analyticsTokens > 0
+        ? analyticsTokens
+        : wrappedTokens;
+  const messages = Math.max(
+    wrappedMessages,
+    analyticsMessages,
+    memberSentMessages,
+    days.reduce((sum, day) => sum + day.messages, 0),
+  );
+  const cost =
+    merged.costUsd > 0
+      ? merged.costUsd
+      : analyticsCost > 0
+        ? analyticsCost
+        : wrappedCost > 0
+          ? wrappedCost
+          : null;
 
   const dayActiveCount = days.filter(isActiveDay).length;
   const wrappedActiveDays = wrappedSummaries.reduce(
@@ -318,6 +387,31 @@ export function buildProfileStats({
       },
       tokens: bot.totalTokens,
     });
+  }
+  if (teammateMap.size === 0) {
+    for (const { environmentId, analytics } of hostAnalytics) {
+      for (const agent of analytics.agents) {
+        const value =
+          agent.processedTokens > 0
+            ? agent.processedTokens
+            : agent.userMessages + agent.assistantMessages;
+        if (value <= 0) continue;
+        const existing = teammateMap.get(agent.agentId);
+        if (existing) {
+          existing.tokens += value;
+        } else {
+          const live = liveAgents?.get(agent.agentId);
+          teammateMap.set(agent.agentId, {
+            agent: live ?? {
+              id: agent.agentId,
+              name: agent.agentId,
+              environmentId,
+            },
+            tokens: value,
+          });
+        }
+      }
+    }
   }
   if (teammateMap.size === 0) {
     for (const { environmentId, summary } of wrappedSummaries) {

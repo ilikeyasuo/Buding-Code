@@ -104,6 +104,8 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.openbotGoogleApps
   | typeof WS_METHODS.openbotApprovalAutomation
   | typeof WS_METHODS.openbotAccess
+  | typeof WS_METHODS.openbotNotificationRules
+  | typeof WS_METHODS.openbotAttention
   | typeof WS_METHODS.openbotClientBrowser
   | typeof WS_METHODS.openbotMobileBridge
   | typeof WS_METHODS.openbotFollowUps

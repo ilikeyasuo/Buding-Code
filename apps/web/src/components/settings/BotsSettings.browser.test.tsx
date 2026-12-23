@@ -106,6 +106,10 @@ vi.mock(import("../../state/server"), async (original) => {
         ...actual.serverEnvironment.restoreOpenBotBot,
         run: state.restore,
       },
+      purgeOpenBotBot: {
+        ...actual.serverEnvironment.purgeOpenBotBot,
+        permissionAtom: () => allowed,
+      },
       openbotBotMemoriesLive: (() => Atom.make(AsyncResult.success(state.memories))) as never,
       changeOpenBotBotMemory: {
         ...actual.serverEnvironment.changeOpenBotBotMemory,

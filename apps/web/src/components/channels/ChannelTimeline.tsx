@@ -51,6 +51,7 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentScope } from "../../state/session";
 import { formatShortTimestamp } from "../../timestampFormat";
 
@@ -841,11 +842,19 @@ function MessageRow(props: {
   const currentReaction = useChannelMessageMarksStore(
     (state) => state.byChannelKey[marksKey]?.reactions[entry.id] ?? null,
   );
+  const messageReactions = useChannelMessageMarksStore(
+    (state) => state.byChannelKey[marksKey]?.reactionsByMessage[entry.id] ?? null,
+  );
   const isPinned = useChannelMessageMarksStore(
     (state) => state.byChannelKey[marksKey]?.pins[entry.id] !== undefined,
   );
   const toggleReaction = useChannelMessageMarksStore((state) => state.toggleReaction);
   const setPinned = useChannelMessageMarksStore((state) => state.setPinned);
+  const hydrateChannelMarks = useChannelMessageMarksStore((state) => state.hydrateFromServer);
+  const restoreChannelMarks = useChannelMessageMarksStore((state) => state.restoreEntry);
+  const saveChannelMessageMark = useAtomCommand(serverEnvironment.openbotChannelMessageMark, {
+    reportFailure: false,
+  });
   const message = entry.message;
   const own = isOwnOpenBotMessage(entry);
   const isPending = props.pendingDecision || props.pendingSending;
@@ -905,31 +914,66 @@ function MessageRow(props: {
     !streaming &&
     copyText.length > 0 &&
     props.actions.onSendToChannel !== undefined;
-  const handleTogglePin = () => {
+  const handleTogglePin = async () => {
     if (!canReactOrPin) return;
-    setPinned(
+    const nextPinned = !isPinned;
+    const previous = setPinned(
       props.environmentId,
       entry.channelId,
-      isPinned
-        ? null
-        : {
+      nextPinned
+        ? {
             messageId: entry.id,
             authorName: entry.author.name,
             text: copyText.slice(0, 240),
             pinnedAt: new Date().toISOString(),
-          },
+          }
+        : null,
       entry.id,
     );
+    const result = await saveChannelMessageMark({
+      environmentId: props.environmentId,
+      input: {
+        channelId: entry.channelId,
+        messageId: entry.id,
+        change: {
+          _tag: "pin",
+          pinned: nextPinned,
+          ...(nextPinned ? { authorName: entry.author.name, text: copyText.slice(0, 240) } : {}),
+        },
+      },
+    });
+    if (result._tag === "Success") {
+      hydrateChannelMarks(props.environmentId, entry.channelId, result.value);
+      return;
+    }
+    restoreChannelMarks(props.environmentId, entry.channelId, previous);
+    toastManager.add({
+      type: "error",
+      title: nextPinned ? gt`Could not pin message` : gt`Could not unpin message`,
+    });
   };
-  const handlePickReaction = (emoji: string) => {
+  const handlePickReaction = async (emoji: string) => {
     if (!canReactOrPin) return;
     setReactionOpen(false);
-    toggleReaction(
-      props.environmentId,
-      entry.channelId,
-      entry.id,
-      currentReaction === emoji ? null : emoji,
-    );
+    const nextEmoji = currentReaction === emoji ? null : emoji;
+    const previous = toggleReaction(props.environmentId, entry.channelId, entry.id, nextEmoji);
+    const result = await saveChannelMessageMark({
+      environmentId: props.environmentId,
+      input: {
+        channelId: entry.channelId,
+        messageId: entry.id,
+        change: {
+          _tag: "reaction",
+          emoji: nextEmoji,
+        },
+      },
+    });
+    if (result._tag === "Success") {
+      hydrateChannelMarks(props.environmentId, entry.channelId, result.value);
+      return;
+    }
+    restoreChannelMarks(props.environmentId, entry.channelId, previous);
+    toastManager.add({ type: "error", title: gt`Could not update reaction` });
   };
 
   const showMessageContextMenu = async (event: MouseEvent) => {
@@ -989,7 +1033,7 @@ function MessageRow(props: {
         props.actions.onReply(entry);
         return;
       case "pin":
-        handleTogglePin();
+        void handleTogglePin();
         return;
       case "mark-unread":
         props.actions.onMarkUnread?.(entry);
@@ -1035,7 +1079,7 @@ function MessageRow(props: {
               variant={currentReaction === emoji ? "secondary" : "ghost"}
               aria-pressed={currentReaction === emoji}
               aria-label={gt`React with ${{ emoji }}`}
-              onClick={() => handlePickReaction(emoji)}
+              onClick={() => void handlePickReaction(emoji)}
             >
               {emoji}
             </Button>
@@ -1092,7 +1136,7 @@ function MessageRow(props: {
               </MenuTrigger>
               <MenuPopup align={own ? "end" : "start"}>
                 {canReactOrPin ? (
-                  <MenuItem onClick={handleTogglePin}>
+                  <MenuItem onClick={() => void handleTogglePin()}>
                     {isPinned ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
                     {isPinned ? <T>Unpin message</T> : <T>Pin message</T>}
                   </MenuItem>
@@ -1131,7 +1175,7 @@ function MessageRow(props: {
               aria-pressed={isPinned}
               aria-label={isPinned ? gt`Unpin message` : gt`Pin message`}
               title={isPinned ? gt`Unpin message` : gt`Pin message`}
-              onClick={handleTogglePin}
+              onClick={() => void handleTogglePin()}
             >
               {isPinned ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
             </Button>
@@ -1179,8 +1223,17 @@ function MessageRow(props: {
       )}
     </div>
   );
+  const reactionEntries: ReadonlyArray<readonly [string, number]> = (() => {
+    if (messageReactions && Object.keys(messageReactions).length > 0) {
+      return Object.entries(messageReactions)
+        .filter(([, members]) => members.length > 0)
+        .map(([emoji, members]) => [emoji, members.length] as const);
+    }
+    return currentReaction !== null ? [[currentReaction, 1] as const] : [];
+  })();
+
   const marks =
-    !isPending && (isPinned || currentReaction !== null) ? (
+    !isPending && (isPinned || reactionEntries.length > 0) ? (
       <div
         className={cn("mt-1 flex flex-wrap items-center gap-1", own && "justify-end")}
         data-channel-message-marks="true"
@@ -1191,31 +1244,36 @@ function MessageRow(props: {
             <T>Pinned</T>
           </Badge>
         ) : null}
-        {currentReaction !== null ? (
-          canReactOrPin ? (
+        {reactionEntries.map(([emoji, count]) => {
+          const isViewerReaction = currentReaction === emoji;
+          return canReactOrPin ? (
             <Button
+              key={emoji}
               type="button"
               size="xs-pill"
-              variant="secondary"
-              aria-pressed
-              aria-label={gt`Remove ${{ emoji: currentReaction }} reaction`}
-              onClick={() => handlePickReaction(currentReaction)}
+              variant={isViewerReaction ? "secondary" : "outline"}
+              aria-pressed={isViewerReaction}
+              aria-label={
+                isViewerReaction ? gt`Remove ${{ emoji }} reaction` : gt`Add ${{ emoji }} reaction`
+              }
+              onClick={() => void handlePickReaction(emoji)}
             >
-              <span aria-hidden>{currentReaction}</span>
-              <span className="tabular-nums">1</span>
+              <span aria-hidden>{emoji}</span>
+              <span className="tabular-nums">{count}</span>
             </Button>
           ) : (
             <Badge
-              variant="outline"
+              key={emoji}
+              variant={isViewerReaction ? "secondary" : "outline"}
               size="sm"
               role="img"
-              aria-label={gt`${{ emoji: currentReaction }} reaction`}
+              aria-label={gt`${{ emoji }} reaction`}
             >
-              <span aria-hidden>{currentReaction}</span>
-              <span className="tabular-nums">1</span>
+              <span aria-hidden>{emoji}</span>
+              <span className="tabular-nums">{count}</span>
             </Badge>
-          )
-        ) : null}
+          );
+        })}
       </div>
     ) : null;
   const status =

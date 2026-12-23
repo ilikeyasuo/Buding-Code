@@ -1554,7 +1554,56 @@ function ChannelView(props: {
   const channelPinsRecord = useChannelMessageMarksStore(
     (state) => state.byChannelKey[marksKey]?.pins,
   );
+  const hydrateChannelMarks = useChannelMessageMarksStore((state) => state.hydrateFromServer);
+  const syncChannelMarksFromPage = useChannelMessageMarksStore((state) => state.syncFromPage);
   const setChannelPinned = useChannelMessageMarksStore((state) => state.setPinned);
+  const restoreChannelMarks = useChannelMessageMarksStore((state) => state.restoreEntry);
+  const fetchChannelMessageMarks = useAtomCommand(serverEnvironment.openbotChannelMessageMarks, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const saveChannelMessageMark = useAtomCommand(serverEnvironment.openbotChannelMessageMark, {
+    reportFailure: false,
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize channel pins and emoji reactions from the live server page snapshot.
+  useEffect(() => {
+    syncChannelMarksFromPage(environmentId, channel.id, page);
+  }, [environmentId, channel.id, page, syncChannelMarksFromPage]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Hydrate server-persisted channel pins and reactions when opening a channel.
+  useEffect(() => {
+    let active = true;
+    void fetchChannelMessageMarks({
+      environmentId,
+      input: { channelId: channel.id },
+    }).then((result) => {
+      if (!active || result._tag !== "Success") return;
+      hydrateChannelMarks(environmentId, channel.id, result.value);
+    });
+    return () => {
+      active = false;
+    };
+  }, [environmentId, channel.id, fetchChannelMessageMarks, hydrateChannelMarks]);
+
+  const handleUnpinMessage = async (messageId: string) => {
+    const previous = setChannelPinned(environmentId, channel.id, null, messageId);
+    const result = await saveChannelMessageMark({
+      environmentId,
+      input: {
+        channelId: channel.id,
+        messageId,
+        change: { _tag: "pin", pinned: false },
+      },
+    });
+    if (result._tag === "Success") {
+      hydrateChannelMarks(environmentId, channel.id, result.value);
+      return;
+    }
+    restoreChannelMarks(environmentId, channel.id, previous);
+    toastManager.add({ type: "error", title: gt`Could not unpin message` });
+  };
+
   const channelPins = channelPinsRecord
     ? Object.values(channelPinsRecord).toSorted((left, right) =>
         right.pinnedAt.localeCompare(left.pinnedAt),
@@ -1864,9 +1913,7 @@ function ChannelView(props: {
                             size="icon-xs"
                             variant="ghost"
                             aria-label={gt`Unpin message`}
-                            onClick={() =>
-                              setChannelPinned(environmentId, channel.id, null, pin.messageId)
-                            }
+                            onClick={() => void handleUnpinMessage(pin.messageId)}
                           >
                             <PinOffIcon className="size-3" aria-hidden />
                           </Button>

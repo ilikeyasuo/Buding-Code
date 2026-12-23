@@ -6,6 +6,7 @@ import type {
   OpenBotWrappedHeatmapDay,
   OpenBotWrappedModelMetric,
   OpenBotWrappedProfileKind,
+  OpenBotWrappedRecapRoutine,
   OpenBotWrappedSummary,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -77,8 +78,16 @@ export interface MergedWrappedSummary {
   readonly hourlyActivity: readonly number[];
   readonly weekendShare: number;
   readonly calendar42Days: readonly OpenBotWrappedHeatmapDay[];
+  readonly fullYearDaily: readonly { readonly date: string; readonly count: number }[];
+  readonly daypartTotals: {
+    readonly morning: number;
+    readonly afternoon: number;
+    readonly evening: number;
+    readonly night: number;
+  } | null;
   readonly topAgents: readonly WrappedAgentMetric[];
   readonly topModels: readonly OpenBotWrappedModelMetric[];
+  readonly topRoutines: readonly OpenBotWrappedRecapRoutine[];
   readonly leadShare: number;
   readonly routineCount: number;
   readonly routineRuns: number;
@@ -401,6 +410,19 @@ export function mergeWrappedSummaries(input: {
     }
   >();
   const busiestDayTotals = new Map<string, number>();
+  const fullYearDailyMap = new Map<string, number>();
+  const daypartTotals = { morning: 0, afternoon: 0, evening: 0, night: 0 };
+  let hasDayparts = false;
+  const routineMap = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      scheduledRuns: number;
+      weekly: number[];
+      hourly: number[];
+    }
+  >();
   const botEntries: WrappedAgentMetric[] = [];
   const modelMap = new Map<
     string,
@@ -411,6 +433,7 @@ export function mergeWrappedSummaries(input: {
       turns: number;
       estimatedTokens: number;
       estimatedCostUsd: number;
+      weekly: number[];
     }
   >();
 
@@ -467,6 +490,48 @@ export function mergeWrappedSummaries(input: {
       }
     }
 
+    if (s.start && s.daily && s.daily.length > 0) {
+      const startMs = Date.parse(`${s.start}T00:00:00Z`);
+      if (!Number.isNaN(startMs)) {
+        for (let index = 0; index < s.daily.length; index += 1) {
+          const date = new Date(startMs + index * 86_400_000).toISOString().slice(0, 10);
+          fullYearDailyMap.set(date, (fullYearDailyMap.get(date) ?? 0) + (s.daily[index] ?? 0));
+        }
+      }
+    }
+
+    if (s.dayparts) {
+      hasDayparts = true;
+      const sumPart = (arr: readonly number[]) => arr.reduce((acc, value) => acc + value, 0);
+      daypartTotals.morning += sumPart(s.dayparts.morning);
+      daypartTotals.afternoon += sumPart(s.dayparts.afternoon);
+      daypartTotals.evening += sumPart(s.dayparts.evening);
+      daypartTotals.night += sumPart(s.dayparts.night);
+    }
+
+    if (s.routines) {
+      for (const routine of s.routines) {
+        const existing = routineMap.get(routine.id);
+        if (existing) {
+          existing.scheduledRuns += routine.scheduledRuns;
+          for (let index = 0; index < routine.weekly.length; index += 1) {
+            existing.weekly[index] = (existing.weekly[index] ?? 0) + (routine.weekly[index] ?? 0);
+          }
+          for (let index = 0; index < routine.hourly.length; index += 1) {
+            existing.hourly[index] = (existing.hourly[index] ?? 0) + (routine.hourly[index] ?? 0);
+          }
+        } else {
+          routineMap.set(routine.id, {
+            id: routine.id,
+            name: routine.name,
+            scheduledRuns: routine.scheduledRuns,
+            weekly: [...routine.weekly],
+            hourly: [...routine.hourly],
+          });
+        }
+      }
+    }
+
     if (s.busiestDay && s.busiestDayCount > 0) {
       busiestDayTotals.set(
         s.busiestDay,
@@ -474,21 +539,33 @@ export function mergeWrappedSummaries(input: {
       );
     }
 
+    const recapAgentWeeklyById = new Map<string, readonly number[]>(
+      (s.agents ?? []).map((agent) => [agent.id, agent.weekly]),
+    );
     for (const bot of s.topBots) {
+      const weekly = bot.weekly ?? recapAgentWeeklyById.get(bot.id);
       botEntries.push({
         ...bot,
+        ...(weekly !== undefined ? { weekly } : {}),
         environmentId: entry.environmentId,
       });
     }
 
+    const recapModelWeeklyById = new Map<string, readonly number[]>(
+      (s.models ?? []).map((model) => [model.id, model.weekly]),
+    );
     for (const model of s.topModels) {
       const key = `${model.provider}::${model.model}`;
+      const incomingWeekly = model.weekly ?? recapModelWeeklyById.get(model.model) ?? [];
       const existing = modelMap.get(key);
       if (existing) {
         existing.threads += model.threads;
         existing.turns += model.turns;
         existing.estimatedTokens += model.estimatedTokens;
         existing.estimatedCostUsd += model.estimatedCostUsd;
+        for (let index = 0; index < incomingWeekly.length; index += 1) {
+          existing.weekly[index] = (existing.weekly[index] ?? 0) + (incomingWeekly[index] ?? 0);
+        }
       } else {
         modelMap.set(key, {
           model: model.model,
@@ -497,6 +574,7 @@ export function mergeWrappedSummaries(input: {
           turns: model.turns,
           estimatedTokens: model.estimatedTokens,
           estimatedCostUsd: model.estimatedCostUsd,
+          weekly: [...incomingWeekly],
         });
       }
     }
@@ -576,10 +654,26 @@ export function mergeWrappedSummaries(input: {
         ? leadBotActivity / totalBotActivity
         : 0;
 
+  const fullYearDaily = [...fullYearDailyMap.entries()]
+    .toSorted(([left], [right]) => left.localeCompare(right))
+    .map(([date, count]) => ({ date, count }));
+
+  const topRoutines: OpenBotWrappedRecapRoutine[] = [...routineMap.values()]
+    .toSorted(
+      (left, right) =>
+        right.scheduledRuns - left.scheduledRuns || left.name.localeCompare(right.name),
+    )
+    .slice(0, 5);
+
   const topModels: OpenBotWrappedModelMetric[] = [...modelMap.values()]
     .map((model) => ({
-      ...model,
+      model: model.model,
+      provider: model.provider,
+      threads: model.threads,
+      turns: model.turns,
+      estimatedTokens: model.estimatedTokens,
       estimatedCostUsd: Math.round(model.estimatedCostUsd * 10_000) / 10_000,
+      ...(model.weekly.length > 0 ? { weekly: model.weekly } : {}),
     }))
     .toSorted(
       (left, right) =>
@@ -632,8 +726,11 @@ export function mergeWrappedSummaries(input: {
     hourlyActivity,
     weekendShare,
     calendar42Days,
+    fullYearDaily,
+    daypartTotals: hasDayparts ? daypartTotals : null,
     topAgents,
     topModels,
+    topRoutines,
     leadShare,
     routineCount,
     routineRuns,
@@ -685,6 +782,32 @@ function heatmapCellTone(count: number, maxCount: number): string {
   if (ratio >= 0.45) return "bg-primary/75";
   if (ratio >= 0.2) return "bg-primary/45";
   return "bg-primary/25";
+}
+
+function WrappedWeeklySparkline({ values }: { readonly values: readonly number[] }) {
+  const max = values.reduce((best, value) => Math.max(best, value), 0);
+  if (max <= 0) return null;
+  const slice = values.slice(-24);
+  const startWeek = Math.max(0, values.length - slice.length);
+  return (
+    <div className="mt-1 flex h-3 items-end gap-px" aria-hidden>
+      {slice.map((value, offset) => {
+        const weekKey = `w-${startWeek + offset}`;
+        const pct = value > 0 ? Math.max(20, Math.round((value / max) * 100)) : 8;
+        return (
+          <span
+            key={weekKey}
+            style={{ height: `${pct}%` }}
+            className={
+              value > 0
+                ? "flex-1 rounded-xs bg-primary/65"
+                : "flex-1 rounded-xs bg-muted-foreground/20"
+            }
+          />
+        );
+      })}
+    </div>
+  );
 }
 
 function downloadShareCardPng(
@@ -1162,10 +1285,17 @@ export default function WrappedDialog({
   const numberFormatter = new Intl.NumberFormat(locale);
   const dayDateFormatter = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" });
 
+  const fullYearMax = summary.fullYearDaily.reduce((best, day) => Math.max(best, day.count), 0);
   const heatmapMax = summary.calendar42Days.reduce(
     (best, day) => Math.max(best, day.messages > 0 ? day.messages : day.threads),
     0,
   );
+  const daypartSum = summary.daypartTotals
+    ? summary.daypartTotals.morning +
+      summary.daypartTotals.afternoon +
+      summary.daypartTotals.evening +
+      summary.daypartTotals.night
+    : 0;
   const hourlyMax = summary.hourlyActivity.reduce((best, count) => Math.max(best, count), 0);
 
   const shareSummary =
@@ -1409,7 +1539,41 @@ export default function WrappedDialog({
                       </div>
                     </div>
                   </div>
-                  {summary.calendar42Days.length > 0 ? (
+                  {summary.fullYearDaily.length > 42 ? (
+                    <div className="space-y-1.5 rounded-xl border border-border bg-muted/30 p-3">
+                      <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
+                        <T>
+                          Full-year activity (<Var>{summary.year}</Var>)
+                        </T>
+                        {summary.busiestDayLabel ? (
+                          <span>
+                            <T>
+                              Peak: <Var>{summary.busiestDayLabel}</Var>
+                            </T>
+                          </span>
+                        ) : null}
+                      </div>
+                      <div
+                        className="grid grid-flow-col grid-rows-7 gap-0.5 overflow-x-auto pb-0.5"
+                        role="img"
+                        aria-label={gt`Full-year activity calendar heatmap`}
+                      >
+                        {summary.fullYearDaily.map((day) => {
+                          const labelDate = dayDateFormatter.format(
+                            new Date(`${day.date}T12:00:00Z`),
+                          );
+                          const cellTitle = gt`${{ date: labelDate }}: ${{ count: day.count }} events`;
+                          return (
+                            <div
+                              key={day.date}
+                              aria-label={cellTitle}
+                              className={`size-2 rounded-xs ${heatmapCellTone(day.count, fullYearMax)}`}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : summary.calendar42Days.length > 0 ? (
                     <div className="space-y-1.5 rounded-xl border border-border bg-muted/30 p-3">
                       <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
                         <T>Last 42 days activity</T>
@@ -1498,6 +1662,9 @@ export default function WrappedDialog({
                                 {agent.title}
                               </div>
                             ) : null}
+                            {agent.weekly && agent.weekly.length > 0 ? (
+                              <WrappedWeeklySparkline values={agent.weekly} />
+                            ) : null}
                           </div>
                           <div className="text-end text-xs font-medium text-muted-foreground tabular-nums">
                             {agent.messages > 0 ? (
@@ -1579,6 +1746,9 @@ export default function WrappedDialog({
                                 },
                               )}`}
                             </div>
+                            {entry.weekly && entry.weekly.length > 0 ? (
+                              <WrappedWeeklySparkline values={entry.weekly} />
+                            ) : null}
                           </div>
                           <div className="text-end text-xs font-medium text-muted-foreground tabular-nums">
                             <div>{formatCompactTokens(entry.estimatedTokens, locale)}</div>
@@ -1621,13 +1791,40 @@ export default function WrappedDialog({
                       </div>
                     </div>
                   </div>
-                  <p className="text-sm text-muted-foreground">
-                    {summary.routineRuns > 0 ? (
-                      <T>Your scheduled routines handled recurring work automatically.</T>
-                    ) : (
-                      <T>Schedule a bot routine to automate recurring briefs and checks.</T>
-                    )}
-                  </p>
+                  {summary.topRoutines.length > 0 ? (
+                    <ul className="space-y-1.5">
+                      {summary.topRoutines.slice(0, 4).map((routine) => (
+                        <li
+                          key={routine.id}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/40 px-3 py-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-semibold">{routine.name}</div>
+                            {routine.weekly.length > 0 ? (
+                              <WrappedWeeklySparkline values={routine.weekly} />
+                            ) : null}
+                          </div>
+                          <span className="shrink-0 text-xs font-medium text-muted-foreground tabular-nums">
+                            {gt`${plural(
+                              { count: routine.scheduledRuns },
+                              {
+                                one: part`${{ count: routine.scheduledRuns }} run`,
+                                other: part`${{ count: routine.scheduledRuns }} runs`,
+                              },
+                            )}`}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      {summary.routineRuns > 0 ? (
+                        <T>Your scheduled routines handled recurring work automatically.</T>
+                      ) : (
+                        <T>Schedule a bot routine to automate recurring briefs and checks.</T>
+                      )}
+                    </p>
+                  )}
                 </div>
               ) : activeSlide === "rhythm" ? (
                 <div className="space-y-4">
@@ -1692,6 +1889,25 @@ export default function WrappedDialog({
                         <span>23:00</span>
                       </div>
                     </div>
+                    {summary.daypartTotals && daypartSum > 0 ? (
+                      <div className="mt-3 grid grid-cols-4 gap-2 border-t border-border/60 pt-3 text-center text-2xs">
+                        {(
+                          [
+                            ["morning", gt`Morning`, summary.daypartTotals.morning],
+                            ["afternoon", gt`Afternoon`, summary.daypartTotals.afternoon],
+                            ["evening", gt`Evening`, summary.daypartTotals.evening],
+                            ["night", gt`Night`, summary.daypartTotals.night],
+                          ] as const
+                        ).map(([key, label, value]) => (
+                          <div key={key} className="rounded-md bg-muted/50 px-1.5 py-1">
+                            <div className="font-semibold text-foreground tabular-nums">
+                              {Math.round((value / daypartSum) * 100)}%
+                            </div>
+                            <div className="text-muted-foreground">{label}</div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               ) : (

@@ -571,7 +571,7 @@ export function OpenBotRbacAndSafeModeSection({
           ) : null}
         </div>
 
-        <div className="space-y-3 rounded-lg border border-border/70 p-3">
+        <div id="server-rbac-access" className="space-y-3 rounded-lg border border-border/70 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               <UsersIcon className="size-3.5 text-muted-foreground" aria-hidden />

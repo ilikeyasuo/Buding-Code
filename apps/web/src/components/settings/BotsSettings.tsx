@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 
 import { useBotDirectMessages } from "../sidebar/botDirectMessages";
+import { requestConfirmDialog } from "../../confirmDialog";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
@@ -105,6 +106,7 @@ function EnvironmentBots({
     messages,
   );
   const canOperate = useAtomValue(serverEnvironment.createOpenBotBot.permissionAtom(environmentId));
+  const canPurge = useAtomValue(serverEnvironment.purgeOpenBotBot.permissionAtom(environmentId));
   const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const interval = useAtomValue(
     serverEnvironment.settingsValueAtom(environmentId),
@@ -120,7 +122,18 @@ function EnvironmentBots({
   );
   const update = useAtomCommand(serverEnvironment.updateSettings);
   const restoreBot = useAtomCommand(serverEnvironment.restoreOpenBotBot);
+  const purgeBot = useAtomCommand(serverEnvironment.purgeOpenBotBot);
   const { open } = useBotDirectMessages();
+  const handlePurgeBot = async (bot: Pick<OpenBotBot, "id" | "name">) => {
+    const confirmed = await Promise.resolve(
+      requestConfirmDialog(
+        gt`Permanently delete ${{ bot: bot.name }}? This removes its files, memories, routines, and history and cannot be undone.`,
+        { variant: "destructive" },
+      ),
+    );
+    if (!confirmed) return;
+    await purgeBot({ environmentId, input: { botId: bot.id } });
+  };
   const bots = query.data?.bots ?? [];
   const removed = query.data?.removed ?? [];
   return (
@@ -256,16 +269,31 @@ function EnvironmentBots({
           }
           description={gt`Removed. Its project, duties and threads are kept.`}
           control={
-            canOperate ? (
-              <Button
-                size="xs"
-                variant="ghost"
-                aria-label={gt`Restore ${{ bot: bot.name }}`}
-                onClick={() => void restoreBot({ environmentId, input: { botId: bot.id } })}
-              >
-                <RotateCcwIcon className="size-3" aria-hidden />
-                <T context="bring back a removed bot">Restore</T>
-              </Button>
+            canOperate || canPurge ? (
+              <div className="flex items-center gap-1">
+                {canOperate ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label={gt`Restore ${{ bot: bot.name }}`}
+                    onClick={() => void restoreBot({ environmentId, input: { botId: bot.id } })}
+                  >
+                    <RotateCcwIcon className="size-3" aria-hidden />
+                    <T context="bring back a removed bot">Restore</T>
+                  </Button>
+                ) : null}
+                {canPurge ? (
+                  <Button
+                    size="xs"
+                    variant="destructive-outline"
+                    aria-label={gt`Permanently delete ${{ bot: bot.name }}`}
+                    onClick={() => void handlePurgeBot(bot)}
+                  >
+                    <Trash2Icon className="size-3" aria-hidden />
+                    <T>Delete permanently</T>
+                  </Button>
+                ) : null}
+              </div>
             ) : null
           }
         />

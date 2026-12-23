@@ -28,6 +28,8 @@ const SHELL_LESS_PATHS = new Set([
   "/connect",
   "/connect-agent",
   "/approve-agent",
+  "/server-setup",
+  "/update-required",
   GUEST_PAGE_PATH,
 ]);
 

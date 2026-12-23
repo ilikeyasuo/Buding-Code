@@ -1899,6 +1899,24 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    openbotAgentAnalytics: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-analytics.agent",
+      tag: WS_METHODS.openbotAgentAnalytics,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotHostAnalytics: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-analytics.host",
+      tag: WS_METHODS.openbotHostAnalytics,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotMemberMessageStats: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-analytics.member-message-stats",
+      tag: WS_METHODS.openbotMemberMessageStats,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     openbotExtensions: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-extensions",
       tag: WS_METHODS.openbotExtensions,
@@ -2080,6 +2098,26 @@ export function createServerEnvironmentAtoms<R, E>(
     openbotAccessAction: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-access.action",
       tag: WS_METHODS.openbotAccessAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotNotificationRules: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-notification-rules",
+      tag: WS_METHODS.openbotNotificationRules,
+    }),
+    openbotNotificationRulesAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-notification-rules.action",
+      tag: WS_METHODS.openbotNotificationRulesAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotAttention: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-attention",
+      tag: WS_METHODS.openbotAttention,
+    }),
+    openbotAttentionAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-attention.action",
+      tag: WS_METHODS.openbotAttentionAction,
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
@@ -2658,6 +2696,12 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    purgeOpenBotBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:purge",
+      tag: WS_METHODS.openbotBotsPurge,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     setOpenBotBotMuted: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-bot:set-muted",
       tag: WS_METHODS.openbotBotsSetMuted,
@@ -2757,6 +2801,14 @@ export function createServerEnvironmentAtoms<R, E>(
     markOpenBotChannelRead: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-channel:read",
       tag: WS_METHODS.openbotChannelRead,
+    }),
+    openbotChannelMessageMarks: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:message-marks",
+      tag: WS_METHODS.openbotChannelMessageMarks,
+    }),
+    openbotChannelMessageMark: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:message-mark",
+      tag: WS_METHODS.openbotChannelMessageMark,
     }),
     deleteOpenBotChannelMessage: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-channel:delete-message",
