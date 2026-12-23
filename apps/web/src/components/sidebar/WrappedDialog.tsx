@@ -1,5 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { OpenBotBot } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OpenBotBot,
+  OpenBotWrappedBotMetric,
+  OpenBotWrappedHeatmapDay,
+  OpenBotWrappedModelMetric,
+  OpenBotWrappedProfileKind,
+  OpenBotWrappedSummary,
+} from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { part, plural, T, useGT, useLocale, Var } from "gt-react";
 import {
@@ -9,6 +17,7 @@ import {
   ChevronRightIcon,
   Clock3Icon,
   CopyIcon,
+  CpuIcon,
   DownloadIcon,
   FlameIcon,
   PauseIcon,
@@ -21,61 +30,88 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { useQuietThreadShells } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { MemberAvatar } from "../channels/ChannelAvatar";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Dialog, DialogPanel, DialogPopup } from "../ui/dialog";
 import { toastManager } from "../ui/toast";
 
-interface WrappedAgentMetric {
-  readonly id: string;
-  readonly name: string;
-  readonly title: string;
-  readonly environmentId: OpenBotEnvironment["environmentId"];
-  readonly avatarUrl: string | null;
-  readonly avatarHue: OpenBotBot["avatarHue"];
-  readonly avatarSeed?: string | undefined;
-  readonly threads: number;
+export interface WrappedAgentMetric extends OpenBotWrappedBotMetric {
+  readonly environmentId: EnvironmentId;
 }
 
-type WrappedProfileKind =
-  | "automator"
-  | "dynamicDuo"
-  | "teamCaptain"
-  | "nightOwl"
-  | "earlyBird"
-  | "weekendBuilder"
-  | "regular";
-
-interface WrappedSummary {
+export interface MergedWrappedSummary {
   readonly serverLabel: string;
+  readonly source: "server" | "mixed" | "client";
+  readonly year: number;
+  readonly rangeStart: string | null;
+  readonly rangeEnd: string | null;
   readonly totalThreads: number;
+  readonly archivedThreads: number;
+  readonly activeThreads: number;
   readonly totalChannels: number;
   readonly totalBots: number;
+  readonly totalMessages: number;
+  readonly totalUserMessages: number;
+  readonly totalAssistantMessages: number;
   readonly activeDays: number;
   readonly longestStreak: number;
+  readonly busiestDay: string | null;
   readonly busiestDayLabel: string | null;
   readonly busiestDayCount: number;
   readonly peakHour: number;
+  readonly hourlyActivity: readonly number[];
   readonly weekendShare: number;
+  readonly calendar42Days: readonly OpenBotWrappedHeatmapDay[];
   readonly topAgents: readonly WrappedAgentMetric[];
+  readonly topModels: readonly OpenBotWrappedModelMetric[];
   readonly leadShare: number;
   readonly routineCount: number;
   readonly routineRuns: number;
-  readonly profile: WrappedProfileKind;
+  readonly scheduledRoutineRuns: number;
+  readonly estimatedInputTokens: number;
+  readonly estimatedOutputTokens: number;
+  readonly estimatedTotalTokens: number;
+  readonly estimatedCostUsd: number;
+  readonly profile: OpenBotWrappedProfileKind;
 }
 
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
+export interface EnvironmentWrappedEntry {
+  readonly environmentId: EnvironmentId;
+  readonly summary: OpenBotWrappedSummary;
+  readonly fromServer: boolean;
 }
 
-function computeLongestStreak(dayKeys: ReadonlySet<string>): number {
+interface ShareCardLabels {
+  readonly header: string;
+  readonly bots: string;
+  readonly conversations: string;
+  readonly messages: string;
+  readonly activeDays: string;
+  readonly longestStreak: string;
+  readonly routines: string;
+  readonly peakHour: string;
+  readonly estTokens: string;
+  readonly topBot: string;
+  readonly topModel: string;
+}
+
+function prefersReducedMotion(ownerWindow: Window): boolean {
+  return ownerWindow.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function resolveLocalTimeZone(): string {
+  const candidate = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return candidate && candidate.trim().length > 0 ? candidate : "UTC";
+}
+
+export function computeLongestStreak(dayKeys: ReadonlySet<string>): number {
   if (dayKeys.size === 0) return 0;
   const sorted = [...dayKeys].toSorted();
   let best = 1;
@@ -93,13 +129,13 @@ function computeLongestStreak(dayKeys: ReadonlySet<string>): number {
   return best;
 }
 
-function resolveProfile(input: {
+export function resolveWrappedProfile(input: {
   readonly routineRuns: number;
   readonly totalBots: number;
   readonly leadShare: number;
   readonly peakHour: number;
   readonly weekendShare: number;
-}): WrappedProfileKind {
+}): OpenBotWrappedProfileKind {
   if (input.routineRuns >= 10) return "automator";
   if (input.totalBots >= 4 && input.leadShare < 0.5) return "teamCaptain";
   if (input.totalBots >= 1 && input.leadShare >= 0.65) return "dynamicDuo";
@@ -109,7 +145,500 @@ function resolveProfile(input: {
   return "regular";
 }
 
-function useEnvironmentRoutineTotals(environments: readonly OpenBotEnvironment[]) {
+export function formatCompactTokens(tokens: number, locale: string): string {
+  if (tokens <= 0) return "0";
+  return new Intl.NumberFormat(locale, {
+    notation: tokens >= 1_000 ? "compact" : "standard",
+    maximumFractionDigits: tokens >= 1_000 ? 1 : 0,
+  }).format(tokens);
+}
+
+export function formatEstimatedCostUsd(costUsd: number, locale: string): string {
+  if (costUsd <= 0) {
+    return new Intl.NumberFormat(locale, {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(0);
+  }
+  if (costUsd < 0.01) {
+    return `< ${new Intl.NumberFormat(locale, {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(0.01)}`;
+  }
+  return new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(costUsd);
+}
+
+function build42DayCalendarFromCounts(
+  dayCounts: ReadonlyMap<string, number>,
+  nowMs: number,
+): OpenBotWrappedHeatmapDay[] {
+  const todayIso = new Date(nowMs).toISOString().slice(0, 10);
+  const todayUtcMs = Date.parse(`${todayIso}T00:00:00Z`);
+  const days: OpenBotWrappedHeatmapDay[] = [];
+  for (let offset = 41; offset >= 0; offset -= 1) {
+    const date = new Date(todayUtcMs - offset * 86_400_000).toISOString().slice(0, 10);
+    const threads = dayCounts.get(date) ?? 0;
+    days.push({
+      date,
+      messages: 0,
+      userMessages: 0,
+      assistantMessages: 0,
+      threads,
+    });
+  }
+  return days;
+}
+
+export function buildClientFallbackSummary(input: {
+  readonly environment: OpenBotEnvironment;
+  readonly threads: ReturnType<typeof useQuietThreadShells>;
+  readonly routineCount: number;
+  readonly routineRuns: number;
+  readonly timeZone: string;
+  readonly nowMs?: number;
+}): OpenBotWrappedSummary {
+  const nowMs = input.nowMs ?? Date.now();
+  const generatedAt = new Date(nowMs).toISOString();
+  const year = new Date(nowMs).getFullYear();
+  const env = input.environment;
+  const bots = AsyncResult.getOrElse(env.bots, () => null)?.bots ?? [];
+  const channels = (AsyncResult.getOrElse(env.channels, () => null)?.channels ?? []).filter(
+    (ch) => !ch.archived,
+  );
+  const botByProject = new Map<
+    string,
+    {
+      readonly id: string;
+      readonly name: string;
+      readonly title: string;
+      readonly avatarUrl: string | null;
+      readonly avatarHue: OpenBotBot["avatarHue"];
+      readonly avatarSeed?: string | undefined;
+      threads: number;
+      archivedThreads: number;
+    }
+  >();
+  for (const bot of bots) {
+    botByProject.set(bot.projectId, {
+      id: bot.id,
+      name: bot.name,
+      title: bot.title,
+      avatarUrl: bot.avatarUrl,
+      avatarHue: bot.avatarHue,
+      avatarSeed: bot.avatarSeed,
+      threads: 0,
+      archivedThreads: 0,
+    });
+  }
+
+  const dayCounts = new Map<string, number>();
+  const hourlyActivity = Array.from({ length: 24 }, () => 0);
+  let weekendEvents = 0;
+  let totalThreads = 0;
+  let archivedThreads = 0;
+  let rangeStart: string | null = null;
+  let rangeEnd: string | null = null;
+
+  for (const thread of input.threads) {
+    if (thread.environmentId !== env.environmentId) continue;
+    const bot = botByProject.get(thread.projectId);
+    if (!bot) continue;
+    totalThreads += 1;
+    bot.threads += 1;
+    if (thread.archivedAt) {
+      archivedThreads += 1;
+      bot.archivedThreads += 1;
+    }
+    const parsed = new Date(thread.updatedAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      const dayKey = parsed.toISOString().slice(0, 10);
+      dayCounts.set(dayKey, (dayCounts.get(dayKey) ?? 0) + 1);
+      if (rangeStart === null || dayKey < rangeStart) rangeStart = dayKey;
+      if (rangeEnd === null || dayKey > rangeEnd) rangeEnd = dayKey;
+      const hour = parsed.getHours();
+      hourlyActivity[hour] = (hourlyActivity[hour] ?? 0) + 1;
+      const dow = parsed.getDay();
+      if (dow === 0 || dow === 6) weekendEvents += 1;
+    }
+  }
+
+  const topBots: OpenBotWrappedBotMetric[] = [...botByProject.values()]
+    .toSorted((left, right) => right.threads - left.threads || left.name.localeCompare(right.name))
+    .slice(0, 10)
+    .map(({ avatarSeed, ...rest }) => ({
+      ...rest,
+      ...(avatarSeed !== undefined ? { avatarSeed } : {}),
+      messages: 0,
+      userMessages: 0,
+      assistantMessages: 0,
+      estimatedTokens: 0,
+    }));
+
+  let busiestDay: string | null = null;
+  let busiestDayCount = 0;
+  for (const [key, count] of dayCounts.entries()) {
+    if (count > busiestDayCount) {
+      busiestDay = key;
+      busiestDayCount = count;
+    }
+  }
+
+  const peakHour =
+    totalThreads > 0
+      ? hourlyActivity.reduce(
+          (best, count, hour) => (count > (hourlyActivity[best] ?? 0) ? hour : best),
+          0,
+        )
+      : 10;
+  const totalBotThreads = topBots.reduce((sum, entry) => sum + entry.threads, 0);
+  const leadBotShare = totalBotThreads > 0 && topBots[0] ? topBots[0].threads / totalBotThreads : 0;
+  const weekendShare = totalThreads > 0 ? weekendEvents / totalThreads : 0;
+
+  return {
+    generatedAt,
+    year,
+    timeZone: input.timeZone,
+    rangeStart,
+    rangeEnd,
+    totalThreads,
+    archivedThreads,
+    activeThreads: Math.max(0, totalThreads - archivedThreads),
+    totalChannels: channels.length,
+    totalBots: bots.length,
+    totalMessages: 0,
+    totalUserMessages: 0,
+    totalAssistantMessages: 0,
+    activeDays: dayCounts.size,
+    longestStreak: computeLongestStreak(new Set(dayCounts.keys())),
+    busiestDay,
+    busiestDayCount,
+    peakHour,
+    hourlyActivity,
+    weekendShare,
+    calendar42Days: build42DayCalendarFromCounts(dayCounts, nowMs),
+    topBots,
+    topModels: [],
+    leadBotShare,
+    routineCount: input.routineCount,
+    routineRuns: input.routineRuns,
+    scheduledRoutineRuns: 0,
+    estimatedInputTokens: 0,
+    estimatedOutputTokens: 0,
+    estimatedTotalTokens: 0,
+    estimatedCostUsd: 0,
+    profile: resolveWrappedProfile({
+      routineRuns: input.routineRuns,
+      totalBots: bots.length,
+      leadShare: leadBotShare,
+      peakHour,
+      weekendShare,
+    }),
+  };
+}
+
+export function mergeWrappedSummaries(input: {
+  readonly entries: readonly EnvironmentWrappedEntry[];
+  readonly serverLabel: string;
+  readonly locale: string;
+}): MergedWrappedSummary {
+  const { entries, serverLabel, locale } = input;
+  const serverCount = entries.filter((entry) => entry.fromServer).length;
+  const source: MergedWrappedSummary["source"] =
+    entries.length > 0 && serverCount === entries.length
+      ? "server"
+      : serverCount > 0
+        ? "mixed"
+        : "client";
+
+  let year = new Date().getFullYear();
+  let rangeStart: string | null = null;
+  let rangeEnd: string | null = null;
+  let totalThreads = 0;
+  let archivedThreads = 0;
+  let activeThreads = 0;
+  let totalChannels = 0;
+  let totalBots = 0;
+  let totalMessages = 0;
+  let totalUserMessages = 0;
+  let totalAssistantMessages = 0;
+  let routineCount = 0;
+  let routineRuns = 0;
+  let scheduledRoutineRuns = 0;
+  let estimatedInputTokens = 0;
+  let estimatedOutputTokens = 0;
+  let estimatedTotalTokens = 0;
+  let estimatedCostUsd = 0;
+  let weekendWeightedNumerator = 0;
+  let weekendWeightTotal = 0;
+
+  const hourlyActivity = Array.from({ length: 24 }, () => 0);
+  const calendarMap = new Map<
+    string,
+    {
+      date: string;
+      messages: number;
+      userMessages: number;
+      assistantMessages: number;
+      threads: number;
+    }
+  >();
+  const busiestDayTotals = new Map<string, number>();
+  const botEntries: WrappedAgentMetric[] = [];
+  const modelMap = new Map<
+    string,
+    {
+      model: string;
+      provider: string;
+      threads: number;
+      turns: number;
+      estimatedTokens: number;
+      estimatedCostUsd: number;
+    }
+  >();
+
+  for (const entry of entries) {
+    const s = entry.summary;
+    if (s.year > year) year = s.year;
+    if (s.rangeStart && (rangeStart === null || s.rangeStart < rangeStart)) {
+      rangeStart = s.rangeStart;
+    }
+    if (s.rangeEnd && (rangeEnd === null || s.rangeEnd > rangeEnd)) {
+      rangeEnd = s.rangeEnd;
+    }
+    totalThreads += s.totalThreads;
+    archivedThreads += s.archivedThreads;
+    activeThreads += s.activeThreads;
+    totalChannels += s.totalChannels;
+    totalBots += s.totalBots;
+    totalMessages += s.totalMessages;
+    totalUserMessages += s.totalUserMessages;
+    totalAssistantMessages += s.totalAssistantMessages;
+    routineCount += s.routineCount;
+    routineRuns += s.routineRuns;
+    scheduledRoutineRuns += s.scheduledRoutineRuns;
+    estimatedInputTokens += s.estimatedInputTokens;
+    estimatedOutputTokens += s.estimatedOutputTokens;
+    estimatedTotalTokens += s.estimatedTotalTokens;
+    estimatedCostUsd += s.estimatedCostUsd;
+
+    const weight = s.totalMessages > 0 ? s.totalMessages : s.totalThreads;
+    if (weight > 0) {
+      weekendWeightedNumerator += s.weekendShare * weight;
+      weekendWeightTotal += weight;
+    }
+
+    for (let hour = 0; hour < 24; hour += 1) {
+      hourlyActivity[hour] = (hourlyActivity[hour] ?? 0) + (s.hourlyActivity[hour] ?? 0);
+    }
+
+    for (const day of s.calendar42Days) {
+      const existing = calendarMap.get(day.date);
+      if (existing) {
+        existing.messages += day.messages;
+        existing.userMessages += day.userMessages;
+        existing.assistantMessages += day.assistantMessages;
+        existing.threads += day.threads;
+      } else {
+        calendarMap.set(day.date, {
+          date: day.date,
+          messages: day.messages,
+          userMessages: day.userMessages,
+          assistantMessages: day.assistantMessages,
+          threads: day.threads,
+        });
+      }
+    }
+
+    if (s.busiestDay && s.busiestDayCount > 0) {
+      busiestDayTotals.set(
+        s.busiestDay,
+        (busiestDayTotals.get(s.busiestDay) ?? 0) + s.busiestDayCount,
+      );
+    }
+
+    for (const bot of s.topBots) {
+      botEntries.push({
+        ...bot,
+        environmentId: entry.environmentId,
+      });
+    }
+
+    for (const model of s.topModels) {
+      const key = `${model.provider}::${model.model}`;
+      const existing = modelMap.get(key);
+      if (existing) {
+        existing.threads += model.threads;
+        existing.turns += model.turns;
+        existing.estimatedTokens += model.estimatedTokens;
+        existing.estimatedCostUsd += model.estimatedCostUsd;
+      } else {
+        modelMap.set(key, {
+          model: model.model,
+          provider: model.provider,
+          threads: model.threads,
+          turns: model.turns,
+          estimatedTokens: model.estimatedTokens,
+          estimatedCostUsd: model.estimatedCostUsd,
+        });
+      }
+    }
+  }
+
+  const calendar42Days = [...calendarMap.values()]
+    .toSorted((left, right) => left.date.localeCompare(right.date))
+    .slice(-42);
+
+  const mergedCalendarActiveDates = new Set(
+    calendar42Days.filter((day) => day.messages > 0 || day.threads > 0).map((day) => day.date),
+  );
+
+  const activeDays =
+    entries.length === 1
+      ? (entries[0]?.summary.activeDays ?? 0)
+      : Math.max(
+          mergedCalendarActiveDates.size,
+          ...entries.map((entry) => entry.summary.activeDays),
+        );
+
+  const longestStreak =
+    entries.length === 1
+      ? (entries[0]?.summary.longestStreak ?? 0)
+      : Math.max(
+          computeLongestStreak(mergedCalendarActiveDates),
+          ...entries.map((entry) => entry.summary.longestStreak),
+        );
+
+  let busiestDay: string | null = null;
+  let busiestDayCount = 0;
+  for (const day of calendar42Days) {
+    const score = day.messages > 0 ? day.messages : day.threads;
+    if (score > busiestDayCount) {
+      busiestDay = day.date;
+      busiestDayCount = score;
+    }
+  }
+  for (const [date, count] of busiestDayTotals.entries()) {
+    if (count > busiestDayCount) {
+      busiestDay = date;
+      busiestDayCount = count;
+    }
+  }
+
+  const hourlyTotal = hourlyActivity.reduce((sum, count) => sum + count, 0);
+  const peakHour =
+    hourlyTotal > 0
+      ? hourlyActivity.reduce(
+          (best, count, hour) => (count > (hourlyActivity[best] ?? 0) ? hour : best),
+          0,
+        )
+      : (entries[0]?.summary.peakHour ?? 10);
+
+  const topAgents = botEntries
+    .toSorted(
+      (left, right) =>
+        right.messages - left.messages ||
+        right.threads - left.threads ||
+        left.name.localeCompare(right.name),
+    )
+    .slice(0, 6);
+
+  const totalBotActivity = botEntries.reduce(
+    (sum, bot) => sum + (bot.messages > 0 ? bot.messages : bot.threads),
+    0,
+  );
+  const leadBotActivity = topAgents[0]
+    ? topAgents[0].messages > 0
+      ? topAgents[0].messages
+      : topAgents[0].threads
+    : 0;
+  const leadShare =
+    entries.length === 1
+      ? (entries[0]?.summary.leadBotShare ?? 0)
+      : totalBotActivity > 0
+        ? leadBotActivity / totalBotActivity
+        : 0;
+
+  const topModels: OpenBotWrappedModelMetric[] = [...modelMap.values()]
+    .map((model) => ({
+      ...model,
+      estimatedCostUsd: Math.round(model.estimatedCostUsd * 10_000) / 10_000,
+    }))
+    .toSorted(
+      (left, right) =>
+        right.turns - left.turns ||
+        right.threads - left.threads ||
+        right.estimatedTokens - left.estimatedTokens ||
+        left.model.localeCompare(right.model),
+    )
+    .slice(0, 6);
+
+  const weekendShare = weekendWeightTotal > 0 ? weekendWeightedNumerator / weekendWeightTotal : 0;
+
+  const busiestDayLabel = busiestDay
+    ? new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(
+        new Date(`${busiestDay}T12:00:00Z`),
+      )
+    : null;
+
+  const profile =
+    entries.length === 1 && entries[0]
+      ? entries[0].summary.profile
+      : resolveWrappedProfile({
+          routineRuns,
+          totalBots,
+          leadShare,
+          peakHour,
+          weekendShare,
+        });
+
+  return {
+    serverLabel,
+    source,
+    year,
+    rangeStart,
+    rangeEnd,
+    totalThreads,
+    archivedThreads,
+    activeThreads,
+    totalChannels,
+    totalBots,
+    totalMessages,
+    totalUserMessages,
+    totalAssistantMessages,
+    activeDays,
+    longestStreak,
+    busiestDay,
+    busiestDayLabel,
+    busiestDayCount,
+    peakHour,
+    hourlyActivity,
+    weekendShare,
+    calendar42Days,
+    topAgents,
+    topModels,
+    leadShare,
+    routineCount,
+    routineRuns,
+    scheduledRoutineRuns,
+    estimatedInputTokens,
+    estimatedOutputTokens,
+    estimatedTotalTokens,
+    estimatedCostUsd: Math.round(estimatedCostUsd * 10_000) / 10_000,
+    profile,
+  };
+}
+
+function useFallbackRoutineTotals(environments: readonly OpenBotEnvironment[]) {
   const [range] = useState(() => {
     const to = new Date();
     // Server enforces INPUT_LIMITS.routineCalendarDays = 44; stay within window.
@@ -117,8 +646,10 @@ function useEnvironmentRoutineTotals(environments: readonly OpenBotEnvironment[]
     return { from: from.toISOString(), to: to.toISOString() };
   });
   const totalsAtom = Atom.make((get) => {
-    let routineCount = 0;
-    let routineRuns = 0;
+    const byEnvironment = new Map<
+      EnvironmentId,
+      { readonly routineCount: number; readonly routineRuns: number }
+    >();
     for (const env of environments) {
       const calendarResult = get(
         serverEnvironment.openbotRoutineCalendar({
@@ -128,130 +659,35 @@ function useEnvironmentRoutineTotals(environments: readonly OpenBotEnvironment[]
       );
       const data = AsyncResult.getOrElse(calendarResult, () => null);
       if (data) {
-        routineCount += data.routines.length;
-        routineRuns += data.runs.length;
+        byEnvironment.set(env.environmentId, {
+          routineCount: data.routines.length,
+          routineRuns: data.runs.length,
+        });
       }
     }
-    return { routineCount, routineRuns };
+    return byEnvironment;
   });
   return useAtomValue(totalsAtom);
 }
 
-function buildWrappedSummary(
-  environments: readonly OpenBotEnvironment[],
-  threads: ReturnType<typeof useQuietThreadShells>,
-  routineTotals: { readonly routineCount: number; readonly routineRuns: number },
-  locale: string,
-  gt: ReturnType<typeof useGT>,
-): WrappedSummary {
-  const envIds = new Set(environments.map((env) => env.environmentId));
-  const botByProject = new Map<string, WrappedAgentMetric>();
-  let totalChannels = 0;
-
-  for (const env of environments) {
-    const bots = AsyncResult.getOrElse(env.bots, () => null)?.bots ?? [];
-    const channels = (AsyncResult.getOrElse(env.channels, () => null)?.channels ?? []).filter(
-      (ch) => !ch.archived,
-    );
-    totalChannels += channels.length;
-    for (const bot of bots) {
-      botByProject.set(`${env.environmentId}:${bot.projectId}`, {
-        id: bot.id,
-        name: bot.name,
-        title: bot.title,
-        environmentId: env.environmentId,
-        avatarUrl: bot.avatarUrl,
-        avatarHue: bot.avatarHue,
-        avatarSeed: bot.avatarSeed,
-        threads: 0,
-      });
-    }
-  }
-
-  const dayCounts = new Map<string, number>();
-  const hourCounts = Array.from({ length: 24 }, () => 0);
-  const agentThreadCounts = new Map<string, number>();
-  let weekendEvents = 0;
-  let totalThreads = 0;
-
-  for (const thread of threads) {
-    if (!envIds.has(thread.environmentId)) continue;
-    const projectKey = `${thread.environmentId}:${thread.projectId}`;
-    const agent = botByProject.get(projectKey);
-    if (!agent) continue;
-    totalThreads += 1;
-    agentThreadCounts.set(projectKey, (agentThreadCounts.get(projectKey) ?? 0) + 1);
-    const parsed = new Date(thread.updatedAt);
-    if (!Number.isNaN(parsed.getTime())) {
-      const dayKey = parsed.toISOString().slice(0, 10);
-      dayCounts.set(dayKey, (dayCounts.get(dayKey) ?? 0) + 1);
-      const hour = parsed.getHours();
-      hourCounts[hour] = (hourCounts[hour] ?? 0) + 1;
-      const dow = parsed.getDay();
-      if (dow === 0 || dow === 6) weekendEvents += 1;
-    }
-  }
-
-  const topAgents = [...botByProject.entries()]
-    .map(([key, agent]) => ({ ...agent, threads: agentThreadCounts.get(key) ?? 0 }))
-    .toSorted((left, right) => right.threads - left.threads || left.name.localeCompare(right.name));
-
-  let busiestKey: string | null = null;
-  let busiestDayCount = 0;
-  for (const [key, count] of dayCounts.entries()) {
-    if (count > busiestDayCount) {
-      busiestKey = key;
-      busiestDayCount = count;
-    }
-  }
-
-  const peakHour = hourCounts.reduce(
-    (best, count, hour) => (count > (hourCounts[best] ?? 0) ? hour : best),
-    10,
-  );
-  const totalBotThreads = topAgents.reduce((sum, entry) => sum + entry.threads, 0);
-  const leadShare =
-    totalBotThreads > 0 && topAgents[0] ? topAgents[0].threads / totalBotThreads : 0;
-  const weekendShare = totalThreads > 0 ? weekendEvents / totalThreads : 0;
-  const busiestDayLabel = busiestKey
-    ? new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(
-        new Date(`${busiestKey}T12:00:00Z`),
-      )
-    : null;
-
-  const fallbackWorkspaceLabel = gt`Workspace`;
-  const multiWorkspaceLabel = gt`${{ count: environments.length }} workspaces`;
-
-  return {
-    serverLabel:
-      environments.length === 1
-        ? (environments[0]?.label ?? fallbackWorkspaceLabel)
-        : multiWorkspaceLabel,
-    totalThreads,
-    totalChannels,
-    totalBots: topAgents.length,
-    activeDays: dayCounts.size,
-    longestStreak: computeLongestStreak(new Set(dayCounts.keys())),
-    busiestDayLabel,
-    busiestDayCount,
-    peakHour,
-    weekendShare,
-    topAgents: topAgents.slice(0, 5),
-    leadShare,
-    routineCount: routineTotals.routineCount,
-    routineRuns: routineTotals.routineRuns,
-    profile: resolveProfile({
-      routineRuns: routineTotals.routineRuns,
-      totalBots: topAgents.length,
-      leadShare,
-      peakHour,
-      weekendShare,
-    }),
-  };
+function heatmapCellTone(count: number, maxCount: number): string {
+  if (count <= 0 || maxCount <= 0) return "bg-muted/60";
+  const ratio = count / maxCount;
+  if (ratio >= 0.75) return "bg-primary";
+  if (ratio >= 0.45) return "bg-primary/75";
+  if (ratio >= 0.2) return "bg-primary/45";
+  return "bg-primary/25";
 }
 
-function downloadShareCardPng(summary: WrappedSummary, profileTitle: string, peakHourText: string) {
-  const canvas = document.createElement("canvas");
+function downloadShareCardPng(
+  summary: MergedWrappedSummary,
+  profileTitle: string,
+  peakHourText: string,
+  locale: string,
+  labels: ShareCardLabels,
+  ownerWindow: Window,
+) {
+  const canvas = ownerWindow.document.createElement("canvas");
   canvas.width = 1080;
   canvas.height = 1350;
   const ctx = canvas.getContext("2d");
@@ -271,62 +707,96 @@ function downloadShareCardPng(summary: WrappedSummary, profileTitle: string, pea
 
   ctx.fillStyle = "#a5b4fc";
   ctx.font = "600 30px system-ui, -apple-system, sans-serif";
-  ctx.fillText("OPENBOT WRAPPED", 120, 150);
+  ctx.fillText(labels.header.toUpperCase(), 120, 148);
 
   ctx.fillStyle = "#ffffff";
-  ctx.font = "700 68px system-ui, -apple-system, sans-serif";
-  ctx.fillText(profileTitle, 120, 250);
+  ctx.font = "700 66px system-ui, -apple-system, sans-serif";
+  ctx.fillText(profileTitle, 120, 240);
 
   ctx.fillStyle = "#cbd5e1";
-  ctx.font = "400 32px system-ui, -apple-system, sans-serif";
-  ctx.fillText(summary.serverLabel, 120, 310);
+  ctx.font = "400 30px system-ui, -apple-system, sans-serif";
+  ctx.fillText(summary.serverLabel, 120, 296);
 
   const stats: ReadonlyArray<readonly [string, string]> = [
-    ["BOTS", String(summary.totalBots)],
-    ["CONVERSATIONS", String(summary.totalThreads)],
-    ["ACTIVE DAYS", String(summary.activeDays)],
-    ["LONGEST STREAK", `${summary.longestStreak}d`],
-    ["ROUTINES", String(summary.routineCount)],
-    ["PEAK HOUR", peakHourText],
+    [labels.conversations.toUpperCase(), String(summary.totalThreads)],
+    [
+      summary.totalMessages > 0 ? labels.messages.toUpperCase() : labels.bots.toUpperCase(),
+      summary.totalMessages > 0
+        ? new Intl.NumberFormat(locale).format(summary.totalMessages)
+        : String(summary.totalBots),
+    ],
+    [labels.activeDays.toUpperCase(), String(summary.activeDays)],
+    [labels.longestStreak.toUpperCase(), `${summary.longestStreak}d`],
+    [
+      summary.estimatedTotalTokens > 0
+        ? labels.estTokens.toUpperCase()
+        : labels.routines.toUpperCase(),
+      summary.estimatedTotalTokens > 0
+        ? `${formatCompactTokens(summary.estimatedTotalTokens, locale)} · ${formatEstimatedCostUsd(summary.estimatedCostUsd, locale)}`
+        : String(summary.routineCount),
+    ],
+    [labels.peakHour.toUpperCase(), peakHourText],
   ];
   stats.forEach(([label, value], index) => {
     const col = index % 2;
     const row = Math.floor(index / 2);
     const x = 120 + col * 430;
-    const y = 420 + row * 190;
+    const y = 370 + row * 185;
     ctx.fillStyle = "rgba(255,255,255,0.07)";
     ctx.beginPath();
-    ctx.roundRect(x, y, 390, 150, 24);
+    ctx.roundRect(x, y, 390, 148, 24);
     ctx.fill();
     ctx.fillStyle = "#94a3b8";
-    ctx.font = "600 22px system-ui, -apple-system, sans-serif";
-    ctx.fillText(label, x + 28, y + 48);
+    ctx.font = "600 20px system-ui, -apple-system, sans-serif";
+    ctx.fillText(label, x + 26, y + 46);
     ctx.fillStyle = "#ffffff";
-    ctx.font = "700 54px system-ui, -apple-system, sans-serif";
-    ctx.fillText(value, x + 28, y + 118);
+    ctx.font = "700 44px system-ui, -apple-system, sans-serif";
+    ctx.fillText(value, x + 26, y + 112);
   });
 
   if (summary.topAgents[0]) {
     ctx.fillStyle = "#94a3b8";
-    ctx.font = "600 24px system-ui, -apple-system, sans-serif";
-    ctx.fillText("TOP BOT", 120, 1055);
+    ctx.font = "600 22px system-ui, -apple-system, sans-serif";
+    ctx.fillText(labels.topBot.toUpperCase(), 120, 995);
     ctx.fillStyle = "#ffffff";
-    ctx.font = "700 48px system-ui, -apple-system, sans-serif";
-    ctx.fillText(summary.topAgents[0].name, 120, 1118);
+    ctx.font = "700 44px system-ui, -apple-system, sans-serif";
+    ctx.fillText(summary.topAgents[0].name, 120, 1052);
+  }
+
+  if (summary.topModels[0]) {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "600 22px system-ui, -apple-system, sans-serif";
+    ctx.fillText(labels.topModel.toUpperCase(), 120, 1135);
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "600 36px system-ui, -apple-system, sans-serif";
+    ctx.fillText(summary.topModels[0].model, 120, 1188);
   }
 
   canvas.toBlob((blob) => {
     if (!blob) return;
     const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
+    const anchor = ownerWindow.document.createElement("a");
     anchor.href = url;
     anchor.download = "openbot-wrapped.png";
     anchor.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    ownerWindow.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, "image/png");
 }
 
-const SLIDE_IDS = ["intro", "activity", "roster", "automation", "rhythm", "reveal"] as const;
+const HOUR_SLOTS = Array.from({ length: 24 }, (_, hour) => ({
+  hour,
+  key: `hour-${String(hour).padStart(2, "0")}`,
+}));
+
+const SLIDE_IDS = [
+  "intro",
+  "activity",
+  "roster",
+  "models",
+  "automation",
+  "rhythm",
+  "reveal",
+] as const;
 const SLIDE_DURATION_MS = 6500;
 
 export default function WrappedDialog({
@@ -340,10 +810,95 @@ export default function WrappedDialog({
   const locale = useLocale();
   const ownerWindow = useOwnerWindow();
   const threads = useQuietThreadShells();
-  const routineTotals = useEnvironmentRoutineTotals(environments);
-  const summary = buildWrappedSummary(environments, threads, routineTotals, locale, gt);
+  const [timeZone] = useState(resolveLocalTimeZone);
+  const [serverSummaries, setServerSummaries] = useState<
+    ReadonlyMap<EnvironmentId, OpenBotWrappedSummary>
+  >(() => new Map());
+  const [loadedEnvIdsKey, setLoadedEnvIdsKey] = useState<string | null>(null);
+  const runWrappedSummary = useAtomCommand(serverEnvironment.openbotWrappedSummary, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const fetchWrappedSummary = useStableCallback(runWrappedSummary);
+  const envIdsKey = environments.map((env) => env.environmentId).join("\0");
+  const loadingServer = environments.length > 0 && loadedEnvIdsKey !== envIdsKey;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Query server-side openbotWrappedSummary across all connected environments on open or environment changes, falling back per environment if unsupported.
+  useEffect(() => {
+    if (!envIdsKey) return;
+    const targetIds = envIdsKey.split("\0") as EnvironmentId[];
+    const controller = new AbortController();
+    let active = true;
+
+    const loadAll = async () => {
+      const results = await Promise.all(
+        targetIds.map(async (environmentId) => {
+          const result = await fetchWrappedSummary(
+            { environmentId, input: { timeZone } },
+            { signal: controller.signal },
+          );
+          return {
+            environmentId,
+            summary: result._tag === "Success" ? result.value : null,
+          };
+        }),
+      );
+      if (!active || controller.signal.aborted) return;
+      const next = new Map<EnvironmentId, OpenBotWrappedSummary>();
+      for (const entry of results) {
+        if (entry.summary) {
+          next.set(entry.environmentId, entry.summary);
+        }
+      }
+      setServerSummaries(next);
+      setLoadedEnvIdsKey(envIdsKey);
+    };
+    void loadAll();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [envIdsKey, fetchWrappedSummary, timeZone]);
+
+  const fallbackEnvironments = environments.filter(
+    (env) => !serverSummaries.has(env.environmentId),
+  );
+  const fallbackRoutineTotals = useFallbackRoutineTotals(fallbackEnvironments);
+
+  const fallbackWorkspaceLabel = gt`Workspace`;
+  const multiWorkspaceLabel = gt`${{ count: environments.length }} workspaces`;
+  const serverLabel =
+    environments.length === 1
+      ? (environments[0]?.label ?? fallbackWorkspaceLabel)
+      : multiWorkspaceLabel;
+
+  const entries: EnvironmentWrappedEntry[] = environments.map((env) => {
+    const serverSummary = serverSummaries.get(env.environmentId);
+    if (serverSummary) {
+      return {
+        environmentId: env.environmentId,
+        summary: serverSummary,
+        fromServer: true,
+      };
+    }
+    const routineTotals = fallbackRoutineTotals.get(env.environmentId);
+    return {
+      environmentId: env.environmentId,
+      summary: buildClientFallbackSummary({
+        environment: env,
+        threads,
+        routineCount: routineTotals?.routineCount ?? 0,
+        routineRuns: routineTotals?.routineRuns ?? 0,
+        timeZone,
+      }),
+      fromServer: false,
+    };
+  });
+
+  const summary = mergeWrappedSummaries({ entries, serverLabel, locale });
   const [slideIndex, setSlideIndex] = useState(0);
-  const [playing, setPlaying] = useState(() => !prefersReducedMotion());
+  const [playing, setPlaying] = useState(() => !prefersReducedMotion(ownerWindow));
 
   const totalSlides = SLIDE_IDS.length;
   const activeSlide = SLIDE_IDS[slideIndex] ?? "intro";
@@ -352,7 +907,7 @@ export default function WrappedDialog({
   const goNext = () => setSlideIndex((current) => Math.min(totalSlides - 1, current + 1));
   const replay = () => {
     setSlideIndex(0);
-    setPlaying(!prefersReducedMotion());
+    setPlaying(!prefersReducedMotion(ownerWindow));
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Auto-advance Wrapped story slides while playing and support Left/Right arrow navigation.
@@ -434,15 +989,50 @@ export default function WrappedDialog({
     }
   })();
 
+  const shareCardLabels: ShareCardLabels = {
+    header: gt`OpenBot Wrapped`,
+    bots: gt`Bots`,
+    conversations: gt`Conversations`,
+    messages: gt`Messages`,
+    activeDays: gt`Active days`,
+    longestStreak: gt`Longest streak`,
+    routines: gt`Routines`,
+    peakHour: gt`Peak hour`,
+    estTokens: gt`Est. usage`,
+    topBot: gt`Top bot`,
+    topModel: gt`Top model`,
+  };
+
+  const formattedTokens = formatCompactTokens(summary.estimatedTotalTokens, locale);
+  const formattedInputTokens = formatCompactTokens(summary.estimatedInputTokens, locale);
+  const formattedOutputTokens = formatCompactTokens(summary.estimatedOutputTokens, locale);
+  const formattedCost = formatEstimatedCostUsd(summary.estimatedCostUsd, locale);
+  const numberFormatter = new Intl.NumberFormat(locale);
+  const dayDateFormatter = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" });
+
+  const heatmapMax = summary.calendar42Days.reduce(
+    (best, day) => Math.max(best, day.messages > 0 ? day.messages : day.threads),
+    0,
+  );
+  const hourlyMax = summary.hourlyActivity.reduce((best, count) => Math.max(best, count), 0);
+
   const copySummary = async () => {
     const lines = [
-      `OpenBot Wrapped: ${summary.serverLabel}`,
+      gt`OpenBot Wrapped: ${{ label: summary.serverLabel }}`,
       `${profileTitle}: ${profileLine}`,
-      `${gt`Bots`}: ${summary.totalBots} · ${gt`Channels`}: ${summary.totalChannels} · ${gt`Conversations`}: ${summary.totalThreads}`,
+      `${gt`Bots`}: ${summary.totalBots} · ${gt`Channels`}: ${summary.totalChannels} · ${gt`Conversations`}: ${summary.totalThreads}${summary.archivedThreads > 0 ? ` (${gt`${{ count: summary.archivedThreads }} archived`})` : ""}`,
+      summary.totalMessages > 0
+        ? `${gt`Messages`}: ${numberFormatter.format(summary.totalMessages)} (${gt`${{ user: numberFormatter.format(summary.totalUserMessages) }} sent`} / ${gt`${{ assistant: numberFormatter.format(summary.totalAssistantMessages) }} received`})`
+        : "",
       `${gt`Active days`}: ${summary.activeDays} · ${gt`Longest streak`}: ${summary.longestStreak}d · ${gt`Peak hour`}: ${peakHourText}`,
+      summary.estimatedTotalTokens > 0
+        ? `${gt`Est. tokens`}: ${formattedTokens} · ${gt`Est. cost`}: ${formattedCost}`
+        : "",
       summary.topAgents[0] ? `${gt`Top bot`}: ${summary.topAgents[0].name}` : "",
+      summary.topModels[0] ? `${gt`Top model`}: ${summary.topModels[0].model}` : "",
     ].filter(Boolean);
-    await navigator.clipboard.writeText(lines.join("\n")).catch(() => undefined);
+    const clipboard = ownerWindow.navigator?.clipboard ?? navigator.clipboard;
+    await clipboard.writeText(lines.join("\n")).catch(() => undefined);
     toastManager.add({ type: "success", title: gt`Recap summary copied` });
   };
 
@@ -455,7 +1045,7 @@ export default function WrappedDialog({
     >
       <DialogPopup className="sm:max-w-xl" showCloseButton={false}>
         <DialogPanel>
-          <div className="flex min-h-[28rem] flex-col justify-between gap-4 rounded-xl border border-border bg-card p-5 text-card-foreground">
+          <div className="flex min-h-[30rem] flex-col justify-between gap-4 rounded-xl border border-border bg-card p-5 text-card-foreground">
             <div className="space-y-4">
               <div
                 className="flex items-center gap-1.5"
@@ -484,15 +1074,15 @@ export default function WrappedDialog({
               </div>
 
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                  <TrophyIcon className="size-3.5 text-primary" aria-hidden />
-                  <span className="text-foreground">
+                <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-muted-foreground">
+                  <TrophyIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+                  <span className="shrink-0 text-foreground">
                     <T>Wrapped Recap</T>
                   </span>
                   <span aria-hidden>·</span>
                   <span className="truncate">{summary.serverLabel}</span>
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1">
                   <Button
                     type="button"
                     size="icon-xs"
@@ -515,12 +1105,23 @@ export default function WrappedDialog({
               </div>
             </div>
 
-            <div className="my-4 flex flex-1 flex-col justify-center gap-4">
+            <div className="my-3 flex flex-1 flex-col justify-center gap-4">
               {activeSlide === "intro" ? (
-                <div className="space-y-3">
-                  <Badge variant="secondary">
-                    <T>Workspace highlights</T>
-                  </Badge>
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="secondary">
+                      <T>Workspace highlights</T>
+                    </Badge>
+                    {loadingServer ? (
+                      <Badge variant="outline" size="sm">
+                        <T>Syncing full history…</T>
+                      </Badge>
+                    ) : summary.source === "client" ? (
+                      <Badge variant="outline" size="sm">
+                        <T>Local snapshot</T>
+                      </Badge>
+                    ) : null}
+                  </div>
                   <h2 className="text-3xl font-bold tracking-tight">
                     <T>Your OpenBot Wrapped is ready.</T>
                   </h2>
@@ -531,6 +1132,40 @@ export default function WrappedDialog({
                       channels, and <Var>{summary.totalThreads}</Var> conversations.
                     </T>
                   </p>
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                      <div className="text-2xl font-bold tabular-nums">
+                        {numberFormatter.format(summary.totalThreads)}
+                      </div>
+                      <div className="mt-0.5 text-xs text-muted-foreground">
+                        {summary.archivedThreads > 0 ? (
+                          <T>
+                            Conversations (<Var>{summary.archivedThreads}</Var> archived)
+                          </T>
+                        ) : (
+                          <T>Total conversations</T>
+                        )}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                      <div className="text-2xl font-bold tabular-nums">
+                        {summary.totalMessages > 0
+                          ? numberFormatter.format(summary.totalMessages)
+                          : numberFormatter.format(summary.totalBots)}
+                      </div>
+                      <div className="mt-0.5 text-xs text-muted-foreground">
+                        {summary.totalMessages > 0 ? (
+                          <T>
+                            <Var>{numberFormatter.format(summary.totalUserMessages)}</Var> sent ·{" "}
+                            <Var>{numberFormatter.format(summary.totalAssistantMessages)}</Var>{" "}
+                            replies
+                          </T>
+                        ) : (
+                          <T>Active bots</T>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 </div>
               ) : activeSlide === "activity" ? (
                 <div className="space-y-4">
@@ -539,13 +1174,13 @@ export default function WrappedDialog({
                     <T>Momentum & streak</T>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
-                    <div className="rounded-xl border border-border bg-muted/40 p-4">
+                    <div className="rounded-xl border border-border bg-muted/40 p-3.5">
                       <div className="text-3xl font-bold tabular-nums">{summary.activeDays}</div>
                       <div className="mt-1 text-xs text-muted-foreground">
                         <T>Active days</T>
                       </div>
                     </div>
-                    <div className="rounded-xl border border-border bg-muted/40 p-4">
+                    <div className="rounded-xl border border-border bg-muted/40 p-3.5">
                       <div className="text-3xl font-bold tabular-nums">
                         {gt`${{ days: summary.longestStreak }}d`}
                       </div>
@@ -554,12 +1189,56 @@ export default function WrappedDialog({
                       </div>
                     </div>
                   </div>
+                  {summary.calendar42Days.length > 0 ? (
+                    <div className="space-y-1.5 rounded-xl border border-border bg-muted/30 p-3">
+                      <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
+                        <T>Last 42 days activity</T>
+                        {summary.busiestDayLabel ? (
+                          <span>
+                            <T>
+                              Peak: <Var>{summary.busiestDayLabel}</Var>
+                            </T>
+                          </span>
+                        ) : null}
+                      </div>
+                      <div
+                        className="grid grid-cols-14 gap-1"
+                        role="img"
+                        aria-label={gt`42-day activity calendar heatmap`}
+                      >
+                        {summary.calendar42Days.map((day) => {
+                          const count = day.messages > 0 ? day.messages : day.threads;
+                          const labelDate = dayDateFormatter.format(
+                            new Date(`${day.date}T12:00:00Z`),
+                          );
+                          const cellTitle =
+                            day.messages > 0
+                              ? gt`${{ date: labelDate }}: ${{ count: day.messages }} messages`
+                              : gt`${{ date: labelDate }}: ${{ count: day.threads }} conversations`;
+                          return (
+                            <div
+                              key={day.date}
+                              aria-label={cellTitle}
+                              className={`aspect-square rounded-sm ${heatmapCellTone(count, heatmapMax)}`}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
                   {summary.busiestDayLabel ? (
                     <p className="text-sm text-muted-foreground">
-                      <T>
-                        Your busiest day was <Var>{summary.busiestDayLabel}</Var> with{" "}
-                        <Var>{summary.busiestDayCount}</Var> active conversations.
-                      </T>
+                      {summary.totalMessages > 0 ? (
+                        <T>
+                          Your busiest day was <Var>{summary.busiestDayLabel}</Var> with{" "}
+                          <Var>{numberFormatter.format(summary.busiestDayCount)}</Var> messages.
+                        </T>
+                      ) : (
+                        <T>
+                          Your busiest day was <Var>{summary.busiestDayLabel}</Var> with{" "}
+                          <Var>{summary.busiestDayCount}</Var> active conversations.
+                        </T>
+                      )}
                     </p>
                   ) : null}
                 </div>
@@ -575,7 +1254,7 @@ export default function WrappedDialog({
                     </p>
                   ) : (
                     <ul className="space-y-2">
-                      {summary.topAgents.map((agent, index) => (
+                      {summary.topAgents.slice(0, 5).map((agent, index) => (
                         <li
                           key={`${agent.environmentId}:${agent.id}`}
                           className="flex items-center gap-3 rounded-xl border border-border bg-muted/40 px-3 py-2"
@@ -600,15 +1279,93 @@ export default function WrappedDialog({
                               </div>
                             ) : null}
                           </div>
-                          <span className="text-xs font-medium text-muted-foreground tabular-nums">
-                            {gt`${plural(
-                              { count: agent.threads },
-                              {
-                                one: part`${{ count: agent.threads }} chat`,
-                                other: part`${{ count: agent.threads }} chats`,
-                              },
-                            )}`}
+                          <div className="text-end text-xs font-medium text-muted-foreground tabular-nums">
+                            {agent.messages > 0 ? (
+                              <div>
+                                {gt`${plural(
+                                  { count: agent.messages },
+                                  {
+                                    one: part`${{ count: agent.messages }} msg`,
+                                    other: part`${{ count: agent.messages }} msgs`,
+                                  },
+                                )}`}
+                              </div>
+                            ) : null}
+                            <div className={agent.messages > 0 ? "text-2xs" : undefined}>
+                              {gt`${plural(
+                                { count: agent.threads },
+                                {
+                                  one: part`${{ count: agent.threads }} chat`,
+                                  other: part`${{ count: agent.threads }} chats`,
+                                },
+                              )}`}
+                            </div>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ) : activeSlide === "models" ? (
+                <div className="space-y-4">
+                  <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                    <CpuIcon className="size-4 text-primary" aria-hidden />
+                    <T>Top models & usage</T>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                      <div className="text-2xl font-bold tabular-nums">{formattedTokens}</div>
+                      <div className="mt-0.5 text-xs text-muted-foreground">
+                        {summary.estimatedTotalTokens > 0 ? (
+                          <T>
+                            Est. tokens (<Var>{formattedInputTokens}</Var> in ·{" "}
+                            <Var>{formattedOutputTokens}</Var> out)
+                          </T>
+                        ) : (
+                          <T>Estimated tokens</T>
+                        )}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+                      <div className="text-2xl font-bold tabular-nums">{formattedCost}</div>
+                      <div className="mt-0.5 text-xs text-muted-foreground">
+                        <T>Estimated API equivalent</T>
+                      </div>
+                    </div>
+                  </div>
+                  {summary.topModels.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">
+                      <T>Model breakdown appears once your server records completed turns.</T>
+                    </p>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {summary.topModels.slice(0, 4).map((entry, index) => (
+                        <li
+                          key={`${entry.provider}:${entry.model}`}
+                          className="flex items-center gap-3 rounded-xl border border-border bg-muted/40 px-3 py-2"
+                        >
+                          <span className="w-5 text-xs font-semibold text-muted-foreground tabular-nums">
+                            #{index + 1}
                           </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm font-semibold">{entry.model}</div>
+                            <div className="truncate text-xs text-muted-foreground">
+                              {entry.provider} ·{" "}
+                              {gt`${plural(
+                                { count: entry.turns },
+                                {
+                                  one: part`${{ count: entry.turns }} turn`,
+                                  other: part`${{ count: entry.turns }} turns`,
+                                },
+                              )}`}
+                            </div>
+                          </div>
+                          <div className="text-end text-xs font-medium text-muted-foreground tabular-nums">
+                            <div>{formatCompactTokens(entry.estimatedTokens, locale)}</div>
+                            <div className="text-2xs">
+                              {formatEstimatedCostUsd(entry.estimatedCostUsd, locale)}
+                            </div>
+                          </div>
                         </li>
                       ))}
                     </ul>
@@ -630,7 +1387,13 @@ export default function WrappedDialog({
                     <div className="rounded-xl border border-border bg-muted/40 p-4">
                       <div className="text-3xl font-bold tabular-nums">{summary.routineRuns}</div>
                       <div className="mt-1 text-xs text-muted-foreground">
-                        <T>Runs in last 42 days</T>
+                        {summary.scheduledRoutineRuns > 0 ? (
+                          <T>
+                            Total runs (<Var>{summary.scheduledRoutineRuns}</Var> scheduled)
+                          </T>
+                        ) : (
+                          <T>Total routine runs</T>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -648,17 +1411,62 @@ export default function WrappedDialog({
                     <Clock3Icon className="size-4 text-primary" aria-hidden />
                     <T>Daily rhythm</T>
                   </div>
-                  <div className="rounded-xl border border-border bg-muted/40 p-5">
-                    <div className="text-xs text-muted-foreground">
-                      <T>Peak hour</T>
+                  <div className="rounded-xl border border-border bg-muted/40 p-4">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div>
+                        <div className="text-xs text-muted-foreground">
+                          <T>Peak hour</T>
+                        </div>
+                        <div className="mt-0.5 text-3xl font-bold tabular-nums">{peakHourText}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <CalendarDaysIcon className="size-3.5 shrink-0" aria-hidden />
+                        <T>
+                          <Var>{Math.round(summary.weekendShare * 100)}</Var>% weekend
+                        </T>
+                      </div>
                     </div>
-                    <div className="mt-1 text-4xl font-bold tabular-nums">{peakHourText}</div>
-                    <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
-                      <CalendarDaysIcon className="size-3.5" aria-hidden />
-                      <T>
-                        <Var>{Math.round(summary.weekendShare * 100)}</Var>% of activity happened on
-                        weekends
-                      </T>
+                    <div className="mt-4 space-y-1.5">
+                      <div
+                        className="flex h-20 items-end gap-1"
+                        role="img"
+                        aria-label={gt`24-hour activity distribution`}
+                      >
+                        {HOUR_SLOTS.map(({ hour, key }) => {
+                          const count = summary.hourlyActivity[hour] ?? 0;
+                          const pct =
+                            hourlyMax > 0
+                              ? Math.max(count > 0 ? 12 : 4, Math.round((count / hourlyMax) * 100))
+                              : 4;
+                          const isPeak = hourlyMax > 0 && hour === summary.peakHour;
+                          const hourLabel = new Intl.DateTimeFormat(locale, {
+                            hour: "numeric",
+                            timeZone: "UTC",
+                          }).format(new Date(Date.UTC(2026, 0, 1, hour)));
+                          const barLabel = gt`${{ hour: hourLabel }}: ${{ count }} events`;
+                          return (
+                            <div
+                              key={key}
+                              aria-label={barLabel}
+                              style={{ height: `${pct}%` }}
+                              className={
+                                isPeak
+                                  ? "flex-1 rounded-t-sm bg-primary"
+                                  : count > 0
+                                    ? "flex-1 rounded-t-sm bg-primary/45"
+                                    : "flex-1 rounded-t-sm bg-muted-foreground/20"
+                              }
+                            />
+                          );
+                        })}
+                      </div>
+                      <div className="flex justify-between text-2xs text-muted-foreground tabular-nums">
+                        <span>00:00</span>
+                        <span>06:00</span>
+                        <span>12:00</span>
+                        <span>18:00</span>
+                        <span>23:00</span>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -670,12 +1478,42 @@ export default function WrappedDialog({
                   </div>
                   <h2 className="text-3xl font-bold tracking-tight">{profileTitle}</h2>
                   <p className="text-sm text-muted-foreground">{profileLine}</p>
-                  <div className="flex flex-wrap items-center gap-2 pt-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {summary.totalMessages > 0 ? (
+                      <Badge variant="secondary" size="sm">
+                        <T>
+                          <Var>{numberFormatter.format(summary.totalMessages)}</Var> messages
+                        </T>
+                      </Badge>
+                    ) : null}
+                    {summary.estimatedTotalTokens > 0 ? (
+                      <Badge variant="secondary" size="sm">
+                        <T>
+                          <Var>{formattedTokens}</Var> tokens · <Var>{formattedCost}</Var>
+                        </T>
+                      </Badge>
+                    ) : null}
+                    {summary.topModels[0] ? (
+                      <Badge variant="outline" size="sm">
+                        {summary.topModels[0].model}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <Button
                       type="button"
                       size="sm"
                       variant="default"
-                      onClick={() => downloadShareCardPng(summary, profileTitle, peakHourText)}
+                      onClick={() =>
+                        downloadShareCardPng(
+                          summary,
+                          profileTitle,
+                          peakHourText,
+                          locale,
+                          shareCardLabels,
+                          ownerWindow,
+                        )
+                      }
                     >
                       <DownloadIcon aria-hidden />
                       <T>Download card (PNG)</T>

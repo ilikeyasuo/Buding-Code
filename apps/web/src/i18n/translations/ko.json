@@ -5129,6 +5129,9 @@
   "2ddc8e12899a5f25": "크레딧 사용",
   "2ddfb76a951c7630": "인증을 계속할 수 없습니다",
   "2de33d6935738c2d": "Could not stop the bot",
+  "b0d1fcf61072bde9": "Live element picker unavailable; enter a selector or anchor text instead.",
+  "d53e27badff6d317": "Pinned element note",
+  "f29f31fc7e6b2403": ["Focused page for ", ["target"]],
   "2de95dc15df69b31": [
     [
       "term",
@@ -10182,11 +10185,20 @@
   "ebfca999bd7b7081": "하루를 일찍 시작해 본격적인 일과 전에 결과물을 만들어 냅니다.",
   "85a21f13ea5fa679": "주말에 가장 멋진 아이디어가 현실이 됩니다.",
   "cc4a127270e69445": "매일 꾸준한 세션으로 워크스페이스를 계속 앞으로 이끌어 갑니다.",
+  "116c62eb6b5d6676": "OpenBot Wrapped",
   "6d2537bcb225589c": "대화",
   "9064e4d7d19a2d66": "활성 일수",
   "48030b6fcc6c490d": "최장 연속 일수",
   "891e8f277ee11d1c": "피크 시간대",
+  "c2e3e73f430f87a3": "Est. usage",
   "b4accda257d16fd1": "최다 사용 봇",
+  "a6d33cb1253afcc8": "Top model",
+  "8587ab7595f005a8": ["OpenBot Wrapped: ", ["label"]],
+  "20d2559c5d779ea6": [["count"], " archived"],
+  "1de679e75b97f2ff": [["user"], " sent"],
+  "4bdbb8d2beb5ee71": [["assistant"], " received"],
+  "e4a5ec7649da7784": "Est. tokens",
+  "a31e6818fdad9a08": "Est. cost",
   "b55e48ef6a30268c": "요약 내용이 복사되었습니다",
   "430317a21ae3d67c": "요약 슬라이드",
   "4fc92c62a4361578": [
@@ -10289,6 +10301,9 @@
   "505d9581ab75b96e": "Resume remote desktop",
   "505f8ec40e0095b4": "Wait and retry up to 3 times",
   "5067196c8c12414c": ["Insert note ", ["number"], " into prompt"],
+  "5cea109468259e81": ["Jump to anchored element for note ", ["number"]],
+  "f4f2fd3e0c4bbb7f": ["Jump to ", ["target"]],
+  "0a09900dc627a0a8": "Jump to anchored element",
   "506a913cf8c3de06": "코드 표면",
   "506b8c7398c3eba8": "명령",
   "5073309bae1eed47": "Choose an OpenBot workflow file.",
@@ -19437,6 +19452,9 @@
   "9ec40be10697b223": "워크트리 설정 중…",
   "9ec433045537acfc": "다시 확인",
   "9ec5491a7aebd329": "Hand back control",
+  "bc0cfea7e544f6fd": "Window",
+  "81dc96691d5bf8d5": "PiP",
+  "d495131b0b6d3bb1": "Dock",
   "2c741249ed762bea": "재개할 때까지 대기열이 보류됩니다",
   "9ecd713745bf4623": "오프라인 머신에는 이 설정이 적용되지 않습니다",
   "9ed2e7d282523c0e": [
@@ -21063,6 +21081,10 @@
   "a9c9ac8d192e9ac8": "영상 연결 중…",
   "a9c9b92f663fa340": "이 플랫폼에서는 이 브라우저에서 가져올 수 없습니다.",
   "a9d053312fc7f04f": "Close notes",
+  "427017c6b767ad77": "CSS selector",
+  "f14dfe28d937977d": "CSS selector (e.g. #submit-btn)",
+  "91f7b4c1f181c0e0": "Element text or label",
+  "a3701804f4e23e1d": "Anchor text or component label",
   "d8f3b79d0c00079d": "에이전트 멘션",
   "7a80954cad21c86c": "스킬 삽입",
   "a9d12fc831bed0a8": "양",
@@ -21329,7 +21351,6 @@
   "ac497701853768ee": [["provider"], "이(가) 꺼져 있습니다."],
   "ac4bf2d3eafbfd9d": "Public origin saved",
   "ac504acdfb0254fc": "이전 고객",
-  "ac56c1b4f7e61672": "Jot a page note or paste selected text…",
   "ac57aac2e368ef70": "Set default",
   "ac6056a72d92d747": "명령은 필수입니다.",
   "ac670afc4c280e6f": "Markdown으로 다운로드",
@@ -21860,6 +21881,19 @@
   "6062f8264b130e55": "요약 일시 중지",
   "9b6e369e15bd4986": "요약 재생",
   "3aa3c54ca2dbdbe7": "요약 닫기",
+  "8b339f5a3c1583a8": "42-day activity calendar heatmap",
+  "f335d234026a740b": [["date"], ": ", ["count"], " messages"],
+  "59265b6d803ac9f1": [["date"], ": ", ["count"], " conversations"],
+  "de35670b946e3b7a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " msg"],
+        "other": [["count"], " msgs"]
+      }
+    ]
+  ],
   "994985765c9d39a5": [
     [
       "count",
@@ -21870,10 +21904,24 @@
       }
     ]
   ],
+  "cafa73502ce09dbd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " turn"],
+        "other": [["count"], " turns"]
+      }
+    ]
+  ],
+  "c84ea6c149d1c962": "24-hour activity distribution",
+  "2606dbf21e54ebdf": [["hour"], ": ", ["count"], " events"],
   "9ff731691cdd0dcd": ["워크스페이스 ", ["count"], "개"],
   "56a3e6d694022790": "Wrapped 요약",
   "652dd26131a8f36c": "View recap",
   "253c793efb8d9502": "워크스페이스 하이라이트",
+  "5cbcde5782c228ed": "Syncing full history…",
+  "7ed9b4ec58025b83": "Local snapshot",
   "18cc228cc50b9e7c": "OpenBot Wrapped가 준비되었습니다.",
   "a2b7e3caa72edc9a": [
     "봇 ",
@@ -21893,9 +21941,55 @@
     },
     "건에 걸쳐 봇과 함께 일한 기록을 한눈에 확인하세요."
   ],
+  "32e4cd2b6f010f44": [
+    "Conversations (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " archived)"
+  ],
+  "51b2f0f0ef52e27b": "Total conversations",
+  "94894b3ea0f772e6": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sent ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "replies"
+  ],
+  "3d40e9b49cf7f32a": "Active bots",
   "39d8d12b8fc6218e": "작업 흐름 및 연속 기록",
   "ff31b8b586635648": "활성 일수",
   "eee0e51fbb8ceff7": "최장 연속 일수",
+  "be28d6d5d1a288d5": "Last 42 days activity",
+  "9b23ea32db40ee68": [
+    "Peak: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "af7686ca383e335e": [
+    "Your busiest day was ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " with",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " messages."
+  ],
   "fc13de92225b3a08": [
     "가장 바빴던 날은 ",
     {
@@ -21911,22 +22005,58 @@
   ],
   "d10bc0daa4bbd5f2": "최다 사용 봇",
   "a5943cc09045da0d": "봇과 대화를 시작해 나만의 봇 하이라이트를 만들어 보세요.",
-  "267a3aadea197af8": "루틴 및 자동화",
-  "bfd4c8c957ad5cbe": "예약된 루틴",
-  "f3c5db7ba9149f4b": "최근 42일간 실행 횟수",
-  "800b16717e221ac0": "예약된 루틴이 반복 작업을 자동으로 처리했습니다.",
-  "adb9ced463743974": "반복되는 브리핑과 점검을 자동화하려면 봇 루틴을 예약하세요.",
-  "c0cd7a340f76bcb6": "일일 리듬",
-  "01c1bdbdb4425461": "피크 시간대",
-  "f1a81a35d2b8779f": [
-    "활동의 ",
+  "1eecaf12797a8663": "Top models & usage",
+  "1224f447989aa42f": [
+    "Est. tokens (",
     {
       "i": 1,
       "v": "v"
     },
-    "%가 주말에 이루어졌습니다"
+    " in ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " out)"
+  ],
+  "6fe145c69e2178ba": "Estimated tokens",
+  "8a5c5e5b271858ad": "Estimated API equivalent",
+  "babd11f08d072e3a": "Model breakdown appears once your server records completed turns.",
+  "267a3aadea197af8": "루틴 및 자동화",
+  "bfd4c8c957ad5cbe": "예약된 루틴",
+  "464ec999b94c933b": [
+    "Total runs (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " scheduled)"
+  ],
+  "69da5f647385c909": "Total routine runs",
+  "800b16717e221ac0": "예약된 루틴이 반복 작업을 자동으로 처리했습니다.",
+  "adb9ced463743974": "반복되는 브리핑과 점검을 자동화하려면 봇 루틴을 예약하세요.",
+  "c0cd7a340f76bcb6": "일일 리듬",
+  "01c1bdbdb4425461": "피크 시간대",
+  "c8009d75da207653": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "% weekend"
   ],
   "ec5896027826a0c4": "내 빌더 프로필",
+  "c8c95697eec9d03d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tokens · ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "b438bb1f5bcee614": "카드 다운로드 (PNG)",
   "8dd9d6a52f3dd876": "다시 재생",
   "aa39c8d4b0caedfb": "이전",
@@ -22580,6 +22710,8 @@
   "b5134688112a377f": "Review the current UI flow I share with you and give concrete, high-impact visual and ergonomic improvements.",
   "b515eb25220c6468": "Dismiss reply",
   "cc059f86f0920d11": "공유",
+  "47d5a163840cae41": "Unable to open new tab",
+  "d199096e6b70d1d8": "Could not close browser tab",
   "b51f8e52b9ae1673": "Any chat",
   "b522a0f7e58274df": [
     "이 앱과 ",
@@ -22698,6 +22830,12 @@
   "b628586cd575faab": [["terminal"], " 닫기"],
   "b62fb1454a000d47": "데스크톱의 단축키 설정 파일을 사용하세요. Omarchy에서는 기본 파일이 아닌 자체 바인딩 파일을 사용하세요.",
   "b631be0c2ffbb850": "Add browser note",
+  "76f9722c02212ce5": "Jot a page note or describe an element change…",
+  "9cad427f45056802": "Cancel picking page element",
+  "d51104aff41e5a62": "Pick page element",
+  "c8ee810d0db8cb89": "Pick a DOM element on this page",
+  "f6b4c3315f066d99": "Toggle DOM anchor details",
+  "75e07f8464c0be8a": "Anchor to CSS selector or element text",
   "b6363a52eb8619d8": "봇",
   "b643a6ad9466a0f3": "모든 역할",
   "b6475c221b0fa725": "강조 색상 변경",
@@ -24304,6 +24442,8 @@
   ],
   "c45431083208136c": ["지금 ", ["title"], " 실행"],
   "c45458479459e3f9": "채팅",
+  "6e6ab19dcca1f4e4": "Picking…",
+  "40cb01930918647b": "Pick",
   "5b5057b6c32c2ab2": "Client browser hub",
   "c45575c537bfaa12": ["업데이트 다운로드 중(", ["percent"], "%)"],
   "c459cc9399f5b0c1": "이 봇에 사용할 폴더를 이 컴퓨터에서 선택하세요.",
@@ -25034,6 +25174,10 @@
   "ca3a38f8ea7c373f": "이제 밝은 테마로 사용됩니다.",
   "ca3ec4185289d526": "브라우저 요청에 응답할 수 없습니다",
   "ca484df60f14fa3b": "메모 삭제",
+  "57c086e442054d04": "Return browser to dock",
+  "19f76aafac4d9919": "Open browser tabs",
+  "d3525873a1d4f72a": "New tab",
+  "437b7ec16dbdbd42": "Open new browser tab",
   "ca4a81232e0343af": "사이드 채팅 메시지를 보낼 수 없습니다.",
   "ca4dc1db4f3dd0f0": "메모리를 저장할 수 없어요.",
   "ca4e3950ab38133b": "가로(오른쪽)",

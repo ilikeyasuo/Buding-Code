@@ -29235,11 +29235,20 @@
   "ebfca999bd7b7081": "Inizi presto e rilasci prima che la giornata entri nel vivo.",
   "85a21f13ea5fa679": "I fine settimana sono il momento in cui le tue idee migliori prendono vita.",
   "cc4a127270e69445": "Sessioni quotidiane costanti fanno avanzare il tuo spazio di lavoro.",
+  "116c62eb6b5d6676": "OpenBot Wrapped",
   "6d2537bcb225589c": "Conversazioni",
   "9064e4d7d19a2d66": "Giorni attivi",
   "48030b6fcc6c490d": "Serie più lunga",
   "891e8f277ee11d1c": "Ora di punta",
+  "c2e3e73f430f87a3": "Est. usage",
   "b4accda257d16fd1": "Bot principale",
+  "a6d33cb1253afcc8": "Top model",
+  "8587ab7595f005a8": ["OpenBot Wrapped: ", ["label"]],
+  "20d2559c5d779ea6": [["count"], " archived"],
+  "1de679e75b97f2ff": [["user"], " sent"],
+  "4bdbb8d2beb5ee71": [["assistant"], " received"],
+  "e4a5ec7649da7784": "Est. tokens",
+  "a31e6818fdad9a08": "Est. cost",
   "b55e48ef6a30268c": "Riepilogo copiato",
   "430317a21ae3d67c": "Diapositive riepilogo",
   "94cbe8133dc9c235": "update Bud Code on that machine",
@@ -31043,8 +31052,15 @@
   "e4b6bd80ab994f6e": "Could not send the recorded task.",
   "e62918daaf1d2d13": "Browser page notes",
   "5067196c8c12414c": ["Insert note ", ["number"], " into prompt"],
+  "5cea109468259e81": ["Jump to anchored element for note ", ["number"]],
+  "f4f2fd3e0c4bbb7f": ["Jump to ", ["target"]],
+  "0a09900dc627a0a8": "Jump to anchored element",
   "554ee751adf634f0": ["Rimuovi la nota ", ["number"]],
   "ca484df60f14fa3b": "Rimuovi nota",
+  "57c086e442054d04": "Return browser to dock",
+  "19f76aafac4d9919": "Open browser tabs",
+  "d3525873a1d4f72a": "New tab",
+  "437b7ec16dbdbd42": "Open new browser tab",
   "404441ee835dacf1": "Could not steer queued message",
   "4fb2612d7b539d95": "Impossibile riprendere la coda",
   "b6bbcde681231d80": "Impossibile aggiornare il messaggio in coda",
@@ -31067,10 +31083,15 @@
   "b68dc15c45b968f1": [["name"], " needs approval"],
   "b515eb25220c6468": "Dismiss reply",
   "cc059f86f0920d11": "Condiviso",
+  "47d5a163840cae41": "Unable to open new tab",
+  "d199096e6b70d1d8": "Could not close browser tab",
   "eaf7ad77a97794b3": "Could not hand control back to the bot",
   "3aff0055a8eac6e3": "Enter a valid web address",
   "84503ec408468440": "Unable to open address",
   "2de33d6935738c2d": "Could not stop the bot",
+  "b0d1fcf61072bde9": "Live element picker unavailable; enter a selector or anchor text instead.",
+  "d53e27badff6d317": "Pinned element note",
+  "f29f31fc7e6b2403": ["Focused page for ", ["target"]],
   "f1abb30c934f1a78": "Choose a model for this bot in Settings first.",
   "6d8b23c84b7f785b": "Impossibile eseguire l'elemento in coda come attività separata",
   "4cf2d29b82f42352": "Messaggio in coda avviato come attività indipendente",
@@ -31081,8 +31102,17 @@
   "cefeebfe7a892baa": "Go",
   "ceae915c78ead873": "Cancel URL",
   "b631be0c2ffbb850": "Add browser note",
-  "ac56c1b4f7e61672": "Jot a page note or paste selected text…",
+  "76f9722c02212ce5": "Jot a page note or describe an element change…",
+  "9cad427f45056802": "Cancel picking page element",
+  "d51104aff41e5a62": "Pick page element",
+  "c8ee810d0db8cb89": "Pick a DOM element on this page",
+  "f6b4c3315f066d99": "Toggle DOM anchor details",
+  "75e07f8464c0be8a": "Anchor to CSS selector or element text",
   "a9d053312fc7f04f": "Close notes",
+  "427017c6b767ad77": "CSS selector",
+  "f14dfe28d937977d": "CSS selector (e.g. #submit-btn)",
+  "91f7b4c1f181c0e0": "Element text or label",
+  "a3701804f4e23e1d": "Anchor text or component label",
   "d8f3b79d0c00079d": "Menziona un agente",
   "7a80954cad21c86c": "Inserisci una skill",
   "99584b245039300c": "Switch bot",
@@ -31113,6 +31143,9 @@
   "4cf58d36e36b2581": "Teach browser task",
   "517ebc1ad6ccd22d": "Take over browser",
   "9ec5491a7aebd329": "Hand back control",
+  "bc0cfea7e544f6fd": "Window",
+  "81dc96691d5bf8d5": "PiP",
+  "d495131b0b6d3bb1": "Dock",
   "2c741249ed762bea": "La coda è in pausa finché non viene ripresa",
   "5fc06d5a0337a21f": [
     "+",
@@ -31128,6 +31161,8 @@
   "74a70575448e22cd": "Risposta",
   "2c463d7891ccc297": "ti ha risposto",
   "c45458479459e3f9": "Chat",
+  "6e6ab19dcca1f4e4": "Picking…",
+  "40cb01930918647b": "Pick",
   "5b5057b6c32c2ab2": "Hub browser client",
   "41c05bb6526d8619": "Teaching",
   "d0336569c0f2b480": "Takeover",
@@ -31314,6 +31349,19 @@
   "6062f8264b130e55": "Metti in pausa riepilogo",
   "9b6e369e15bd4986": "Riproduci riepilogo",
   "3aa3c54ca2dbdbe7": "Chiudi riepilogo",
+  "8b339f5a3c1583a8": "42-day activity calendar heatmap",
+  "f335d234026a740b": [["date"], ": ", ["count"], " messages"],
+  "59265b6d803ac9f1": [["date"], ": ", ["count"], " conversations"],
+  "de35670b946e3b7a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " msg"],
+        "other": [["count"], " msgs"]
+      }
+    ]
+  ],
   "994985765c9d39a5": [
     [
       "count",
@@ -31324,10 +31372,24 @@
       }
     ]
   ],
+  "cafa73502ce09dbd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " turn"],
+        "other": [["count"], " turns"]
+      }
+    ]
+  ],
+  "c84ea6c149d1c962": "24-hour activity distribution",
+  "2606dbf21e54ebdf": [["hour"], ": ", ["count"], " events"],
   "9ff731691cdd0dcd": [["count"], " spazi di lavoro"],
   "56a3e6d694022790": "Riepilogo Wrapped",
   "652dd26131a8f36c": "View recap",
   "253c793efb8d9502": "Momenti salienti dello spazio di lavoro",
+  "5cbcde5782c228ed": "Syncing full history…",
+  "7ed9b4ec58025b83": "Local snapshot",
   "18cc228cc50b9e7c": "Il tuo OpenBot Wrapped è pronto.",
   "a2b7e3caa72edc9a": [
     "Un'istantanea di come tu e i tuoi bot avete lavorato insieme tra",
@@ -31349,9 +31411,55 @@
     },
     " conversazioni."
   ],
+  "32e4cd2b6f010f44": [
+    "Conversations (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " archived)"
+  ],
+  "51b2f0f0ef52e27b": "Total conversations",
+  "94894b3ea0f772e6": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sent ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "replies"
+  ],
+  "3d40e9b49cf7f32a": "Active bots",
   "39d8d12b8fc6218e": "Slancio e serie consecutiva",
   "ff31b8b586635648": "Giorni attivi",
   "eee0e51fbb8ceff7": "Serie più lunga",
+  "be28d6d5d1a288d5": "Last 42 days activity",
+  "9b23ea32db40ee68": [
+    "Peak: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "af7686ca383e335e": [
+    "Your busiest day was ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " with",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " messages."
+  ],
   "fc13de92225b3a08": [
     "Il tuo giorno più intenso è stato ",
     {
@@ -31368,21 +31476,58 @@
   ],
   "d10bc0daa4bbd5f2": "Bot principali",
   "a5943cc09045da0d": "Inizia a chattare con un bot per creare i momenti salienti della tua squadra.",
-  "267a3aadea197af8": "Routine e automazione",
-  "bfd4c8c957ad5cbe": "Routine pianificate",
-  "f3c5db7ba9149f4b": "Esecuzioni negli ultimi 42 giorni",
-  "800b16717e221ac0": "Le tue routine pianificate hanno gestito automaticamente il lavoro ricorrente.",
-  "adb9ced463743974": "Pianifica una routine di un bot per automatizzare riepiloghi e controlli ricorrenti.",
-  "c0cd7a340f76bcb6": "Ritmo quotidiano",
-  "01c1bdbdb4425461": "Ora di punta",
-  "f1a81a35d2b8779f": [
+  "1eecaf12797a8663": "Top models & usage",
+  "1224f447989aa42f": [
+    "Est. tokens (",
     {
       "i": 1,
       "v": "v"
     },
-    "% dell'attività si è svolta nel fine settimana"
+    " in ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " out)"
+  ],
+  "6fe145c69e2178ba": "Estimated tokens",
+  "8a5c5e5b271858ad": "Estimated API equivalent",
+  "babd11f08d072e3a": "Model breakdown appears once your server records completed turns.",
+  "267a3aadea197af8": "Routine e automazione",
+  "bfd4c8c957ad5cbe": "Routine pianificate",
+  "464ec999b94c933b": [
+    "Total runs (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " scheduled)"
+  ],
+  "69da5f647385c909": "Total routine runs",
+  "800b16717e221ac0": "Le tue routine pianificate hanno gestito automaticamente il lavoro ricorrente.",
+  "adb9ced463743974": "Pianifica una routine di un bot per automatizzare riepiloghi e controlli ricorrenti.",
+  "c0cd7a340f76bcb6": "Ritmo quotidiano",
+  "01c1bdbdb4425461": "Ora di punta",
+  "c8009d75da207653": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "% weekend"
   ],
   "ec5896027826a0c4": "Il tuo profilo di costruttore",
+  "c8c95697eec9d03d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tokens · ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "b438bb1f5bcee614": "Scarica scheda (PNG)",
   "8dd9d6a52f3dd876": "Riproduci",
   "aa39c8d4b0caedfb": "Precedente",
