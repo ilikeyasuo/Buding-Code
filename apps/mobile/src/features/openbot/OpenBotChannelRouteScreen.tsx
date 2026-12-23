@@ -67,7 +67,7 @@ import { cn } from "../../lib/cn";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
-import { openbotChannelMessageMark, serverEnvironment } from "../../state/server";
+import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
@@ -231,8 +231,10 @@ function ChannelView(props: {
   const restoreChannel = useAtomCommand(serverEnvironment.restoreOpenBotChannel, {
     reportFailure: false,
   });
-  const canMarkMessage = useAtomValue(openbotChannelMessageMark.permissionAtom(environmentId));
-  const markMessage = useAtomCommand(openbotChannelMessageMark, {
+  const canMarkMessage = useAtomValue(
+    serverEnvironment.openbotChannelMessageMark.permissionAtom(environmentId),
+  );
+  const markMessage = useAtomCommand(serverEnvironment.openbotChannelMessageMark, {
     reportFailure: false,
   });
   const [pinOverrides, setPinOverrides] = useState<Readonly<Record<string, boolean>>>({});

@@ -1,3 +1,4 @@
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -1098,6 +1099,10 @@ export class WatchRelayService {
     );
   });
 }
+
+export class WatchRelay extends Context.Service<WatchRelay, WatchRelayService>()(
+  "t3/openbot/watchRelay",
+) {}
 
 export function fittedWatchReply({ result, snapshot }: WatchCommandReply): string {
   const fits = (text: string) => Buffer.byteLength(text) <= REPLY_PLAINTEXT_LIMIT;

@@ -455,8 +455,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " file"],
-        "other": [["count"], " files"]
+        "other": [["count"], " ไฟล์"]
       }
     ]
   ],
@@ -3697,8 +3696,7 @@
       "count",
       "plural",
       {
-        "one": ["Ran ", ["count"], " subagent"],
-        "other": ["Ran ", ["count"], " subagents"]
+        "other": ["เรียกใช้เอเจนต์ย่อย ", ["count"], " ตัวแล้ว"]
       }
     ]
   ],
@@ -3730,8 +3728,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " agent"],
-        "other": [["count"], " agents"]
+        "other": ["เอเจนต์ ", ["count"], " ตัว"]
       }
     ]
   ],
@@ -3882,8 +3879,7 @@
       "count",
       "plural",
       {
-        "one": ["In ", ["count"], " day"],
-        "other": ["In ", ["count"], " days"]
+        "other": ["อีก ", ["count"], " วัน"]
       }
     ]
   ],
@@ -6078,7 +6074,7 @@
   "a375dcd0b23c850d": "ตัวอย่าง",
   "639d6c8b50689635": "Sign in to publish",
   "5b4feb1a6af8c30b": "Share bot template",
-  "57629090874b4793": "Publish bot",
+  "57629090874b4793": "เผยแพร่เอเจนต์",
   "b2aa646752352f2a": "Publish skill",
   "8812395f356e709c": "My submissions",
   "505a2a9deaa8fa0e": "ออกจากระบบ",
@@ -6105,7 +6101,7 @@
   "ec5e89ce54bc1048": "สร้างลิงก์",
   "f39019c025583c31": "Disable link",
   "af425b7f9e0f07a5": "Link disabled",
-  "04ec3abe9a3aecbc": "No bots yet.",
+  "04ec3abe9a3aecbc": "ยังไม่มีเอเจนต์",
   "960ac1bb1f9b035c": "Show creator avatar",
   "1b51b0d5fb00f898": "Submit for review",
   "c218961925d6ad06": "Update listing",
@@ -6261,7 +6257,7 @@
   "4ad396c1741fd7f7": "Could not load shared tables.",
   "4e77a791f498336b": "Delete this table for all bots? Its records cannot be recovered.",
   "371750b33315304c": "Created outside OpenBot",
-  "fa515a3ba6937a6b": "Removed bot",
+  "fa515a3ba6937a6b": "เอเจนต์ที่ถูกนำออก",
   "30dff16cc57dbab3": "ไม่ได้นับ",
   "34bec743b7d29705": ["Rows: ", ["count"]],
   "b2e8bac679effe49": "Check the workflow fields before saving.",
@@ -6276,7 +6272,7 @@
   "f2c8036de4781c28": "Input text",
   "95a0fc5c1272c09b": "Image input",
   "c64ab020a8d1c210": "โมเดล",
-  "fdb07d6509f37d90": "Bot",
+  "fdb07d6509f37d90": "เอเจนต์",
   "34c86ac495f1085d": "Generate image",
   "958808de8f268045": "Generate video",
   "365ff741c462662c": "เงื่อนไข",
@@ -7017,6 +7013,7 @@
   "d70378e0bd2aee00": "Describe the bot or a change to its profile",
   "47c9b0e8048ab70d": "กำลังสร้าง…",
   "31d2c07c6bd441ec": "Generate",
+  "aad812845af995e2": "สีรูปโปรไฟล์อัตโนมัติ",
   "a20f7876866f2ef5": "Such as Commander",
   "172681c538e59755": "Such as Lead, or Designer",
   "c4b02ba7dfc9506e": "File access",
@@ -7024,7 +7021,7 @@
   "70df7a4160eeddb1": "Concurrent tasks",
   "25da44c408116be8": "Loading duties…",
   "eec40ae9cb265eb9": "What this bot is responsible for and how it works",
-  "22bce906cfb793b2": "New bot",
+  "22bce906cfb793b2": "เอเจนต์ใหม่",
   "f2e505be20625869": "Pick what the bot runs on, then who it is. It gets its own project, and its duties go into the rules file there.",
   "1b623443ebf74d30": "ผู้ให้บริการ",
   "e408c57aea8cdeb9": "ข้อมูลประจำตัว",
@@ -7032,6 +7029,8 @@
   "9e95e9450d526767": "Generate profile",
   "97585565390197f6": "ทิ้ง",
   "e321d312eb7386a8": "Apply",
+  "cd0ed9dc381d7994": "สีรูปโปรไฟล์",
+  "5722a08edf8eb345": "Shuffle look",
   "4614a422f1430cd7": "ชื่อ",
   "d3f299150f9ea6cd": "Title (optional)",
   "f29b8cf26643d79d": "File access",
@@ -7042,6 +7041,8 @@
   "62f8a7774dc1ffb7": "เข้าคิว",
   "c711b55bc1500f08": "ปรับทิศทาง",
   "59c944666b047816": "Concurrent tasks",
+  "07f93b65b4ad24e0": "การตอบรับด่วน",
+  "f5835ad25e81d75c": "Send a brief reply before starting longer tasks.",
   "b5e56ec9bff7b06b": "Duties (optional)",
   "334129c2b172c856": "Duties",
   "7dd2c4ea72caa4b3": "The duties changed on disk after you opened them. Reload to see the new version; your edits here will be replaced.",
@@ -7067,7 +7068,7 @@
   "caba814f204b40ac": "แชร์การ์ด",
   "c8e5d8e9e51be6fb": "โหลดใหม่",
   "9eb2dbf6073def42": "บันทึก",
-  "9158eae47c21b730": "Bot model",
+  "9158eae47c21b730": "โมเดลของเอเจนต์",
   "1dda972c142bfa0a": "Bot permissions",
   "9c61fea13eda3101": "โมเดลสำรองตามลำดับ",
   "09963a9bb5939b3c": ["ย้าย ", ["model"], " ขึ้น"],
@@ -8612,8 +8613,7 @@
       "count",
       "plural",
       {
-        "one": ["Show ", ["count"], " more"],
-        "other": ["Show ", ["count"], " more"]
+        "other": ["แสดงเพิ่มอีก ", ["count"], " รายการ"]
       }
     ]
   ],
@@ -9898,6 +9898,12 @@
   "c60e1bdea6022614": "This commit is not in the thread's workspace",
   "a480b18658a30b68": "Open link",
   "012159ac7b90ba7c": "Unable to open pull request link",
+  "a4ac071959ee3a5d": "Enter an http:// or https:// address.",
+  "cc535a20dac503be": "ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์เสียง",
+  "a1e78cf301e4cfbf": "The server rejected the API key.",
+  "6616248db22e136e": ["Server returned HTTP ", ["status"], "."],
+  "bd0fce9b8ac2e7a2": "The server did not return a valid OpenAI /models response.",
+  "1bd601f930f97bbd": "The server did not return an OpenAI-compatible model list.",
   "de1be67854b45646": "Invalid keybinding.",
   "d8c1d99f74954d77": "No environment is selected.",
   "68a71b09cb86bb87": "This connection cannot restart the resource monitor.",
@@ -10209,15 +10215,17 @@
   "3bbae7c96b6cbfc3": "Open app",
   "c844eb016d679bd5": "Recommended starter role",
   "a9a6ea214b2359e3": ["Avatar color ", ["hue"]],
+  "bb7eb171a942295d": "สไตล์รูปโปรไฟล์",
+  "5a5a187427b8b97c": ["Avatar look ", ["number"]],
   "98cbc71ce34336b7": "AI Engineering Team",
   "1199d0092fe2822a": "Create your first engineering bot",
-  "0560ebfc532595a2": "Start with Boss A to oversee your projects and spin up dedicated role teams in one sentence, or pick any standard engineering role below.",
+  "093dcd810942b8d4": "Start with Boss A to oversee your projects and spin up dedicated role teams in one sentence, pick a standard role, generate a custom profile, or install a template.",
   "11abf926b7c35e41": "ภายหลัง",
   "20e561260f09cc77": "Recommended first bot",
-  "887533af27cca2e5": "Customize this bot",
   "2d28790771f36fef": "Role / Title",
   "7c77b90fb24cd359": "Duties & positioning",
   "61935307ef253604": "Provider & model",
+  "e7a7efd95d26388c": "More options & templates",
   "de84be355ce72cba": "Tip: Bind any code repository folder to a bot or channel later, or ask Boss A to create project-specific bots for you.",
   "a9259586993dea80": "กำลังสร้าง…",
   "82e6884932985a0f": "Create & start chatting",
@@ -10394,7 +10402,7 @@
   "50772f24fbbd54f3": "Agent task threads",
   "c0beb9666d3afffb": "Isolated task threads that bots can run, branch, close, and reopen.",
   "aaefa2f82e9c2a0b": "New task thread",
-  "4eb9f15722252eaf": "Bot",
+  "4eb9f15722252eaf": "เอเจนต์",
   "3ac8ed47fe50bd34": "ตำแหน่ง",
   "87d0b7005cf0bc62": "Brief",
   "bba1e3a22505b87f": "กำลังเริ่ม…",
@@ -10417,7 +10425,7 @@
   "64058c02cf535ed5": "Edit bot picture",
   "23a19154d8b09d0f": "Picture to upload",
   "02f9269b75a70abc": "Pick a color automatically",
-  "acad014b87311033": "Bot color",
+  "acad014b87311033": "สีของเอเจนต์",
   "696323813e02e99f": "Bot picture",
   "58c9024be4791706": "รูปภาพ",
   "111a44209dc6e701": "นำออก",
@@ -10434,6 +10442,7 @@
   "420495e182c8f41c": ["ส่งข้อความถึง ", ["name"]],
   "dd01bbc535f0b6b5": "Message the channel",
   "0eb20c05c6f7254f": "The attachment limit has been reached.",
+  "faec8c5ff1bb03fb": [["name"], " จะอ่านเป็นลำดับถัดไป"],
   "ca7e30012550b7d2": "Some files did not upload. Remove them or try again.",
   "4a20e3b98c16ea3a": "Quick mention members",
   "7cbb077c92b90863": "สมาชิก",
@@ -10602,6 +10611,13 @@
   "f496641e7abe6fb8": "สมาชิกจะเก็บสรุปสั้น ๆ ของเซสชันในช่องไว้ และใช้โทเค็นน้อยลง",
   "1f81b80589b95565": "กะทัดรัด",
   "94f0d4533d1a0495": "ลบประวัติ",
+  "3a83252c7af324c9": "Workspace & history",
+  "e1e4c7a861da1791": "Agent files",
+  "31db1a62ae4d95ce": "การใช้งานของเอเจนต์",
+  "da9ea5b042584463": "แชทใหม่",
+  "2903564c33ac34c2": "Start a fresh direct conversation with this bot.",
+  "3eec3798c0a6e6a1": "Delete chat history",
+  "3f7eab9720795e93": "Permanently delete direct chat threads with this bot.",
   "2bd31b162944ceff": "ข้อความจะถูกลบ และสมาชิกจะลืมข้อความเหล่านั้น การตั้งค่าช่องยังคงอยู่",
   "aba29e77e52bca46": "ลบ",
   "5ca392122b48c63c": "The channel request failed.",
@@ -10611,7 +10627,7 @@
   "0d71df2d961315dc": "Could not restore the channel.",
   "bea9a45c257fabb8": ["Delete ", ["channel"], " for good?"],
   "a854436f4b1218a1": "Its messages and files are removed. This cannot be undone.",
-  "698df94cfb830a1c": "Search bots",
+  "698df94cfb830a1c": "ค้นหาเอเจนต์",
   "c5820a8cd7fc036d": ["ตั้ง ", ["bot"], " เป็นหัวหน้าช่อง"],
   "6abf72bd727cb146": ["นำสมาชิกที่ใช้งานไม่ได้ ", ["id"], " ออก"],
   "ed21facd2c9b0c79": ["Could not create ", ["channel"]],
@@ -10619,7 +10635,7 @@
   "0b869980710bb1a4": "What this channel does",
   "588ae24f67093691": "What work is this channel responsible for?",
   "176be416c92fe762": "Create a bot first, then add it to this channel.",
-  "f90519fa51a7a99c": "No bots match.",
+  "f90519fa51a7a99c": "ไม่มีเอเจนต์ที่ตรงกัน",
   "d0c6c080016dc88e": "Make lead",
   "1c1c333811535500": [
     "สมาชิกที่ใช้งานไม่ได้ ",
@@ -10704,6 +10720,8 @@
   "d95bb1cd5cdf67d8": "ไม่พบ",
   "bc5eccb4be5b63b1": "เพิ่มโฟลเดอร์…",
   "3f537679641bdb86": "A lasting fact or preference",
+  "b8b18e8a40fd1eb5": "Delete this memory?",
+  "7521e7f0afa38f9a": "This permanently removes it from what the channel's bots remember.",
   "ea49315a6c681cb1": "แก้ไขความจำ",
   "8e2785d461b8e26c": "อัปเดตความจำไม่สำเร็จ",
   "4828e3bbefa21cf6": "ลบความจำ",
@@ -10787,13 +10805,16 @@
   "0f2b30ac22430332": "Could not load older messages.",
   "94dc4dac6881e65d": "การดำเนินการของช่องล้มเหลว",
   "80fadefb65d2df0a": "ลบข้อความนี้ไหม",
-  "f16cb3ad6e902577": "This removes the message for everyone in this chat. Bots can still remember it.",
+  "f16cb3ad6e902577": "การดำเนินการนี้จะนำข้อความออกสำหรับทุกคนในแชทนี้ เอเจนต์อาจยังจำข้อความได้",
   "0fe1cfb96a11ca50": "Could not delete the message.",
   "22f83735edef37b5": "ยกเลิกงาน",
   "69c857cd8305d51b": "ไม่สามารถทำงานที่ยกเลิกแล้วต่อได้",
   "bb01141792e41958": "Could not load the cited response",
   "9589508432b3f913": "Click the citation to try again.",
   "19eaab0f8c742cb5": "The cited response is unavailable",
+  "f1a0f719c6088eb2": "Could not mark channel unread.",
+  "2588317163157e31": "Marked unread from here",
+  "77b9656f19e681d1": "Could not unpin message",
   "1f01d6c6c8e2bcd9": "จำกัดการใช้งาน",
   "09b358b42189e2a1": "ขีดจำกัดจะรีเซ็ตเร็ว ๆ นี้",
   "93de370be765741c": ["รีเซ็ตใน ", ["minutes"], " นาที"],
@@ -10891,6 +10912,7 @@
   "5608a94dd87ebbae": "เขียวมะนาว",
   "4765c26f3c0df655": "เขียว",
   "05e5b4120243a243": "ฟ้าอมเขียว",
+  "4d86edd4ce20df89": "Sky",
   "1cc0f3ddca490b5f": "น้ำเงิน",
   "d1d0ebcf77183062": "คราม",
   "f08ca0f6d84097e7": "ม่วง",
@@ -11115,6 +11137,8 @@
   "504941e50227c79e": "Choose what happens when a member hits a temporary error or rate limit.",
   "f5675ef3d7fcbe89": "ลองใหม่ได้สูงสุด 3 ครั้ง หากรอบนั้นมีค่าใช้จ่ายเกิน 0.25 ดอลลาร์สหรัฐ จะลองใหม่เพียง 1 ครั้ง",
   "533ff8a6e3ee0bee": "ลบช่อง",
+  "cd26e56b917ea604": "Could not pin message",
+  "afc7eb155127d621": "Could not update reaction",
   "9a726dafca1759f6": "ตอบกลับ",
   "7975d309d3daa6cb": "คัดลอกข้อความ",
   "75c0543706408a8c": ["Jump to ", ["name"], " DM"],
@@ -11189,13 +11213,14 @@
   "d8f8fde996b4c7d8": "Filter by type",
   "cc61c0e08d01bcfe": "ทั้งหมด",
   "223a9b95ce7ee2c5": "DMs",
+  "e05207c654cce497": "Actions & settings",
   "189f0ba3e3edc4ca": "ผลการค้นหา",
   "923f23c203c37117": "งาน",
   "940fc4e093a5a0ff": "กำหนดการและงานประจำ",
   "ca31a524af20ad2e": "Scheduled",
   "f9e428e31276a07a": "DM",
   "d05f56d2129e990b": "ค้นหา",
-  "d5b1363fe2637879": "All bots",
+  "d5b1363fe2637879": "ทุกเอเจนต์",
   "86ae93641ba184ad": [
     {
       "i": 1,
@@ -11331,7 +11356,7 @@
   "22d752c6b70193fb": ["Please complete required field: ", ["field"]],
   "f6e8b882de9f9541": "Could not respond to the confirmation request",
   "6692a969ad185d9e": "Could not dismiss the confirmation request",
-  "eb84517c95dccad2": "Submit",
+  "eb84517c95dccad2": "ส่ง",
   "9d40801e3afcf685": "Choose an option…",
   "4f15034231f60427": "Additional note",
   "6a36e6548acb2f6e": "Optional note for the bot…",
@@ -11348,6 +11373,13 @@
     " min"
   ],
   "a87212dee280b4c9": "ไม่มี",
+  "978d4257c3d14a12": "เสียง",
+  "16451f21e0ce7025": "เสียงสด",
+  "5bce8fc948685fcf": "ผู้หญิง",
+  "dfb6d7d45e94a5af": "ผู้ชาย",
+  "c18895a15ac8a37f": "อื่น ๆ",
+  "654613856af6ebe1": "Spoken voice",
+  "3d4c86637adf73f6": "Live voice is used for realtime voice calls; spoken voice is used when reading replies aloud.",
   "e33c5f2cf62cd08d": "ยืนยันการดำเนินการที่ไม่สามารถย้อนกลับได้",
   "38f2855958b3a8d0": [
     "ยืนยัน ",
@@ -11415,21 +11447,23 @@
   "ce2d3ac4fec5745e": "Filter pinned messages",
   "dfcaa7a8efd41b6e": "คุณ",
   "c13eacff748c818e": "Unpin message",
-  "acfae34d2d76f6db": "Could not send to channel.",
-  "351bf45b726bf328": ["Sent to #", ["channel"]],
   "0086d5dbd3e3ee47": "Filter channels…",
   "e8cbe68e1144872a": "Filter channels",
   "44f956b7725c7ca6": "เลือกช่อง",
+  "aeabd9980437ebba": "Choose an active channel to add this message to its draft and review before sending.",
   "a7aa26cfc1d67279": "การเรียนรู้สกิล",
   "f574e91662aef3a8": "ปฏิเสธ",
   "a15041b8f737f1c4": "ยอมรับ",
   "b72fabac88ade055": "Reactions",
   "bca36e6e774eab9d": ["Remove ", ["emoji"], " reaction"],
+  "300110e27c2c9aab": ["Add ", ["emoji"], " reaction"],
   "8748c5d75a58f27c": ["แสดงรีแอคชันด้วย ", ["emoji"]],
+  "ea708118b1923131": "More message actions",
   "27d880a68d6d9b4c": [["emoji"], " reaction, ", ["count"]],
   "c19573a778c08654": [["emoji"], " reaction"],
   "dfefe3a51152149d": "ส่งไปยังช่อง",
   "e7f022b49476cf3f": "Pin message",
+  "e39e1641c0526f25": "Mark unread from here",
   "9fe72a0837681781": "React to message",
   "a30c0c3311abd999": "ข้อความที่ปักหมุด",
   "edc49e42e6e68c6f": "Current chat",
@@ -11438,17 +11472,14 @@
   "0b5d01bfca87dde8": "ไม่มีข้อความที่ปักหมุด",
   "1667a3e063755055": "Pin important messages to find them quickly here.",
   "b31682d3c780ef48": "ส่งไปยังช่อง",
-  "fce3a4516f2422d2": "Choose an active channel to post this message to.",
+  "bd6ccbea3097227f": "ลบข้อความ",
   "381c19b5c4d4dffa": "No matching channels.",
-  "f877eac37d144c9b": [
-    "Send to #",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "0d00a8b718362990": "Open in channel",
   "b67dfd6af7548dc9": "ปักหมุดแล้ว",
   "36d82540f878c3ab": "React to message",
+  "351e5f2bd70acb68": "Unpin message",
+  "3687b31d1eb78530": "Pin message",
+  "754d86e69b0674a2": "Mark unread from here",
   "3b62e2370bc1961b": "ไม่สามารถปฏิเสธคำขออุปกรณ์มือถือได้",
   "3728777ca8964599": "โอน NEAR",
   "679c8a4dc5a54f4a": "เรียกสัญญาอัจฉริยะ",
@@ -11882,8 +11913,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " account"],
-        "other": [["count"], " accounts"]
+        "other": [["count"], " บัญชี"]
       }
     ]
   ],
@@ -12275,8 +12305,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " model"],
-        "other": [["count"], " models"]
+        "other": [["count"], " โมเดล"]
       }
     ]
   ],
@@ -12292,6 +12321,7 @@
   "81665d075454d4f3": [["label"], ": Limited."],
   "c4c0a9a5a182aa6b": [["label"], ": Not ready."],
   "c77fb2068a5a56ec": "ผู้ให้บริการ",
+  "dd0b74813807f062": "Tools & plugins",
   "df0b1926f0b24578": "เพิ่มผู้ให้บริการ",
   "3b205a1c17c06fbd": "รายการโปรด",
   "1a0c999db1e9896a": "เพิ่มผู้ให้บริการ",
@@ -12632,8 +12662,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " comment"],
-        "other": [["count"], " comments"]
+        "other": [["count"], " ความคิดเห็น"]
       }
     ]
   ],
@@ -14532,6 +14561,8 @@
   "2610f6db57c5e312": [["projectName"], " ไฟล์"],
   "bb60a3700a8053c6": "More matches available. Refine your search.",
   "ffe1f2305d0a274d": "กำลังโหลดไฟล์…",
+  "f1278a1014c7f2c9": "No files recorded for this bot yet.",
+  "7de5fd46f39c7a7a": "Open Library",
   "723d88a5fa7e2fdd": "No matching files.",
   "4f35510f82831e79": "File explorer",
   "6e121d73fc197357": "Resize file explorer",
@@ -15373,8 +15404,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " folder"],
-        "other": [["count"], " folders"]
+        "other": [["count"], " โฟลเดอร์"]
       }
     ]
   ],
@@ -16748,8 +16778,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " selected"],
-        "other": [["count"], " selected"]
+        "other": ["เลือกแล้ว ", ["count"], " รายการ"]
       }
     ]
   ],
@@ -17607,8 +17636,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " failed"],
-        "other": [["count"], " failed"]
+        "other": ["ล้มเหลว ", ["count"]]
       }
     ]
   ],
@@ -17627,8 +17655,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " running"],
-        "other": [["count"], " running"]
+        "other": [["count"], " รายการกำลังรัน"]
       }
     ]
   ],
@@ -17871,6 +17898,20 @@
   "1dba319be363366f": "No results found.",
   "87cdf1594c1d940e": "กำลังค้นหา…",
   "131f2af2717d2232": "Invalid regular expression",
+  "908edc669a480ce3": "Restore the default local server? Its bots, channels, and workspace state will be reconnected.",
+  "f13868e51ad91bdc": "Default local server restored",
+  "11d14dc0cb234d7a": "Permanently discard the deleted default server backup? This cannot be undone.",
+  "50cc8a6da16131df": "Deleted server backup discarded",
+  "f5026cc87644d0e0": "Deleted default server",
+  "dccf85c4b729e211": "Restore default server",
+  "cc9d844d6d34eb55": [
+    "Local server \"",
+    ["label"],
+    "\" is retained for recovery until discarded."
+  ],
+  "40d9802bd88f555e": "Reconnect or recover the default local server on this computer.",
+  "9d81f45a6c0855db": "Restore default server",
+  "03926805511f25f2": "Your previous local server data can be restored or permanently discarded.",
   "c9da72a875e4c67b": "Clipboard API is unavailable while copying version.",
   "739ae9d3715dd287": "Failed to copy version to the clipboard.",
   "159a22a3fe191ef2": "Could not copy version",
@@ -18161,7 +18202,7 @@
   "6926af8ef81aa40a": "เดสก์ท็อป",
   "e29138233134f2b1": "มือถือ",
   "b496347fa0c25ab7": "Tablet",
-  "cf351d5d12aa11e4": "Bot",
+  "cf351d5d12aa11e4": "เอเจนต์",
   "71b051cc106b540c": [
     [
       "count",
@@ -18314,6 +18355,9 @@
   "a72ad01a6ab0217a": "Not granted",
   "fdb9ad92336452ce": "Required on host",
   "9f90d63bcad3e2a7": "จัดการ",
+  "84bf098bd648924d": "New browser tabs for this bot will use the selected profile.",
+  "4b47996e2a4d35d1": "ไดเรกทอรีทำงาน",
+  "4393212d4c86b063": "ระดับการแจ้งเตือน",
   "d9610359e93336f7": "Open System Settings",
   "8fdca2e5ce112b92": "ปฏิเสธแล้ว",
   "298ff7a5cf4e2568": "ไม่พร้อมใช้งาน",
@@ -18502,6 +18546,16 @@
   "b848773fd942cc02": "ติดตั้ง",
   "97aa58a720469371": "Plugin Store",
   "ce96fc01807cae19": "ออนไลน์",
+  "55cd2da9bf3fa299": "Waiting for setup",
+  "170a361a8cc8e2b2": "Your server is online and ready.",
+  "fde86341c4e11d25": [
+    "ลงชื่อเข้าใช้ในชื่อ ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "86a341a094d78a82": "Open workspace",
   "88516c68e8bb86e0": "ในเครื่อง",
   "26be767c8026bc9f": "Loading plugin catalog…",
   "73f9f33220dc3947": "No matching plugins in catalog.",
@@ -18529,6 +18583,19 @@
     },
     " ไฟล์"
   ],
+  "140950cce685ee2d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " files ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "62562f4d4eb18d93": "Workspace files, attachments, and generated assets owned by this bot.",
   "2641e96ead74fb75": "Synced",
   "79f21a20be761794": "Advanced: Publish HTML site manually",
   "9269b0b5b909d804": "เผยแพร่",
@@ -18747,9 +18814,149 @@
   "aa07b67c993825a5": ["Server Hermes directory (e.g. ", ["path"], ")"],
   "8fea9bb692bbf9fd": "Server Hermes directory path (e.g. ~/.hermes)",
   "6fce82061f108588": "Server Hermes directory path",
-  "8d655c20dbf6e650": "Import bots from ZIP",
+  "2b5a06d75af41a16": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " bot"],
+        "other": [["count"], " bots"]
+      }
+    ]
+  ],
+  "ec29a60886220f73": "บางรายการจะไม่ถูกย้าย",
+  "05a0804edde87489": ["A bot named ", ["name"], " already exists. The import adds another one."],
+  "306c3d28c1210384": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " โปรไฟล์"]
+      }
+    ]
+  ],
   "ab3678d86e39e8c4": "Load folder",
+  "66c8d1d5fc1fd211": [
+    "ไฟล์ส่งออกจาก ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "9f6bf6de68d5811f": [
+    "ส่งออกเมื่อ ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "22a11378278639b3": [
+    "ไฟล์ขนาด ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a41c2123dc97ffbd": "ไม่มีไฟล์ในเวิร์กสเปซ",
+  "c2ba6e3b72ee7c34": "เลือกไฟล์อื่น",
+  "7e4a8a0cf8651748": "นำเข้าเอเจนต์ที่ซ้ำกันไหม",
+  "ba549386d9e9c54d": "Duplicate bot names",
+  "826a0fbe2326e042": [
+    "These bots already exist on this server:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". The import adds a separate copy of each one with its own chats, files, and memories."
+  ],
+  "957c5b5920ad9440": [
+    "เลือกแล้ว ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " จาก ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "e714dd1d8bb01159": "ชื่อนี้ถูกใช้แล้ว",
+  "ef4d369d34cbea11": [
+    "A bot named ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " already exists. The import adds another one."
+  ],
+  "3f22c65c96ac8388": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " skills · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "routines · ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " memories"
+  ],
+  "07236ce64c0527ae": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " bots ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " routines ·",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " memories"
+  ],
+  "8cbebcc3fdf60b15": "เลือกเอเจนต์ของช่องนี้อย่างน้อยหนึ่งตัวเพื่อนำเข้าช่อง",
+  "4e75b68416a5ef3a": [
+    "นำเข้าโดยไม่มี ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "d3bca66e5698ff45": "เอเจนต์จาก Hermes Agent",
+  "0a455c965d080629": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · อ่านอย่างเดียว · ไม่คัดลอกคีย์ใน .env"
+  ],
+  "c259aa996955c3b3": "เคยนำเข้าแล้ว",
+  "ed99832c04e36829": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " มาจากโปรไฟล์นี้ แชทของเอเจนต์ยังคงอยู่"
+  ],
+  "3fd2ddb54a708147": "อัปเดต",
+  "434240a257778a79": "คงไว้",
+  "5ba49ed7d2cb986e": "Managing MCP servers requires permission to manage providers.",
   "08c9dfd4bb6997c8": "Transfer from another computer",
+  "23a07b33b327ed8b": "ใช้การโอนย้ายเพื่อย้ายเอเจนต์และการตั้งค่าไปพร้อมกัน",
   "bd42a2ce56944c8f": "สกิลที่แก้ไขแล้ว",
   "f100d1e33b2c3552": ["ตัวเลือกการอัปเดตสำหรับ ", ["name"]],
   "1e234b49b69cb36f": [
@@ -18774,6 +18981,8 @@
       }
     ]
   ],
+  "1cb2350a2e002143": "Choose bot for local skills",
+  "baf731cfc34a0987": "Add custom server",
   "b1784e1efdcd025d": [
     "Installed ",
     ["name"],
@@ -18851,11 +19060,21 @@
   ],
   "7a04eb4c480b848d": "No bots match your search.",
   "6ab05d286639293e": "กำลังติดตั้ง…",
+  "8b84cb68876a4aba": "Local skill management is not permitted on this environment.",
+  "bbfbb9c7fed3a582": "Create a bot first to manage its local skills.",
+  "7f40238dc47274cd": "Local skill library",
+  "89422c50254c0671": "Create, edit, enable, or import GitHub skills directly on your bots.",
+  "eda22e6f4c49db40": "Your local skills",
+  "03dac46bb78d0b68": "Manage installed skills, edit instructions, or import from GitHub.",
+  "7eaebd8cab888e91": "Manage local skills",
   "85401658ec61af92": "OpenBot marketplace",
-  "a23004cfa8efbdcb": "Optional: browse public skills or paste a link to install (no sign-in required).",
-  "7cd08a13c1d54cb3": "Optional: browse public bots and skills or paste a marketplace link to import (no sign-in required).",
+  "89d8ec97d63d442b": "Browse apps, public skills, and local skills, or paste a marketplace link to install.",
+  "b7fad81b354ddc3b": "Connect apps and MCP servers, browse public bots and skills, or manage local skills.",
   "2418e32afde270c2": "ยุบ",
   "3e2ce1afebf93bab": "Sign in with your OpenBot account email only if you want to publish bots/skills or import private share links.",
+  "fca9e2c114be1950": "Browse public skills",
+  "e60c3a081260e76b": "Browse public bots",
+  "a905809020b63d7a": "Account & share links",
   "034d82568e9b8fe1": "Create a bot first to install this skill.",
   "0957e27423602260": "Choose bots…",
   "c41477135392c39a": "Install on bots…",
@@ -18995,116 +19214,263 @@
   "57cc4cd019f680e1": "Local skills",
   "f542b03573fb0a55": "Save skill",
   "188008e0210539e9": "New skill",
+  "af402b44da7d1ec0": "การส่งออกไม่สำเร็จ",
+  "6fa26de99338499e": "Could not download the exported archive.",
   "2824eea2faacc6cd": "Instance archive downloaded",
-  "cd3d1f67aa9ae08e": [
+  "4467825f539ead6c": "Could not start uploading the archive.",
+  "42225626f6d8afd4": "Upload was interrupted before the file finished sending.",
+  "947977c836ace7dd": "ไม่สามารถเปิดไฟล์ได้",
+  "7b73822a7971223a": "การนำเข้าไม่สำเร็จ",
+  "46e5090a456b4dfe": [
     "Imported ",
-    ["_gt_1"],
+    ["bots"],
     " bots, ",
-    ["_gt_2"],
+    ["channels"],
     " channels, ",
-    ["_gt_3"],
+    ["workflows"],
     " workflows"
   ],
-  "1b33d3de442e60bb": ["Copied ", ["_gt_1"], " bots and ", ["_gt_2"], " channels to ", ["_gt_3"]],
+  "fc4e5caee8c78a3f": "วิธีการย้าย",
+  "4ebed9c231884820": "ตรวจสอบรายการเหล่านี้",
+  "07dc7ba7dca40ab4": "การส่งออกไม่เสร็จสมบูรณ์",
+  "16f5bad2c3259bc4": "สิ่งที่จะรวมอยู่ในไฟล์",
+  "91122cf8a1424b16": "เอเจนต์และการตั้งค่าของเอเจนต์",
+  "94d1ce06ba2b20c6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " bot"],
+        "other": [["count"], " bots"]
+      }
+    ],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " channel"],
+        "other": [["count"], " channels"]
+      }
+    ],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " workflow"],
+        "other": [["count"], " workflows"]
+      }
+    ],
+    ". Always in the file."
+  ],
+  "82a3df936f84a7e2": "ไฟล์เวิร์กสเปซ",
+  "df40b86abe7a4256": [["size"], " · Files your bots made, and the Shared folder."],
+  "d8821ce539e6075c": "Channel definitions, members, shared instructions, memories, and routines.",
+  "c60ed3264176c548": "ข้อความในช่อง",
+  "d847037dab91a4cb": "Messages and routine run history of exported channels.",
+  "4e7908fd2b66ba13": "ประวัติแชท",
+  "a045a6d62b757c2e": "Direct chats and side threads so bots can continue with context.",
+  "0e1a7bdba543f4ea": "Saved routine flows and visual workflows.",
+  "6333b9969217279d": "Sidebar layout and settings",
+  "5cd7d1b23902ebdc": "Sidebar sections, custom model providers, MCP server definitions, and shared skills.",
+  "ee6b5a13301dcf3a": "ค่ากำหนดของเซิร์ฟเวอร์",
+  "9051b68aae54e431": "Time zone, memory and skill settings, and server-level preferences.",
+  "98ac25eaa88af567": ["รวม ", ["name"]],
+  "3aafb8705da6a58a": "ไม่สามารถเปิดไฟล์",
+  "05a74ecb4c9b8fa3": "สิ่งที่อยู่ในไฟล์",
+  "b89c81e6756456f6": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["ความจำ ", ["count"], " รายการ"]
+      }
+    ]
+  ],
+  "a4ec171ab540e840": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " ช่อง"]
+      }
+    ]
+  ],
+  "f913f100bdef8a99": "การนำเข้าไม่เสร็จสมบูรณ์",
+  "6fdab1ec8c5223a1": "ก่อนเริ่มนำเข้า",
+  "bd356add4c271e20": "เอเจนต์ในไฟล์",
+  "b7cfadb1b78d47c8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Import ", ["count"], " bot"],
+        "other": ["Import ", ["count"], " bots"]
+      }
+    ]
+  ],
+  "fc461ed38aa2de4d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " bot imported"],
+        "other": [["count"], " bots imported"]
+      }
+    ]
+  ],
+  "b050dbf92fcade91": "ย้ายเซิร์ฟเวอร์นี้ไปยังคอมพิวเตอร์อื่น",
+  "3dbad55236ab099b": "Your bots, their skills, routines, memories, channels, workflows, and files go into one archive.",
+  "7d2411e0b8aa9f2a": "ส่งออกจากเซิร์ฟเวอร์เดิม",
+  "447cfa718ef248d9": "คัดลอกไฟล์ .zip",
+  "1aeb8861a27f6557": "นำเข้าสู่เซิร์ฟเวอร์ใหม่",
+  "bac2b2ab06471f48": "ส่งออกจากเซิร์ฟเวอร์นี้",
+  "15a92e5985b2e35e": "บันทึกเอเจนต์และการตั้งค่าเซิร์ฟเวอร์ลงในไฟล์",
+  "8a8663de63b00d97": "นำเข้าสู่เซิร์ฟเวอร์นี้",
+  "9cd6078c65a9c6c1": "เพิ่มเอเจนต์และการตั้งค่าเซิร์ฟเวอร์จากไฟล์",
+  "9e497b90ce2587cb": "คัดลอกไปยังเซิร์ฟเวอร์อื่น",
+  "b2bde9e97b6af942": "Send bots to another of your connected servers.",
   "d93d9806cd930f84": "Target server URL (https://...)",
+  "30d98b54a84c2e17": "Target server URL",
   "67e2ea3a1bc2da04": "Auth token (optional)",
-  "1481be6e71e34a11": "Export, restore, or copy a complete OpenBot instance (bots, files, memories, routines, channels, messages, conversation history, workflows, and server preferences). Secrets in Vault and connectors are never exported.",
+  "be513bc60ef2f033": "Auth token",
+  "0dd4ced14a20dbb2": "การคัดลอกไม่เสร็จสมบูรณ์",
+  "dd08885d4056703c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Copy ", ["count"], " bot"],
+        "other": ["Copy ", ["count"], " bots"]
+      }
+    ]
+  ],
+  "7c0321ed3394f7dc": "เลือกเซิร์ฟเวอร์",
+  "8e87ffbce418f682": "คัดลอกเอเจนต์ไปยังเซิร์ฟเวอร์อื่น",
+  "f77a90c25567f446": "Send selected bots directly to another connected server or enter a remote server URL manually.",
+  "e5a26f662e40898e": "Connected servers",
+  "7481e4a8ec809690": "Manual server URL",
+  "e63bf7d8ce519359": "Connect a second server in T3 Code, or switch to Manual server URL.",
+  "7a67e61edaf6c666": "จาก",
+  "11c0428188e80631": "เซิร์ฟเวอร์นี้ไม่มีเอเจนต์",
+  "58cc5a89ee4262a2": "ไปยัง",
+  "c599efdfdd977124": "Choose a destination server.",
+  "dc92af23543b4c5a": "Reading destination bots…",
   "078e59ae78359890": "Inspect instance",
-  "ad820796c818cf75": "Import instance ZIP",
-  "e1eadba719612651": "Inspecting instance…",
-  "246363f3883c2fd7": [
+  "76100791c41fec3e": "บันทึกไฟล์ส่งออกแล้ว",
+  "f07d0932a826a489": "คัดลอกไฟล์ไปยังคอมพิวเตอร์ของเซิร์ฟเวอร์ใหม่",
+  "85f71a4e0ef4d26e": "ใช้ไดรฟ์ USB, AirDrop หรือโฟลเดอร์บนคลาวด์",
+  "2948f1fd7ccf83c5": "Open Settings → Maintenance → Transfer on the new server",
+  "58eee0209d5619f9": "เลือก “นำเข้าสู่เซิร์ฟเวอร์นี้” และไฟล์ คุณจะเห็นสิ่งที่อยู่ในไฟล์ก่อนที่จะมีการเปลี่ยนแปลงใดๆ",
+  "56db92e265662122": "ส่งออกอีกครั้ง",
+  "0e1202d591b0412b": "ส่งออกเซิร์ฟเวอร์นี้",
+  "e0306c830f01643c": "กำลังอ่านเอเจนต์ของคุณ…",
+  "d3e125d1803adf77": [
+    "จาก ",
     {
       "i": 1,
       "v": "v"
     },
-    " bots"
+    " ในไฟล์เวิร์กสเปซ"
   ],
-  "a343d8d2490df4d4": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ช่อง"
-  ],
-  "e1cd0f6e9786f1a5": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " workflows"
-  ],
-  "46d86f8760b87dd5": [
-    "Est. size: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " of",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "b72cf7118beec3b4": [
-    "Est. size: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "bbfed60dc7885ff9": "Export instance ZIP",
-  "b06493c5c090c5c6": "Scope preset:",
-  "ce7a7c312aeb4a25": "Templates only",
   "2dd1fea50f2769cc": "ทั้งหมด",
   "d292627e33bc2cc2": "กำหนดเอง",
-  "9f54c48b845bc07e": "ไฟล์เวิร์กสเปซ",
-  "0e0f4e8e9e031451": "ช่อง",
-  "a172940ebda6a45b": "Include channel messages",
-  "d66400bec91c2bc5": "Include conversation history",
-  "2d6107cb78382d08": "เวิร์กโฟลว์",
-  "565eb5026014ae1b": "Sidebar layout",
-  "3af85a38112d725c": "Include server preferences",
-  "8074b86fb482f2f1": [
+  "29ffba96f676b140": "ซ่อนเอเจนต์",
+  "8bdc7cd683c92f10": [
+    "เลือกเอเจนต์ (",
     {
       "i": 1,
       "v": "v"
     },
-    " memories · ",
+    " จาก ",
     {
       "i": 2,
       "v": "v"
     },
+    ")"
+  ],
+  "d126ba9d4ba0552e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " memories ·",
     " ",
-    "routines · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " routines"
+  ],
+  "406e46efd00cc19e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " files (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "b1286925da3cc1e3": "กำลังส่งออก…",
+  "c9607b34092f19ca": "บันทึกไฟล์ส่งออก…",
+  "b80ae3d57e5062e8": "Choose the file you exported from the other server. It ends in .zip or .openbot.",
+  "a0daf958918b9b9d": "กำลังอ่านไฟล์…",
+  "8212823b1e1f8f2a": "เลือกไฟล์…",
+  "3ed6b1c5010b8b26": "ไฟล์นี้มี",
+  "9cdbd5f870614ca4": [
+    "OpenBot ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ส่งออกเมื่อ ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8c7555993547e014": [
+    "OpenBot ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "ef86b8eb9983933b": "ไม่มีไฟล์",
+  "251cbda90cdd7fbd": "ไม่มีการตั้งค่าเซิร์ฟเวอร์",
+  "49e157ef8e51ee87": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " memories ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " routines · ",
     {
       "i": 3,
       "v": "v"
     },
-    " files (",
+    " ",
+    "files (",
     {
       "i": 4,
       "v": "v"
     },
     ")"
   ],
-  "ad856c03892e0509": "Instance archive ready to import",
-  "01dab9b199939b59": "Restore selected",
-  "3fe98697595194b8": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " channel messages"
-  ],
-  "f5728bd70573eedf": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " history threads"
-  ],
-  "136511f01a6d2eff": "Creates new copy",
+  "9f54c48b845bc07e": "ไฟล์เวิร์กสเปซ",
+  "260ddb2f953e5a11": "ไฟล์ที่เอเจนต์สร้าง และโฟลเดอร์ Shared",
+  "0e0f4e8e9e031451": "ช่อง",
+  "2d6107cb78382d08": "เวิร์กโฟลว์",
+  "565eb5026014ae1b": "Sidebar layout",
   "6c96cd407ea9d4bd": [
     "สมาชิก ",
     {
@@ -19144,45 +19510,161 @@
     },
     " workflows"
   ],
-  "0590a269eac939ff": "Import sidebar settings",
-  "0569b60473b89057": "Copy to Another Server",
-  "88cd7319142de5b6": "Send the selected bots, channels, messages, history, and preferences directly to another server over HTTPS (or localhost).",
-  "6bfabd44ca4c73ef": "ข้อความในช่อง",
-  "1634284963571239": "ประวัติ",
-  "1f0eaa566eb8775e": "ค่ากำหนดของเซิร์ฟเวอร์",
-  "81fa961a7788e702": "Copy to server",
-  "701d60f973938709": [
-    "Copied to ",
+  "1c7ddb3c8c7b9267": "นำเข้าการตั้งค่าเซิร์ฟเวอร์",
+  "715206d36c8945d2": "นำเข้าค่ากำหนดของเซิร์ฟเวอร์",
+  "a0e076a30d4c63c8": [
+    "Imported bots use the approval rules of this server.",
+    " ",
     {
       "i": 1,
-      "v": "v"
-    },
-    ":",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " bots ·",
-    " ",
-    {
-      "i": 3,
       "v": "v"
     },
     " channels ·",
     " ",
     {
-      "i": 4,
+      "i": 2,
+      "v": "v"
+    },
+    " workflows"
+  ],
+  "f7abb62e13c21eec": [
+    "เอเจนต์เหล่านี้มีอยู่แล้วบนเซิร์ฟเวอร์นี้: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " การนำเข้าจะเพิ่มสำเนาที่สองของแต่ละตัว แต่ละสำเนาเป็นเอเจนต์แยกกันที่มีแชท ไฟล์ และความจำของตัวเอง"
+  ],
+  "1ecca5ae3b1d5ddd": "นำเข้ารายการซ้ำ",
+  "dfba3e2394cf227f": "อัปโหลดไปยังเซิร์ฟเวอร์",
+  "4da20d7c883e8503": "Applying imported data on the destination server…",
+  "132a7df4261f5c3d": "เซิร์ฟเวอร์กำลังอ่านไฟล์…",
+  "63d2d32eff251f76": [
+    "Downloading archive: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    "%)"
+  ],
+  "774e0ff586947eeb": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " sent (",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    "%)"
+  ],
+  "b076fec73d08b516": "เหลือไม่ถึงหนึ่งนาที",
+  "69a61ab984f8cbbc": [
+    "เหลือประมาณ ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " นาที"
+  ],
+  "c326e912e43a5384": [
+    "เหลือประมาณ ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ชม. ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " นาที"
+  ],
+  "c440c205ade2d78c": "API key การลงชื่อเข้าใช้ ตัวเชื่อมต่อ และค่ากำหนดของแอปจะไม่ถูกย้าย ตั้งค่าอีกครั้งบนเซิร์ฟเวอร์ใหม่",
+  "3b2110b878f1c44f": "Their channels, routine flows, workflows, and workspace files can be copied too. API keys, sign-ins, connectors, and Vault secrets are not copied. Set them up again on the other server.",
+  "c254ab6750ed359f": "Their channels, routine flows, and workflows can be copied too. API keys, sign-ins, connectors, Vault secrets, and workspace files are not copied. Set them up again on the other server.",
+  "a997ee2590d92d6a": "Provider API keys and OAuth sign-ins (sign in again on the target server)",
+  "51ed81c438697d31": "Vault secrets, saved credentials, and private keys",
+  "6a1a2bf1612ad2f3": "External messaging connectors (Telegram, Slack, Discord, WhatsApp, Email)",
+  "e4afd4cadb0bcaa7": "Device-local app preferences and browser profile cookies",
+  "c179ae881ec6910c": [
+    "Permanently delete ",
+    ["bot"],
+    "? This removes its files, memories, routines, and history and cannot be undone."
+  ],
+  "6bfabd44ca4c73ef": "ข้อความในช่อง",
+  "47e82928cd4b3ccb": "Conversation history",
+  "1f0eaa566eb8775e": "ค่ากำหนดของเซิร์ฟเวอร์",
+  "69a529d9ac5aac30": [
+    "Copied ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " bots to",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "f966579281b38e80": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " channels ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " workflows ·",
+    " ",
+    {
+      "i": 3,
       "v": "v"
     },
     " messages ·",
     " ",
     {
-      "i": 5,
+      "i": 4,
       "v": "v"
     },
     " history threads"
   ],
+  "ce910d32a4131d4c": "กำลังคัดลอก…",
+  "42fdb1f22acf02c6": "คัดลอกเอเจนต์ที่ซ้ำกันไหม",
+  "2a4e7d68b07ee193": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " มีเอเจนต์ที่ใช้ชื่อเหล่านี้อยู่แล้ว: ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " การคัดลอกจะเพิ่มเอเจนต์ตัวที่สองสำหรับแต่ละชื่อ แต่ละสำเนาเป็นเอเจนต์แยกกันที่มีแชท ไฟล์ และความจำของตัวเอง"
+  ],
+  "75216d0bade02024": "คัดลอกที่ซ้ำกัน",
   "6d0a71d103db9a55": "Account pool",
   "30744965b7824336": "ปิด",
   "efa56c6fe49b267f": "ใช้ให้เต็มก่อน",
@@ -19194,17 +19676,19 @@
   "0fe743b7facf6b61": "ถามก่อน",
   "ff894b5d49848700": "Git commit co-author",
   "619426e85ef1f046": "Add a Co-authored-by trailer when bots author git commits on this server.",
-  "6b94d730384e9d1d": "Loading bots…",
+  "6b94d730384e9d1d": "กำลังโหลดเอเจนต์…",
   "cf8339d8af03bd3a": "A bot has its own name, duties, model, permissions and project.",
   "f11d7a15596acfa6": "Removed. Its project, duties and threads are kept.",
   "efb1d72b28564ab5": ["กู้คืน ", ["bot"]],
+  "298c5266de4d31a9": ["Permanently delete ", ["bot"]],
   "fd804a63e5536930": "No model set",
   "9a352db60da88a7e": ["การดำเนินการสำหรับ ", ["bot"]],
   "48bf9c9373f87bfc": "Review commitments, watched pull requests, proactive assistance offers, and follow-up preferences.",
   "5c9791dd2ea898f0": "Configure idle thread auto-archiving, run manual sweeps, and restore or delete archived bot threads.",
   "e3aeae730e635104": "Connect an environment to manage its bots.",
-  "15803be23a4fc975": "New bot",
+  "15803be23a4fc975": "เอเจนต์ใหม่",
   "605df65894530311": "กู้คืน",
+  "d283c9861e0bef80": "Delete permanently",
   "c0d13605faacfdf5": "ข้อความ",
   "912db05bd543a913": "แก้ไข",
   "5c477aa654a630af": "นำออก",
@@ -19351,6 +19835,11 @@
   "2860d54cde04d33f": "Importing cookies",
   "81149d282e60295a": "This may take a moment.",
   "f207560eef7a6e83": "กำลังนำเข้า…",
+  "2450e6b1f28f4a5f": "กำลังอ่านโปรไฟล์ Hermes…",
+  "8b38dfe00110aba5": "ไม่มีโปรไฟล์ Hermes บนคอมพิวเตอร์เครื่องนี้",
+  "7a3c4e49545bcfad": "ไม่มีโปรไฟล์ Hermes บนเซิร์ฟเวอร์นี้",
+  "383394a7c12e9b2e": "If Hermes uses another folder, for example one set by HERMES_HOME, choose that folder.",
+  "2732bb49b7939a19": "T3 Code reads the Hermes folder on this server. To import Hermes from another computer, export a .zip file from Hermes or enter the server path below.",
   "cc8e87df9bd2d18f": [
     "Checking ",
     {
@@ -19422,6 +19911,35 @@
     "to free up the keys."
   ],
   "4bf700ad94c0c486": "I've added the shortcut",
+  "a528ecffa5e84a36": "บ่อปลาคาร์ป",
+  "0253bed8a6df8758": "แมงกะพรุน",
+  "f20417b307a0f01b": "พระอาทิตย์ตกแบบเรโทร",
+  "9d4648d7007756f3": "หิมะตก",
+  "05a73e2604a039a1": "หิ่งห้อย",
+  "6187295bfab89f4f": "ชายฝั่งนีออน",
+  "95bf1c1e49d8424d": "ไม่มี",
+  "91dac79465597666": "Upload backdrop",
+  "b8a97f541c9cdb48": "อัปโหลด…",
+  "bf5cf69d3f3ef392": "บันทึกฉากหลังไม่สำเร็จ",
+  "cadeb9b7a0d28ccd": "ใช้รูปภาพ PNG, JPEG, GIF, WebP หรือ AVIF ขนาดไม่เกิน 20 MB หรือวิดีโอ MP4 หรือ WebM ขนาดไม่เกิน 100 MB",
+  "faf8230a0e9f0df5": "ลบฉากหลังไม่สำเร็จ",
+  "e739628b1adbf087": "พื้นหลังแชทในธีมสว่าง",
+  "c31d8e90b3cdc506": "พื้นหลังแชทในธีมมืด",
+  "84e5d27e785824f4": "ค่าเริ่มต้น",
+  "2c21974ef2b02e3f": "ทึบ",
+  "7be81aef72003547": "โปร่งแสง",
+  "24ddeb5e92c48734": "คลาสสิก",
+  "fdc11021c5b6394b": "แดง",
+  "c97d5420b0e8e85c": "ส้ม",
+  "cc35fd299c0eb064": "เหลือง",
+  "2643d950f242d2e4": "เขียว",
+  "fde4fa73158a0988": "ฟ้าอมเขียว",
+  "3600d23ce7372aab": "ฟ้า",
+  "f78df56be9c317a2": "น้ำเงิน",
+  "06736a4629e12d32": "คราม",
+  "f8a8d8d2a14b9a50": "ม่วง",
+  "6c5b66a26b09ecb0": "ม่วงแดง",
+  "70fa0f2b9aad63ad": "ชมพู",
   "cfbbe439fd61d6dd": "ChatGPT account to connect",
   "b0f535667fb1e651": "Reconnect ChatGPT",
   "0060cf3253f851c6": "On OpenAI, sign in with the account you choose here.",
@@ -19813,6 +20331,9 @@
   "26562aa6a47c090c": "Show environments as",
   "32ba54fde0d97929": "Map",
   "b11c890761d84354": "รายการ",
+  "425b97dd1038da78": "Headless server setup",
+  "8c0a240ded388739": "Set up a headless server",
+  "c725e3eb5daf3560": "Open the browser setup wizard to sign in or pair a remote headless host.",
   "493685e264877b13": "Showing access for",
   "5b2287f7b10cfa2f": "ออฟไลน์",
   "03f150efa96ec728": "Switch to Windows",
@@ -19839,6 +20360,28 @@
   "82af9c66caf2f40c": "HTTPS endpoint",
   "3f48a92617b7e6ce": "ปักหมุดแล้ว",
   "f505b62311ba6476": "Other environments",
+  "78b81182c6afaea2": "Open setup",
+  "7327c9ce54a695da": "ไม่สามารถอ่านข้อมูลเอเจนต์",
+  "4c45e26a160d6f44": "Could not export the selected bots from the source server.",
+  "1597dba46a1a48d1": "Could not download the archive from the source server.",
+  "b8bce7e659bafd38": "Could not start upload on the destination server.",
+  "5617a60172f749a1": "Upload to the destination server was interrupted.",
+  "3682db53fde9d1fe": "The destination server could not read the transferred archive.",
+  "f477f9eef39d1e7f": "The destination server could not finish importing the bots.",
+  "01c2a4c0107ebfdd": ["Copied ", ["count"], " bots to ", ["server"]],
+  "e75d648507152427": "การคัดลอกไม่สำเร็จ",
+  "b0261651e578bcd4": "Destination mode",
+  "10c00e252d649b80": ["เอเจนต์บน ", ["server"]],
+  "c8e5ec0a281d7865": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["All ", ["count"], " bot"],
+        "other": ["All ", ["count"], " bots"]
+      }
+    ]
+  ],
   "7925ae502ce5cf55": "ค่า",
   "ed9c8f4da4edf8e3": "Choice value",
   "05464c1206795a4e": "Choice label",
@@ -19990,6 +20533,25 @@
   "ade3fa791770251d": "Current Relay Node",
   "7bc5a28ec60df6c0": "Assigned relay edge routing remote control, tunnel traffic, and device fleet state.",
   "0ec16e33afdd0511": "การตั้งค่าเซิร์ฟเวอร์",
+  "8993dfe75b7a85e6": "ส่งรหัสลงชื่อเข้าใช้",
+  "a2b36101dec5aa19": "Use pairing link instead",
+  "86aab3011704bdcb": [
+    "Enter the one-time code sent to ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "43ca82a21acb2b9e": "Verify & connect",
+  "f09cae4b2f5a58c5": "เปลี่ยนอีเมล",
+  "3684b2f2cdc0930f": "Use pairing link",
+  "9bd6acbe645687eb": "Connect server",
+  "3fc10643aaf53636": "Back to email sign-in",
+  "1dc0bd6530509450": "Retry status check",
+  "dcf0175d52c1c33d": "Return to app",
+  "9e05a16ec71343fb": "Could not start update.",
+  "3727cb6ba592ba32": "Checked for updates",
   "18ffdd9f328f8251": "Assigned relay",
   "54bae2e977f8d58b": "Primary relay node",
   "da0d0bf0e8adf11d": "Auto-assigned",
@@ -20071,6 +20633,7 @@
   "b29f24537a1881ef": "Device sources",
   "9c72ac25f8113732": "ใช้งานได้",
   "9cc5b1693651040e": "ไม่มีข้อมูล",
+  "5e4099c139a4f3ea": "Copy working directory",
   "e8f6b55327ac71ed": [["source"], ": ", ["platform"], " available"],
   "2644167696e563e0": [["source"], ": ", ["platform"], " not available"],
   "28ae40441a7b3ab3": [["platform"], " available on some"],
@@ -21043,10 +21606,22 @@
   "a70ec68b435623ed": "Bud Code will restart and start running a server on this computer again.",
   "ad4c0dc7cb149010": "Restart and turn off",
   "6cf55bab5d92fa90": "Restart and turn on",
+  "fb1bafb03235d05d": "ลาเวนเดอร์",
+  "d2a2ac3894fb27a4": "เขียว",
+  "463ab8889973439a": "ทอง",
+  "a9997bb08a43d001": "ดินเผา",
+  "b4aa4d960921b38f": "น้ำเงิน",
+  "5d220a4c7b5d1a4f": "กุหลาบ",
+  "31cfe4736458e615": "ชมพู",
+  "9f9352ade7c93626": "เบจ",
+  "8824f988cf6bbeea": "เทา",
+  "403d50148eb18ebb": "ขาว",
   "46d479d1b152442f": ["บันทึก ", ["server"], " แล้ว"],
   "d4a54e392cc7b9aa": ["Added ", ["server"]],
+  "44a7a2290f9043dc": "MCP server transport",
   "f59c4eab59b5c8dd": "Add an MCP server",
   "d3262164682ff1f5": ["แก้ไข ", ["server"]],
+  "232b8d7cca5f09c2": "Local skill library",
   "b16239c427c8831a": ["Add ", ["server"], " to Bud Code"],
   "0dfaadd6d09bd62f": "How Bud Code reaches it",
   "b9c4c7d3dfe7987e": "Client registration",
@@ -21055,6 +21630,7 @@
   "e1d50de018f8bae6": ["Bud Code doesn't keep these settings: ", ["settings"], "."],
   "be21b2f58d2e4c60": "Header name",
   "1894118c5ac15892": "ชื่อตัวแปร",
+  "b7c1ef7fc9b33755": "Saved (leave blank to keep)",
   "3bcdb4aa83c99ebf": "ค่า",
   "1e0d899464ed8550": "น้อยลง",
   "191733cdbbea0571": "เพิ่มเติม",
@@ -21075,6 +21651,9 @@
   "d554e04adcb77853": "Every agent gets it from Bud Code. The agent's own config stays as it is.",
   "c6441dec648218e1": "Every agent in this environment gets it.",
   "dc634d8a4725cea7": "URL",
+  "62c6fff87f8a6306": "Enter a valid http:// or https:// URL.",
+  "b397d13a2c82a856": "Enter a command to run.",
+  "6c3e4dd0114bc890": "Arguments (one per line)",
   "4b38d6d240fa28ea": "Arguments, one per line",
   "25dd9bfc957e5d4f": "Working directory (optional)",
   "6447d18e36447191": "เฮดเดอร์",
@@ -21101,6 +21680,11 @@
   "7cdd2d273988c65d": "Token endpoint, if not on the issuer's address",
   "ef9d2fa913e924e7": "เซิร์ฟเวอร์ MCP นี้ไม่มีอยู่แล้ว",
   "27b44316eab62b46": "เพิ่มเซิร์ฟเวอร์",
+  "62d108a1c0910cf0": "แอป",
+  "7405031194d1b43f": "Marketplace sections",
+  "06377d244d314669": "Marketplace tabs",
+  "82c483650fa853ff": "Marketplace breadcrumbs",
+  "cd8174d063da0b41": "แอปของคุณ",
   "f96425e0d311b3b9": "Bud Code already has a server with this name.",
   "d5ae1220fef464ca": "Use lowercase letters, digits, - and _, starting with a letter.",
   "b8f689eb90bde889": "Enter the command that starts the server.",
@@ -21143,6 +21727,18 @@
   "111dbc8f88feacff": "No languages match.",
   "003aa9115365f752": "Sort by",
   "736406a96ddadcd8": "Downloaded only",
+  "40553e0018aa66fd": "เบลอพื้นหลัง",
+  "304e268327be9b6c": "เบลอด้านหลังเมนูและกล่องโต้ตอบ จะปิดไว้ตั้งแต่แรกบนคอมพิวเตอร์ที่ไม่มี GPU",
+  "b7969693ae8f8a81": "Reset background blur to default",
+  "41d4dd54e974575d": "ใบหน้าเอเจนต์เคลื่อนไหว",
+  "3fce3d6b56c9cf2c": "ใบหน้าเอเจนต์กะพริบตาและเคลื่อนไหว จะหยุดนิ่งตั้งแต่แรกบนคอมพิวเตอร์ที่ไม่มี GPU",
+  "8d178e25ba553b69": "Reset moving agent faces to default",
+  "1631e084d313255c": "ภาพเคลื่อนไหวของไอคอน",
+  "9ad0ff9fe969d850": "ไอคอนจะเด้งเมื่อคุณเลื่อนตัวชี้ไปเหนือส่วนควบคุม",
+  "b20d28a802314694": "Reset icon animations to default",
+  "ecec19874ad3bb05": "แอนิเมชันตอนเริ่มต้น",
+  "5957b7a5841149d7": "Show the agent animation while the app opens.",
+  "17dd35f62da8d4af": "Reset startup animation to default",
   "27daeef16231458f": [
     "We do not recommend managing multiple ",
     {
@@ -21161,6 +21757,8 @@
   "cc9498be5d5e5998": ["Mute notifications for ", ["name"]],
   "54a82345015dbaf0": "ต้องการฉัน",
   "e54e96fe09f3a402": "ไม่แจ้งเตือน",
+  "004998fb548896ff": "Could not update local scripts setting",
+  "e7a565dcc6808745": "Could not update email sending setting",
   "56320d3431c96afc": ["Notification level for ", ["name"]],
   "7e66a854bde78599": ["Notification level for #", ["name"]],
   "131cc8dbe14f9b8c": "การแจ้งเตือนระบบเมื่อเธรดทำงานเสร็จ ล้มเหลว หรือต้องการข้อมูลหรือการอนุมัติ มีผลกับอุปกรณ์นี้ขณะที่ Bud Code เปิดอยู่",
@@ -21207,6 +21805,10 @@
   "c6c5d4d9214568ac": "Mute for 8 hours",
   "f54a1300c4780f0f": "Mute for 24 hours",
   "3fd690f644807846": "Mute until I turn it back on",
+  "efb2ece42898dde4": "Controls alerts from this bot on this device and synced server rules.",
+  "32560365324b026a": "All settings",
+  "aa844c75e656b988": "เริ่มแชทใหม่",
+  "812672c3739aef39": "Allow this bot to start new conversations on its own.",
   "77c97fd67862ca35": "Device only",
   "cfc5229aceb4e1f2": [
     "Bots (",
@@ -21238,12 +21840,16 @@
   "0d3dfcb5e0e981bd": ["Browser Profile ID for ", ["agent"]],
   "3891163d124f6889": "Inherit default",
   "129eae2fe2ea00ab": "Shared browser",
+  "7e45fabb328a29bd": "Dedicated bot browser",
+  "46219ed6d3795469": "Could not update browser profile",
+  "c76fb5e98d2151d4": "Could not create browser profile",
+  "7beb5e5837880212": "Could not assign browser profile",
   "361b12c86763367f": "Dedicated per bot",
   "1420e0a953c6100a": ["Voice ID for ", ["agent"]],
   "93bacf67546b4962": ["Accent Color for ", ["agent"]],
   "c2de29724180032c": "e.g. #3b82f6",
   "531487e8f5f34a22": "เฉพาะเมื่อถูกกล่าวถึง",
-  "1eab148610f26116": ["Bot: ", ["name"]],
+  "1eab148610f26116": ["เอเจนต์: ", ["name"]],
   "a0fdf833d952be3a": ["Channel: #", ["name"]],
   "38669ce949ca7827": "e.g. Concise, pragmatic teammate who leads with answers before details…",
   "2660f9d6fe63b548": "e.g. Never share credentials in public channels. Confirm before modifying production data…",
@@ -21279,12 +21885,34 @@
   "09211ec5391ee8d5": "ข้อมูล",
   "6d49999f19231b80": "รีเซ็ต",
   "ae2344366d3b541c": "ควบคุมคอมพิวเตอร์",
+  "5e80827b659abcdb": "Allow this bot to view and control desktop apps when enabled on the host.",
+  "e7bb201c6dd648e8": "สคริปต์ในเครื่อง",
+  "48d2a70bf39ac858": "Allow local scripts on this host to trigger this bot's routines.",
   "9e2be427e443b069": "Inherit",
   "c23c1f8ee3808edb": "อนุญาต",
+  "d35aba5e1328bd55": "นำเข้า",
+  "5d53037c916691d0": "ไม่ได้นำเข้า",
+  "f19937a4fa51f45a": "นำเข้าเสร็จแล้ว",
+  "0a54850b655d0c94": "No bots were imported.",
+  "ba31ed400302448d": [
+    "Imported · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e369759097bf15e9": [
+    "Updated · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "fe9252b55f5d641d": "New Chat",
   "b23aea4e2a403d43": "External Messaging",
   "dc380fc9779d9865": "Runtime overrides (browser profile, voice, accent color)",
   "32ef652de613dbd4": "โปรไฟล์เบราว์เซอร์",
+  "2769ade1e5eccf30": "ใหม่",
   "a029a1864986ae8e": "Voice ID",
   "84c93e13e41e7a10": "Accent Color",
   "fbd844e0c46ff146": "Save overrides",
@@ -21343,6 +21971,64 @@
   "40032ea0f4d4d61b": "Override default alert level and sound for individual bots or channels.",
   "945fe8a1bbe2c2ee": "No notification exceptions configured.",
   "c0beddfa1f2c9a0b": "ช่อง",
+  "e49886f521295c3e": "คัดลอกคำสั่งแล้ว",
+  "fbd4b848052429f4": "คัดลอกสกิลแล้ว",
+  "500f64e177ce42ad": "วิธีนำโปรไฟล์เข้ามา",
+  "9a7f3035fb88b4e7": "วิธีเพิ่มเอเจนต์ส่งออก",
+  "af97e34ec8d4b469": "ย้ายเอเจนต์ของคุณจาก Hermes Agent",
+  "ebe2d51138f9a0ea": "Move your bots from Grok Bot",
+  "fd8640ee962f6623": "Each Hermes profile becomes a bot. The export skill in Hermes packs them into one .zip file.",
+  "e291cef4a691ecd8": "Each Hermes profile becomes a bot. Read the profiles on the server, or let the export skill in Hermes pack them into one .zip file.",
+  "3b8bb832248dba54": "Each Hermes profile becomes a bot. Read the profiles on this computer, or let the export skill in Hermes pack them into one .zip file.",
+  "2d7c47a5f3b46e60": "เอเจนต์ส่งออกใน Grok Bot จะรวมชื่อ คำสั่ง อวาตาร์ สกิล งานประจำ ความจำ และไฟล์ที่คุณเลือกไว้ในไฟล์ .zip ไฟล์เดียว",
+  "1a6c202ac593d83d": "เพิ่มเอเจนต์ส่งออกใน Grok Bot",
+  "1799164d078bf2ca": "เพิ่มสกิลส่งออกใน Hermes",
+  "68f7b300706a8194": "อ่านโฟลเดอร์ Hermes",
+  "2442377f089b8348": "อ่านเซิร์ฟเวอร์",
+  "e172a401eaf3dcfc": "อ่านคอมพิวเตอร์เครื่องนี้",
+  "40feb0dcaa2093af": "ติดตั้งด้วยคำสั่ง",
+  "ecf56d546da36033": "ติดตั้งเอเจนต์",
+  "91fd946025beb84c": "ตั้งค่าด้วยตัวเอง",
+  "bc84a5fc0d3f4d1c": [
+    "Reads ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " and changes nothing in it."
+  ],
+  "5af0a5c08989112e": "คุณจะเห็นทุกรายการของทุกโปรไฟล์ก่อนที่จะมีการเปลี่ยนแปลงใดๆ เซิร์ฟเวอร์ MCP จะถูกนำเข้ามาด้วยโดยปิดไว้",
+  "96b696b4f4531c1d": "เอเจนต์ Grok Bot · มีสกิลส่งออก",
+  "f75fd4520e20ebb3": "เปิดเอเจนต์ส่งออก",
+  "d5fe76049368a1dd": "ติดตั้งเอเจนต์สำเร็จรูปจากหน้า Grok Bot ของเอเจนต์นั้น การส่งออกจะไม่รวมเอเจนต์นี้",
+  "aec6e39b62a1aa16": [
+    "Type it in a Hermes chat. In a terminal, run",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "hermes skills install"
+    },
+    " with the same name. Hermes scans the skill before it installs it."
+  ],
+  "46bb1f14ab21aee5": "คัดลอกสกิลแล้ว",
+  "44de4be6c7353c5a": "บันทึกไฟล์…",
+  "a1109ef1a7d74293": [
+    "Save it as ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "~/.hermes/skills/openbot-export/SKILL.md"
+    },
+    ". Hermes finds it in the next chat. The export leaves it out."
+  ],
+  "4fc78ea1c449d5ca": "เพิ่มสกิลนี้ให้เอเจนต์ใหม่ใน Grok Bot ที่ใช้สำหรับการส่งออกเท่านั้น การส่งออกจะไม่รวมเอเจนต์นี้",
+  "bb8b2420fee32be9": "ส่งข้อความนี้ให้เอเจนต์",
+  "f29fa51f5b212f14": "เอเจนต์จะถามว่าจะส่งออกโปรไฟล์ใด แล้วบันทึกไฟล์ .zip ไว้ใน Downloads คีย์และเซิร์ฟเวอร์ MCP จะยังอยู่ใน Hermes",
+  "1c44e052ecfb8364": "เอเจนต์จะถามว่ารวมไฟล์ในเวิร์กสเปซได้ไหม แล้วบันทึกไฟล์ .zip ไว้ใน Downloads",
+  "b24b8d5f3bce5f25": "เลือกไฟล์ .zip",
+  "c80a9c0fcf65d721": "เลือกไฟล์ส่งออก",
+  "8c2bd2852fa79fc1": "คุณจะเห็นเอเจนต์ในไฟล์ก่อนที่จะมีการเปลี่ยนแปลงใดๆ",
   "5932e39f562fbbdf": "Scope",
   "81d16002bf8ec8ae": "เสียง",
   "551606d5ad0445bf": "ต้องการฉัน",
@@ -21795,7 +22481,11 @@
   "a64cd4ce499fb678": "เปิดใช้งาน",
   "7f39495e52b98d11": "เริ่มพิมพ์เพื่อค้นหาในช่อง ข้อความ แชทส่วนตัวบอท เธรดงาน ไฟล์ ไฟล์แนบ และงานประจำ",
   "870561906726e7b1": "ไม่มีสิทธิ์เข้าถึง",
-  "68caf3ac51881d9a": "Use",
+  "94a3a635768de8d4": "ใช้ได้",
+  "78e6beeda329e87b": "จัดการได้",
+  "e0a1448b65f5be85": ["Bots with access to ", ["name"]],
+  "eb1d69a88a5ee915": "ไม่มีเอเจนต์",
+  "68caf3ac51881d9a": "ใช้",
   "559b9c2584333c37": "ดู",
   "86a99c2fdac34df7": "จัดการ",
   "5c695edfd5abe2bf": "Updated plan continuation limit",
@@ -21868,7 +22558,7 @@
   "66b2c4027022fc83": "Add server rule",
   "25ef90f182112194": "No third-party MCP servers configured yet. Add an MCP server in Tools or enter a server ID above to configure access rules.",
   "7363ef85bdb09031": [
-    "You: ",
+    "คุณ: ",
     {
       "i": 1,
       "v": "v"
@@ -21882,6 +22572,39 @@
   "1c8eefd575c16fc5": "Custom roles & member access",
   "dcbc3335a0af62ca": "Add role",
   "ff242f98d28d6a35": "No custom roles configured. Add a role to grant specific members chat or manage access per bot.",
+  "4a553b3c69b4f45e": "Automatic (lowest latency)",
+  "1ed5e23cc07e76c1": "Helsinki 1 (EU)",
+  "bd42e9a6361127f7": "Helsinki 2 (EU)",
+  "e4cc8a3ce519390c": "San Jose 1 (US West)",
+  "22cf822ffa8b7ddf": "San Jose 2 (US West)",
+  "b6366dea27923e0a": "Singapore (APAC)",
+  "cb7e581627ea9446": "Tokyo (APAC)",
+  "adcd0b3077b2f851": "Sydney (APAC)",
+  "1045d21bce7b7889": "São Paulo (SA)",
+  "c7ae21bdd01ef6e6": "Failed to copy to the clipboard.",
+  "7e2a243032dedf04": "Relay region & privacy",
+  "101b4f2ff3067c1e": "Signal home",
+  "a392cfb8a4107501": "Automatically picks the fastest nearby relay region for this server.",
+  "7e4efa20db7f0936": ["Routes remote signaling through ", ["region"], " when reachable."],
+  "dda0917c8ddf4250": "Updated signal home region",
+  "f5aa241df73b514f": "Signal home region",
+  "4ea32fab91afbc3b": [["region"], " (~", ["latency"], "ms)"],
+  "6a5bd23fd1007bcd": "Remote chat content",
+  "8dc39f35c7aeec34": "Allow remote push previews and connected companion surfaces to display message snippets from this server.",
+  "24c7631e05aa8e27": "Updated remote chat content policy",
+  "fe8d719c32610ae2": ["Latest host release: ", ["version"]],
+  "b45a4383646d63e6": "Host server is up to date",
+  "1c756aaa589ef8c9": "Server appearance & host updates",
+  "2bc0baf5570c7eb4": "Server icon shape & accent",
+  "a483de9e9f8ce4be": "Pick a badge shape and accent color to distinguish this server across devices.",
+  "ddbcf56017a44937": ["Shape: ", ["shape"]],
+  "315d72a8c4377730": "สีเซิร์ฟเวอร์อัตโนมัติ",
+  "558b3eea11f84f83": ["Server color ", ["hex"]],
+  "e2a665aecc3788e0": "Host server version",
+  "606efff58fae8bdb": ["Running ", ["current"], " · Latest available: ", ["latest"]],
+  "f56c55ca0aaab5fb": ["Running host version ", ["current"], "."],
+  "5341bf27c42e05c3": "Host early-access updates",
+  "3bca15aab75c921c": "Receive beta host releases before general availability.",
   "09b131a81b2a523b": "Couldn’t start signing in with OpenRouter. Try again.",
   "02157f2744ed96c4": "OpenRouter didn’t accept this sign-in. Sign in again.",
   "293d38ac52586556": "Couldn’t reach OpenRouter. Try again.",
@@ -21928,12 +22651,13 @@
   "16acda9e84d8c421": "ส่วนขยายเวิร์กสเปซ",
   "0b634021832a38aa": "องค์กร ไซต์ที่โฮสต์ โปรเซสเบื้องหลัง กระเป๋าเงิน NEAR และ CRM",
   "d0cb6c65debc3353": "Team server invite received",
-  "ca0801059c6c9172": "Joining…",
-  "4ace8f8721cc727e": "Join server",
+  "ca0801059c6c9172": "กำลังเข้าร่วม…",
+  "4ace8f8721cc727e": "เข้าร่วมเซิร์ฟเวอร์",
   "65fba702ccd60420": "Open connections",
   "79df9df2b2b04211": "Copy invite",
   "64ec5c0f4f5df4c6": "ข้อมูลเข้าสู่ระบบ บัตร รายชื่อติดต่อ คีย์ API ที่เข้ารหัส รวมถึงการเชื่อมต่อ 1Password, Proton Pass และ Bitwarden ที่ใช้ร่วมกันระหว่างบอท",
   "b684b05ecfe4e646": "Customers, plans, payments, Stripe sync, and proposals.",
+  "89d40ebc2e64e07e": "Headless server setup",
   "cda0102ecc3523be": "เชื่อมต่อสภาพแวดล้อมเพื่อจัดการนโยบายเวิร์กสเปซ องค์กร และส่วนขยาย",
   "1ecf552066a9867c": ["Send ", ["signal"]],
   "7048eb1a797cac72": [
@@ -22151,6 +22875,99 @@
   "dee7577532a78229": "Change account",
   "8be9d7f3874364ef": "Retry sign-in",
   "54696ff0d5fe1b8e": "เชื่อมต่อ",
+  "b8a943b0468f12ef": "ขั้นตอนการตั้งค่า",
+  "2d1ec44aaee93205": "Remote connections must use https:// (http:// is only allowed for localhost).",
+  "4f9b821422ab9391": "Enter a valid http:// or https:// MCP address.",
+  "44c7d679ab67cc04": "T3 Code location",
+  "ceda5f23c0d570c3": "Bots with access to T3 Code",
+  "911cc4352c3c1f1d": "Could not connect T3 Code",
+  "c4a13bdb64a0cb5a": "T3 Code MCP server added",
+  "e20721c8b10d8617": "Could not save bot access",
+  "2e5be5b94f620c5a": "Connect T3 Code",
+  "8c7387cb15510f92": "Choose where T3 Code is running so your bots can connect over MCP.",
+  "0be7f1ad388358d6": [
+    "อยู่ใน ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2be83c704095d235": "คอมพิวเตอร์เครื่องนี้",
+  "cd212c9950bba81d": "พบแล้ว",
+  "bcc18c1ad41bba99": "Looking…",
+  "5d4127f1dc5dca98": "ไม่ได้ทำงาน",
+  "865ef7b434208096": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · v",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "0392e6af1a846811": [
+    "Enable the MCP server on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " or enter a remote URL below."
+  ],
+  "1d17cc22f30f124e": "No local MCP endpoint detected yet. You can enter a URL below.",
+  "26246914727c7903": "Another computer or custom URL",
+  "680f1afdd4e0de05": "Connect to a remote T3 Code MCP server over HTTPS or a localhost port.",
+  "26a17fa2c9e7fce9": "MCP server address",
+  "f4bf2999dcb7c9ab": "Choose bots for T3 Code",
+  "b04921abe432d72c": "Select which bots are allowed to use the T3 Code MCP connection.",
+  "258042da4bd9924d": "Allow all bots",
+  "9c001df5a3880858": "No bots available yet.",
+  "cd70b4964941876c": "Updated X bot",
+  "37674d83971d0b09": "Added X bot",
+  "47ea1142c711900d": "Install the Chrome extension",
+  "9307ce5854f5e8f9": "เพิ่มเอเจนต์ X",
+  "99c5d713c4007914": "X พร้อมแล้ว",
+  "dd163d4d5dbaaf03": "Add the OpenBot extension in Chrome and sign in so replies on X reach your server.",
+  "916bc16fd2187a56": "This bot receives posts you reply to on X and works on them in OpenBot.",
+  "7e4ecc2eede22536": "Reply to any post on X with @openbot_ to send it straight to your bot.",
+  "ec015eed4b735f1f": "ยังไม่ได้ตั้งค่า",
+  "2407ab86be4728da": "Reply to posts on X to send them straight to your OpenBot assistant.",
+  "bd3c7544462d8f9e": "Your X bot",
+  "ec15ab8d0187e29e": "Posts you send from X go to this bot.",
+  "682120668092bfe6": "Browser extension",
+  "5573d05437b8a55a": "Use the Chrome extension to capture posts and threads on X.",
+  "aae8f993235b8373": "OpenBot Chrome extension",
+  "eaca2fd1ed09fc7a": "Adds @openbot_ reply capture directly inside X.",
+  "92a7d0e2858f2fd6": "Get extension",
+  "c7ea9f2de09ae99b": "วิธีการทำงาน",
+  "994a45784f7537c5": "ตอบกลับบน X",
+  "16cdd629667e45d6": [
+    "Mention ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " in a reply box with what you want researched, summarized, or saved."
+  ],
+  "166b1fc9ae860d6e": "Extension captures context.",
+  "49e21f201ffa16c9": "The Chrome extension sends the thread, linked articles, and media privately to your server without posting publicly.",
+  "7fd321c0478b88be": "Your bot gets to work.",
+  "922000bc033d4a79": "Review the reply and follow up anytime inside OpenBot.",
+  "5097fdc4275cdf52": "ระบบอัตโนมัติ",
+  "52ee190cc093eee9": "เว็บไซต์",
+  "4885ada44471e568": "1. Extension",
+  "d6db772d040044ce": "2. Bot",
+  "2539063e87d703bf": "Open the OpenBot extension in the Chrome Web Store.",
+  "c990266be986f1ba": "Click Add to Chrome to install it.",
+  "73a928d98882ebb4": "Sign in to connect the extension to this server.",
+  "ede52b5449e4b45b": "Loading X bot details…",
+  "eab02cf00c3a5f97": "Receives posts you capture from X",
+  "82dd4cd7bb188f29": "Works on tasks and replies inside OpenBot",
+  "eecb9a0622a4773d": "Never posts to X on your behalf",
+  "71073da7b3ccb3fb": "Your X bot is installed and ready to receive posts.",
+  "844d0b58acce190d": "กำลังเพิ่ม…",
+  "99231380acfad1a2": "เพิ่มเอเจนต์",
   "71aecae4e088c882": [
     "Sign out of ",
     ["provider"],
@@ -22421,9 +23238,39 @@
   "2aa206bd0360e04e": [["name"], " setup"],
   "adee23dfba3ea5b5": "Device that runs this provider.",
   "1d487dc5b3bc2704": ["เปิดใช้งาน ", ["name"]],
+  "3f307590332875aa": ["Could not update ", ["server"]],
+  "f754f62994cbda62": ["ออกจากระบบ ", ["server"], " ไม่ได้"],
   "c5dc359ae97ce1e9": "Setup unavailable",
   "a7480b33edca5a5a": "Provider setup is read-only.",
   "4a5322248e3eb6a1": "ต้องอัปเดต",
+  "742743159f056d6c": [
+    ["app"],
+    " ",
+    ["current"],
+    " is older than the minimum required version (",
+    ["required"],
+    "). Update to continue."
+  ],
+  "7d6d29edc9fb9549": [
+    "A newer version of ",
+    ["app"],
+    " is required to connect cleanly with your server (current version: ",
+    ["current"],
+    ")."
+  ],
+  "57000395a1af2b93": "กำลังดาวน์โหลดอัปเดต…",
+  "653413eecc2eb829": "Checking for update…",
+  "f95d848d6edec4ef": "อัปเดตเลย",
+  "70d6222eaf5bc3ab": "Download latest release",
+  "377f8b2ee2bb23e8": "Continue anyway",
+  "427f186f56920c35": "Return to workspace",
+  "d3526c5e0fdd52c7": [
+    "Installed version: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "fb86ececef091faa": ["Update this environment to manage ", ["name"], "."],
   "4737b0dad5c901c7": ["Checking ", ["name"], "."],
   "194825587b4774fd": ["Downloading ", ["downloaded"], " MB of ", ["total"], " MB."],
@@ -22697,6 +23544,42 @@
   "c57bb09ec3a0b5ae": "This computer's remote code",
   "78ac76c1165fb94c": "Share this code for guest or unattended remote desktop access. Prefers P2P direct connections and falls back to the default relay automatically.",
   "1c1ddbbd4567f2ab": "ปิดใช้งาน",
+  "58bd53673434bd5b": "แอป",
+  "031871d1b2924f2a": "Connect channels, plugins, vaults, and custom MCP servers for your bots.",
+  "ae7aa1eda7eb08c3": "Add custom server",
+  "ac89cc2c48e3d51a": "No apps match your search.",
+  "272cd9735483f823": "ดูทั้งหมด",
+  "3762695b38044bfa": "No matching apps in this category.",
+  "e498c734e8592a43": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " is paused"
+  ],
+  "ba3e51cf011bd7ec": "Re-enable this plugin below to restore its tools for your bots.",
+  "752419dfcabfdebf": "การเชื่อมต่อ",
+  "8b5260ba0a26656c": "Plugin enabled",
+  "fa8fa1f2bfa108a3": [
+    "Synced MCP servers: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "719fac6fbc2fa9d0": "Controls whether this plugin is active on this environment.",
+  "a7b106dd27cd785f": "ข้อมูล",
+  "05fee01450a2c460": "Slug",
+  "dc16c1065c393e5e": "โซนอันตราย",
+  "deff816b4936a43a": [
+    "ยกเลิกการเชื่อมต่อ ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "c872fbe8ce5d50eb": "Removes this plugin and its synced MCP server entries from this environment.",
+  "09582b59613930ce": "ผู้พัฒนา",
   "3f3a4340b4b764c5": [
     "P2P direct endpoints: ",
     {
@@ -23310,8 +24193,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " day"],
-        "other": [["count"], " days"]
+        "other": [["count"], " วัน"]
       }
     ]
   ],
@@ -23321,11 +24203,14 @@
       "count",
       "plural",
       {
-        "one": [["count"], " item"],
-        "other": [["count"], " items"]
+        "other": [["count"], " รายการ"]
       }
     ]
   ],
+  "df4c83a92ad9a213": ["จะทำอย่างไรกับ ", ["name"]],
+  "31d8b68d0984aee3": "ไม่ได้นำเข้า",
+  "938c1ea90f4add27": "บางรายการไม่ได้ถูกย้าย",
+  "fac6e716c31a1b9d": ["MEMORY.md and USER.md → memories (", ["count"], ")"],
   "d75009ff8e9d41d5": "กำหนดเอง",
   "636bd8a40cf879c5": "Inherits",
   "3c99f6570374198e": "ค่าเริ่มต้น",
@@ -23465,6 +24350,7 @@
   "921adb918d97c345": ["This will reset: ", ["settings"], "."],
   "ca14743711c0ef6a": "Couldn’t restore theme settings",
   "6fe6f36c8f891637": "Days of inactivity before auto-settle",
+  "607a90951fa3dc59": "Quit and reopen the app to apply the graphics card setting.",
   "6274c9c302ffafc6": "Sidebar",
   "d3fcfd3978110b84": "Reset project grouping to default",
   "dc07aa37cbf0c321": "Project grouping",
@@ -23489,11 +24375,24 @@
   "81ddba61661881e7": "ป้องกันไม่ให้ระบบเข้าสู่โหมดพักเครื่องขณะเสียบปลั๊ก เพื่อให้งานประจำที่ตั้งเวลาไว้และงานเบื้องหลังทำงานต่อไปได้",
   "ba823fca2a2ee8df": "ตื่นอยู่เสมอเมื่อใช้แบตเตอรี่",
   "2f0daa3189c6436e": "ป้องกันไม่ให้ระบบเข้าสู่โหมดพักเครื่องเมื่อทำงานด้วยพลังงานแบตเตอรี่ด้วย",
+  "4d88ccc52480485d": "การทำงานของแอป",
+  "56849ab40b88d81a": "กู้คืนเวิร์กสเปซล่าสุดเมื่อเปิดแอป",
+  "8f12f7ab119116eb": "เปิดเวิร์กสเปซและงานจากเซสชันก่อนหน้า",
+  "a366b789c4aeb6a1": "Reset restore last workspace to default",
+  "ed05c74aed48aa84": "การเชื่อมต่อเซิร์ฟเวอร์แบบเร็ว",
+  "e05db4273e2004ae": "Keep the connection to your joined servers between launches so the app starts faster.",
+  "1795d0c7977a5184": "Reset fast connection to servers to default",
+  "7ffbcee8388f36de": "ใช้การ์ดจอ",
+  "f352b2cb8bac1b68": "ปิดไว้ถ้า Dynamic Island หรือแท่นเอเจนต์มีจุดสีดำ ถ้าปิด ภาพเคลื่อนไหวจะลื่นน้อยลง",
+  "773f0c76ede449cf": "Reset graphics card setting to default",
+  "ecd547300ae54f58": "ต้องรีสตาร์ต",
+  "66b2db4315c1abdf": "This choice applies after a restart.",
   "726cc5ad31195d82": "เบราว์เซอร์ภายนอกที่ต้องการ",
   "a8c269b8489843f9": "เลือกเบราว์เซอร์ที่จะใช้เปิดลิงก์ภายนอกจากแชทและเครื่องมือ",
   "7c45c7d692f6f483": ["ค่าเริ่มต้นของระบบ (", ["name"], ")"],
   "d1b864976b6ffaf9": "Choose app…",
   "369c141785c57023": "หน้าต่างกระจกโปร่งแสง macOS",
+  "51676ac1be29a19b": "Chat appearance",
   "057a25e6f46a5f31": "ใช้เอฟเฟกต์หน้าต่างโปร่งแสงแบบเนทีฟบน macOS",
   "ab93267f19dd5bad": "สิทธิ์การทำงานอัตโนมัติของ macOS",
   "5b5c77519ea1d8e5": "ให้สิทธิ์ macOS Automation (TCC) บนแอปเดสก์ท็อปนี้เพื่อเชื่อมต่อกับแอปเนทีฟของ Apple",
@@ -23532,6 +24431,110 @@
   ],
   "37efd4f10442a105": "Reset follow-up behavior to default",
   "a30cf22729b62ba6": "เข้าคิว",
+  "b447d6cc43e835b5": "เปิด",
+  "d729844e237106a5": "Agent defaults & plan cards",
+  "c8e4c9954c0b6243": "Allow local scripts & automation by default",
+  "4c2fe547e7369113": "Permit bots to schedule routines and run local automation scripts unless overridden.",
+  "888f844515435e2a": "Allow local scripts and automation by default",
+  "70842fbe2b47228e": "Updated default automation policy",
+  "8f2c216a90f024d4": "Allow bots to start new chats by default",
+  "419a8d719ad25886": "Let bots proactively initiate fresh conversations when follow-ups or routines trigger.",
+  "0259af1b5e1541e9": "Updated default new-chat policy",
+  "bdc51ba2fa3d0310": "Quick acknowledgement plan card by default",
+  "c312e828d6cddf73": "Show a brief acknowledgement and plan card before longer turns start executing.",
+  "ce50fecfbde79d9a": "Updated default plan card policy",
+  "9e20cbbef9229258": "When a bot is busy",
+  "3a1157d00510aba9": "Choose whether follow-up messages steer the active turn or wait in the queue by default.",
+  "c0d68465e30c0675": "Updated default busy message behavior",
+  "f9452704333e89e5": "Steer active turn",
+  "ecacac2db638abb8": "Plan card auto-start delay (seconds)",
+  "7cc4878e68cd9c0b": "Seconds before a plan card automatically starts running (minimum 5s, blank for manual start).",
+  "91249cd9bdb35648": "Plan card auto-start delay in seconds",
+  "ecc16c5c021098b0": "Automation runs per hour",
+  "51bf0d5d617ba853": "Maximum routine and background automation runs allowed per hour across this server.",
+  "603658be80a447b3": "Git commit co-author trailer",
+  "09736d62f61e02d6": "Include Co-authored-by attribution in git commits authored by bots by default.",
+  "9041bb61ae8f1c68": "Updated default git co-author setting",
+  "c36bc9914299a537": ["Plan card for ", ["name"]],
+  "7a4e14b944921390": "Updated browser & computer sharing policy",
+  "1af79f727b4c3309": "Browser & computer sharing",
+  "cc02b404cfce0242": "Share browser & computer access",
+  "cece6f67b4698f87": "When enabled, authorized remote members can attach to hosted browser profiles and desktop sessions.",
+  "47c96656621b7a11": "Share browser and computer access",
+  "70f6d3619260d72f": "Updated Claude compaction window",
+  "85dd3ab05ff88ec4": ["Updated compaction size for ", ["provider"]],
+  "191f384040fa9d8d": "Provider compaction & model visibility",
+  "4757d78080d52afa": "Claude compact window",
+  "0e98d8c5a86e04be": "Target token budget before Claude conversations automatically compact context.",
+  "3bbf6fef1176f524": ["Context compaction size for ", ["provider"]],
+  "1f0c0fc4dc317815": "Model visibility",
+  "b1e8c802e647ef2a": "Hide, favorite, or reorder models offered to bots and members on this server.",
+  "8b4c3bed75c12016": "Maximum number of active memories each bot can keep on this server before older entries are archived.",
+  "ad107b0bdffb38a0": "Control whether bots can spend credits on generated images and videos, set the approval threshold, and choose default media models.",
+  "b630e40a222cad6c": "เครดิต",
+  "1fa1d60f98f7f542": "Server-wide defaults for new and existing bots, plus per-bot overrides for automation, new chats, quick-acknowledgement plan cards, and busy message routing.",
+  "906fd210330b2814": "Per-bot overrides & plan cards",
+  "ec39b5a155143422": "Plan card",
+  "dc4d11b8fba4590f": "Allow remote browser sessions and computer-use bridges to share this server's authenticated browser profiles with connected clients.",
+  "fd34c6b9621c0462": "Configure Claude's automatic compaction window, per-provider context compaction thresholds, and visible models on this server.",
+  "6dca696b12676fba": "Per-provider context compaction sizes",
+  "d364a3cd5a994ee4": "Manage models",
+  "f3fcf01b6e9e8820": "Updated server notification triggers",
+  "c3e6c40a6dde8b27": "Updated away delay",
+  "54fe76d29350c2b1": "Added notification rule exception",
+  "23ba7d16d4a4b041": "Removed notification rule exception",
+  "8af4bdeb8bcd8712": ["Server push & away rules (", ["label"], ")"],
+  "7ef55df584a692ac": "Server push & away rules",
+  "f349e9c6fe7dd53d": "Phone notifications only when away",
+  "b68de2215e469a0a": "Suppress mobile push notifications while you are actively using this computer.",
+  "290de3d7132b53c4": "Updated phone away policy",
+  "81c324fb5eba39be": "Away delay (seconds)",
+  "d98340dce9fd41e3": "Seconds of desktop inactivity before notifications route to your phone (0–600s).",
+  "e179ddbb766f3080": "Away delay in seconds",
+  "a359c2556c75de28": "Server-side only my agents filter",
+  "e0a2f0d9b644e295": "Filter out push notifications from hidden bots or other team members' bots on the server.",
+  "280f9f6cbfa9106c": "Updated server agent filter",
+  "b535efe0dd72ff0c": "Exception scope",
+  "a05f5d52c557e8e0": "Bot or channel ID",
+  "9f2645451e27d86b": "Exception target ID",
+  "eb14ed9ac8ae75bb": "Exception level",
+  "e585a0757f95673f": ["Remove exception for ", ["id"]],
+  "427b6cb99edcea32": [
+    "Remove ",
+    ["count"],
+    " selected runtime(s)? They can be re-downloaded later if needed."
+  ],
+  "6e2cf70e9798b8d5": "Removed selected runtimes",
+  "407b04d8655e6a4d": "Clear cached OpenBot files on this server?",
+  "c76d58e6bb6edfd0": "Clear stored OpenBot log files on this server?",
+  "61e47b09629f447b": ["Freed ", ["size"], " (", ["count"], " entries)"],
+  "f3512ee1e47de927": "OpenBot runtimes & storage cleanup",
+  "e5adc1fd87168fd3": "Clear OpenBot caches & logs",
+  "6a600ee8fde0dce9": "Reclaim disk space by removing temporary OpenBot caches or diagnostic log files.",
+  "b2bae5bd260f39f1": "Server-synced notification delivery rules controlling desktop idle/away phone suppression and per-scope overrides.",
+  "0e16e497280d59f2": "Enabled notification triggers",
+  "004d1fb6997c31c8": "Scoped exceptions",
+  "4640f81e1013337d": "Inspect and uninstall downloaded helper runtimes (Sunshine/Moonlight, Computer Use drivers, vault CLIs, voice models) or clear OpenBot caches and logs.",
+  "751d4ad72dca1c39": "Scanning installed runtimes…",
+  "235729774b886232": "Runtime storage data unavailable.",
+  "c0876ba5ce3252fc": "No removable runtimes are currently installed.",
+  "cd59e90af4359e08": [
+    "Total removable runtime footprint: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f1c593e66e0c0cb9": [
+    "Remove selected (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bb9abd4c01b78dfc": "Clear caches",
+  "12913ecc784097f5": "Clear logs",
   "e8b66ff2206124b3": "ปรับทิศทาง",
   "1559fec0d1a30de3": "Subagents and side chats",
   "0b70e2dcdd9de738": [
@@ -23623,6 +24626,8 @@
     ["organization"],
     ". Some settings and features follow its policy."
   ],
+  "4a57c3b732461003": "มีอะไรใหม่",
+  "ea44f813ef3c5a0f": "See the new features, improvements, and fixes in recent releases.",
   "f21837892a7c1322": "See your agents, import projects, and set up your phone.",
   "4caaafb5bd6e5556": "Legal",
   "d68d8b376473e14c": "How we handle your data, including the pseudonymous product usage data Bud Code collects.",
@@ -23645,6 +24650,7 @@
   "9457b2f11ee6604c": "ให้แอปทำงานต่อในถาดระบบเมื่อปิดหน้าต่างหลัก เพื่อให้งานตามกำหนดการและบริการเบื้องหลังยังออนไลน์อยู่",
   "9f0f669edb709b56": "When off, the Dock icon hides after you close the main window and the app stays accessible from the menu bar.",
   "ed5c31aaea80d8b1": "Turn on Keep running in background first so the app remains reachable from the menu bar when hidden from the Dock.",
+  "fc3b139deccaff66": "Restart to apply",
   "3c6389b97a0c96f7": "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.",
   "72c7fda6ae301e6d": "System default follows your browser or OS language.",
   "b9ebecdb8db71466": "System default follows your browser or OS clock preference.",
@@ -23658,6 +24664,7 @@
   "5fe5a45199fa9c07": "No text generation providers available.",
   "0603d3757f881750": "Export or restore a complete instance archive including workspaces, bots, memories, routines, channels, and workflows.",
   "99ceba64591c9257": "View diagnostics",
+  "619949cc0cc335f3": "View release notes",
   "66647e8c8123a51f": "View policy",
   "6d59e1e516e53d17": "View licenses",
   "717fd012104018c8": "เก็บถาวรแล้ว",
@@ -23991,6 +24998,44 @@
       }
     ]
   ],
+  "dc322d9225f2c343": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["สกิลในตัว ", ["count"], " สกิล"]
+      }
+    ]
+  ],
+  "aaa84340009afc20": ["เซิร์ฟเวอร์ MCP ", ["name"]],
+  "6d235a54baacd036": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["งานประจำ ", ["count"], " รายการ"]
+      }
+    ]
+  ],
+  "7342f987919e71d4": ["แบ็กเอนด์เทอร์มินัล: ", ["name"]],
+  "4c862d614efc890e": ["การส่งไปยัง ", ["names"]],
+  "3f53f75f7c35248d": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["ข้อมูลลับ ", ["count"], " รายการ"]
+      }
+    ]
+  ],
+  "2490cf2d3c7ec5e9": "ตอนนี้เอเจนต์ของคุณอยู่ที่ไหน",
+  "214780274c87bcf1": "T3 Code จะคัดลอกเอเจนต์มายังคอมพิวเตอร์เครื่องนี้ คุณจะเห็นทุกรายการก่อนที่จะมีการเปลี่ยนแปลงใดๆ",
+  "0cbc1816bf0865d6": "T3 Code จะคัดลอกเอเจนต์มายังเซิร์ฟเวอร์นี้ คุณจะเห็นทุกรายการก่อนที่จะมีการเปลี่ยนแปลงใดๆ",
+  "9c260d2ca612c770": "ไม่สามารถเปิดไฟล์ส่งออกได้",
+  "9147026c31b4000f": "Could not read the ZIP file.",
+  "8c6e2a79e5559865": "อ่านโฟลเดอร์ Hermes บนคอมพิวเตอร์เครื่องนี้ หรือส่งออกไฟล์ .zip จาก Hermes",
+  "4524a40b1a7a1fd4": "อ่านโฟลเดอร์ Hermes บนเซิร์ฟเวอร์ หรือส่งออกไฟล์ .zip จาก Hermes",
+  "f16fbca906d0b48f": "อยู่บนคลาวด์ เอเจนต์ส่งออกที่นั่นจะสร้างไฟล์ .zip",
   "cf91ddb16aa0afcb": "ปิดตัวตรวจสอบที่เก็บ",
   "6604f117073fcc46": "Close preview",
   "86dc16acb720018f": "Installed Agent Skills",
@@ -24865,6 +25910,8 @@
   "cb48e98d00817f82": "Writes thread titles, commit messages, and other short text without starting a coding agent. Your API key is stored on this environment.",
   "cb36fd455e309749": "Service",
   "88f5cba93a760f4f": "API key (ไม่บังคับ)",
+  "6c66df3e3a5301a8": "You do not have permission to change bot memories on this environment.",
+  "ffb6c0bdedff4fbc": "Only server admins can change memory source settings.",
   "ffbf921b3789f430": "e.g. My local model",
   "bae6d4da2ef6cb25": [
     [
@@ -24950,6 +25997,10 @@
   "01ae7bfcc27aa6eb": "Update text",
   "d724ac4919368a30": "Update background",
   "3c8d7447f0ca2b4e": [["label"], " hue"],
+  "899e14262b23f0c3": "สี Hex",
+  "876efd0837df9f33": "สีแชทของคุณ",
+  "d0b199454a67ea51": "ไม่มี",
+  "825dae551b4667a3": "สีสำเร็จรูป",
   "d4e97aac7756bb9e": [["label"], " picker hex value"],
   "62f9b4da00c123a0": [["label"], " picker RGB value"],
   "654059c6cbe0581c": ["Choose ", ["label"], " color"],
@@ -25219,10 +26270,13 @@
   "87fb3f6be3f8e816": ["Revoke approval for ", ["tool"]],
   "50c4ca8304c74866": ["Couldn't remove ", ["server"]],
   "e63d54d19bfab6c5": ["นำ ", ["server"], " ออกแล้ว"],
+  "3e93242e22a2d838": ["เปิดใช้งาน ", ["server"]],
   "257850db51c42476": ["Remove ", ["server"], " from Bud Code"],
   "68175de4e6df4d1d": ["นำ ", ["server"], " ออกไหม"],
   "f0636125267e255b": ["Couldn't sign out of ", ["server"]],
   "7f29049c25857579": ["Signed out of ", ["server"]],
+  "ccb03b048c4e324d": ["Remove custom MCP server \"", ["name"], "\"?"],
+  "c633cf185ad03b0c": ["ไม่สามารถนำ ", ["server"], " ออกได้"],
   "3945df5ce3096fc9": ["Sign out of ", ["server"]],
   "ca1bdac0c5379462": ["Check ", ["server"], " again"],
   "2354a8fa6832f30f": ["Turn ", ["server"], " back on for agents in T3 Code"],
@@ -25356,6 +26410,16 @@
   "d0c48c036ea14b08": [["name"], " · Disabled"],
   "c792e744936dbe1b": "Add HTTP source",
   "4032a03ee5301037": "The saved connection and its credentials are removed from this environment.",
+  "737e62481be13763": "พิมพ์ด้วยเสียง",
+  "188a880762ac568d": "โมเดลการพิมพ์ด้วยเสียง",
+  "1e4894569ffee27b": "อ่านคำตอบ",
+  "9de1eaf33206a32b": "โมเดลคำตอบด้วยเสียง",
+  "5805b688b07ecae2": "API key ยาวเกินไป",
+  "92f5da9e47fea7d6": "The API key contains unsupported characters.",
+  "7e98a2d23d508c9d": "บันทึกเซิร์ฟเวอร์เสียงไม่สำเร็จ",
+  "d6b1dae1b921a3de": "แก้ไขเซิร์ฟเวอร์เสียง",
+  "a96df8a644933e4a": "ตั้งค่าเซิร์ฟเวอร์เสียง",
+  "51f42d96cf6107be": "/v1/audio ที่เข้ากันได้กับ OpenAI",
   "d4d5c3f7ad6081dc": "อัตโนมัติ",
   "48127190ce8060ad": "Tap to toggle, hold to talk",
   "cd68c58680f1bf16": "กดค้าง",
@@ -25485,6 +26549,20 @@
   "c893707203cb6aee": "Connect an environment first.",
   "adbdddea9a7ee3ec": "Unload now",
   "a4f43ec3d6dbdef6": "อัตโนมัติ",
+  "cb7e37cc5c7f83de": "ตรวจหาอัปเดต",
+  "a34c94e249c1b700": "Update status",
+  "6b8705ddb7cffed7": "Invite teammates by email, one-time link, or permanent link, and manage server memberships.",
+  "ff6f252e625fa48d": [
+    "Active invites (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "83d5f21bd2e8f44a": "ผู้ดูแล",
+  "f4f038071e366144": "สมาชิก",
+  "5d2c70074f5fc32a": "Permanent",
   "790951b4fc82052f": "Test model",
   "a3eda37e8d337ebb": "Say a sentence. Cleanup is skipped, so you see exactly what the model heard.",
   "08af79b31299d04c": [
@@ -25510,6 +26588,32 @@
   "625f25278bc683ba": "Chosen environment (unavailable)",
   "c613b9c5d54f3c91": "Refresh microphones",
   "e69e34d4f44d4136": "Built-in",
+  "a93dcb3e819b9736": "ใหม่",
+  "c150c7d43e7a2c22": "ปรับปรุง",
+  "238b3c3b062e3481": "แก้ไขแล้ว",
+  "3973ef6c22af33e8": ["อัปเดตจาก ", ["from"], " เป็น ", ["to"]],
+  "df0efc81cb7bcfa1": ["เวอร์ชัน ", ["version"]],
+  "4c94cd0739aae2ea": "ซ่อนการแก้ไข",
+  "965a7944cda053d2": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["แสดงการแก้ไข ", ["count"], " รายการ"]
+      }
+    ]
+  ],
+  "b7512c5af4c4a731": ["What’s new in ", ["appName"]],
+  "e23c6fffde19b9be": "กำลังโหลดบันทึกประจำรุ่น…",
+  "a50f793f7f0dc2d9": "กำลังโหลดบันทึกประจำรุ่น…",
+  "7f6e22a4e75e588d": "โหลดบันทึกประจำรุ่นไม่สำเร็จ",
+  "07af7ebff88060a4": "ตรวจสอบว่าคุณออนไลน์อยู่แล้วลองอีกครั้ง บันทึกการเปลี่ยนแปลงฉบับเต็มก็แสดงการเปลี่ยนแปลงทั้งหมดด้วย",
+  "2f35c558761d21fd": "เวอร์ชันนี้ไม่มีฟีเจอร์ใหม่",
+  "bd6f4fd2fdfe9cbd": "เวอร์ชันนี้ไม่มีบันทึกที่จะแสดงที่นี่ บันทึกการเปลี่ยนแปลงฉบับเต็มแสดงการเปลี่ยนแปลงทั้งหมด",
+  "8cc1aa6e898a2d5f": "สิ่งที่ต้องทำหลังอัปเดต",
+  "23b3d46f40f448b0": "บันทึกการเปลี่ยนแปลงทั้งหมด",
+  "a28dff6e4d10f8e1": "เข้าใจแล้ว",
+  "e10159c59091cf91": "Could not open the changelog.",
   "cddc988a3dec56bf": "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
   "16c4d5f3c37666d0": "Reset new worktrees start from remote to default",
   "d013fecdabd3c75f": "Start new worktrees from remote by default",
@@ -25654,6 +26758,9 @@
   "fa954aafa69c450c": "Device management",
   "e3c934558953f8ae": "Sharing & access",
   "74f1d3921fdf22c1": "การควบคุมระยะไกล",
+  "f1109abd4e491e3e": "About & updates",
+  "fb23b9bc50431cac": "Bots & agent defaults",
+  "905458ffaa0299c7": "Members & access",
   "75c14eed8cd5bfcf": "External channels",
   "389b394a961353c9": "เวิร์กสเปซและนโยบาย",
   "bc8eac5a8919c85d": "Maintenance",
@@ -25797,6 +26904,36 @@
   "85f5f7c3376675f8": "Welcome page",
   "52cc0414cbdbfbcf": "onboarding setup first run getting started agents import projects",
   "c3bdc69d53bbc007": "นโยบายความเป็นส่วนตัว",
+  "917b0e656842bbfc": "ข้อกำหนด",
+  "a4e873893e89cdd4": "Sync vault items from Bitwarden or Vaultwarden",
+  "53dd7d9ceea89e98": "Connect your Bitwarden account or self-hosted server to the bot vault.",
+  "d47389ee15afdfba": "Connect Proton Pass vaults through the Proton Pass CLI",
+  "8c48c2488a3482f9": "Sign in with Proton Pass to grant approval-gated credential access.",
+  "f1922c4bc06bdf19": "Connect a local or remote T3 Code MCP server to your bots",
+  "a292fea37c519921": "Connect T3 Code over MCP so bots can inspect threads, workspaces, and coding tasks.",
+  "aa0bc4e0ab96c801": "Reply to posts on X to send them straight to your bot",
+  "509af3f601734fef": "OpenBot plugin",
+  "3378458f159e7356": "Custom MCP server",
+  "d4fd34a7dc28ad2b": "ค้นหาแอป",
+  "bb3bd70e2855c53b": "Search apps, connectors, plugins, or MCP servers…",
+  "44e00ea6bb6adace": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " app"],
+        "other": [["count"], " apps"]
+      }
+    ]
+  ],
+  "b5aefc0a7d965d05": ["ค้นหาใน ", ["category"]],
+  "0525538e2407fb9b": ["Search in ", ["category"], "…"],
+  "8e6c8c07eba842cb": ["Could not install ", ["name"]],
+  "558f3f297f08986b": ["Installed ", ["name"]],
+  "7b45a2e8d7b88565": ["Could not update ", ["name"]],
+  "665374c3f0471574": ["Disconnect and uninstall \"", ["name"], "\"?"],
+  "71637b31a51ffb16": ["Could not uninstall ", ["name"]],
+  "975a580b4d6921c7": ["Disconnected ", ["name"]],
   "0c46d104588a93ed": "telemetry analytics usage data tracking legal opt out",
   "4a235d1b7925d25e": "OTel OTLP telemetry export endpoints logs traces metrics Grafana",
   "ed563ada609c0b4a": "logs traces processes resource history failures spans cpu memory",
@@ -25992,7 +27129,32 @@
   "0117ca4a07efce04": ["Permanently delete archived thread \"", ["title"], "\"?"],
   "e13ea8395bb1d9bf": "Archived thread deleted",
   "621505fe805d8890": "Enable automatic idle thread archiving",
-  "c5e6226412162d60": "All bots",
+  "c5e6226412162d60": "ทุกเอเจนต์",
+  "796fa3f933adc7af": [["checked"], " จาก ", ["total"]],
+  "cdf30de73dd3c08d": ["Choose bots for ", ["name"], " (", ["summary"], ")"],
+  "55bd41604ea6abc2": [["level"], " · Everyone"],
+  "fddb38726d4a7320": ["Could not update access for ", ["name"]],
+  "ba2fe1e8735b0320": ["Updated access for ", ["name"]],
+  "4c1efb17e489771c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " bot on server"],
+        "other": [["count"], " bots on server"]
+      }
+    ]
+  ],
+  "002a45dddb89f00b": ["Access level for Everyone on ", ["name"]],
+  "4c5bef0ba6244ff7": ["Access level for ", ["role"], " on ", ["name"]],
+  "04a0fca1e4402540": [
+    "Choose which bots can access ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
   "b54bfe30bba802bf": "Search archived threads…",
   "fbdd5859298feefc": "Delete archived thread",
   "fa28b78990470234": "Loading archived bot threads…",
@@ -26103,9 +27265,15 @@
   "fee72a0973e7164c": "Selected text",
   "315c1cd5a5312b2d": ["Delete page \"", ["title"], "\"?"],
   "b0f839b37eec60be": "หน้าแดชบอร์ด",
+  "8f78d558e29294dc": "รีเฟรชตามกำหนดเวลา",
+  "b7b54fdb1669d84b": "Right-click tab for options",
   "9a5225a72baf4935": ["เปลี่ยนชื่อ ", ["title"]],
   "745a829daeee1ca3": ["ปิดแท็บ ", ["title"]],
-  "f05bf134c30acc58": "เปิดแท็บหน้าที่ปิดไปแล้ว",
+  "1409ee70e577d437": "รีเฟรชตามกำหนดเวลา",
+  "5cd8bf7293ce509b": "ปิดแท็บอื่น",
+  "23dda091ad96fb92": "ปิดแท็บทางซ้าย",
+  "123051a00e03b44e": "ปิดแท็บทางขวา",
+  "7ba9c68bba9e2ae0": "เปิดหน้าเว็บ",
   "4c037b4efa3b0bf3": "Weekly operations summary",
   "f0b5958d5b6fa03d": "# Overview\n\nWrite markdown, stats, chart, columns, or [Action](action:run) links…",
   "53a617d7a8542a23": "Change page icon",
@@ -26115,8 +27283,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " source"],
-        "other": [["count"], " sources"]
+        "other": [["count"], " แหล่งข้อมูล"]
       }
     ]
   ],
@@ -26137,24 +27304,23 @@
   "f2b4af56025672c8": "แดชบอร์ด",
   "9afe670e16c30a6b": "การ์ด",
   "cd84184a1165282b": "วิดเจ็ต",
-  "afcd3ff0d57176e6": "หน้า",
   "e9464143dbf2e21b": "Ask a bot to add a number, note or chart to your dashboard.",
   "8c03264a9d947a8f": "Ask bot to update",
   "8d568f4242df9777": "Hover a data point for values",
-  "9de7ee5b419cbe00": "Loading pages…",
   "a94e0019ee9c818d": "No saved pages yet",
   "5cbdb21665058a34": "New page",
   "ca5329d3b79435a3": "Page title",
   "5e0c0354a6c8b204": "เจ้าของ",
   "0d1ca354f5317076": "Markdown or blocks body",
   "8ce8f334ce16f8ac": "Create page",
-  "e56ee4d9dc16641e": "No dashboard pages saved yet. Create one here or ask an agent to build a page.",
   "66ab6f6679ccdc63": "Rename page",
   "ac3a4a6b15321cb9": "หลัก",
   "81f4dd9973774d67": "รหัสผ่าน",
   "4ed402eef07a4b77": "สาธารณะ",
   "daafcd8343c662a4": "Outdated",
+  "14d410b8b9a578d0": "Fullscreen",
   "bf78a8ec935d8566": "Pop out",
+  "538de05575356ad8": "Exit fullscreen",
   "56165ac6a361e78b": "คัดลอกลิงก์สาธารณะ",
   "02796ab51893bbc7": "Pin note",
   "c5fc8c7c595b7726": "Set as main",
@@ -26283,6 +27449,7 @@
   "54be9df644880079": "Default coding workspace",
   "bd85257fcd185558": ["Send email without asking for ", ["_gt_1"]],
   "a4898ebd2d090722": "เปลี่ยนการตั้งค่าอีเมลไม่ได้ ลองอีกครั้ง",
+  "dd7ff9e2d4d5ecbe": "Mailbox connection method",
   "5a61d2e3049f88ed": "ที่อยู่อีเมล",
   "a1f68cc0174a4a56": "Display name (optional)",
   "cadce9fa9f0080aa": "Username (defaults to email address)",
@@ -26321,7 +27488,10 @@
   "91a9a9ac4ad4d609": "กล่องจดหมายเข้าทั้งหมด",
   "bc4f01ff3b6d1be9": "Compose",
   "ac57aac2e368ef70": "Set default",
-  "13b4ff4d2fd913ee": "No mailboxes connected yet. Add an IMAP/SMTP account to begin syncing.",
+  "75e8d0b6085fa1bd": "No mailboxes connected yet. Connect via IMAP/SMTP, or sign in with Gmail or Outlook OAuth to begin syncing.",
+  "7af218e4df116e67": "Connect IMAP / SMTP",
+  "b4353628a44f31b9": "Connect Gmail (OAuth)",
+  "9e4ec58f6423eda0": "Connect Outlook (OAuth)",
   "34ef403e58538506": "ยังไม่ได้อ่าน",
   "cc8b314963696d13": "ติดดาว",
   "e96af97b63efd960": "ฉบับร่าง",
@@ -26388,12 +27558,22 @@
   "683639505fdfc7d9": "Save signature card",
   "34dbeee120d26b59": "Save signature",
   "cc7175001a80be17": "Clear default",
+  "c5af37613cb482dd": "OAuth mailbox connections",
+  "9f2803b0dc4b40dc": "Connect Gmail or Microsoft Outlook using OAuth instead of an app password.",
+  "4d8428fd99fff41d": "Configure Gmail OAuth",
+  "5a425a9a8d4f9251": "Configure Outlook OAuth",
   "47ba8971f7d9f446": "ส่งอีเมลโดยไม่ถาม",
+  "69e7a2eb4da54d9d": "Let this bot send emails without asking for confirmation first.",
   "6760636287fc008f": "เอเจนต์ส่งอีเมลจากบัญชีของคุณโดยไม่มีการ์ดยืนยัน คุณเห็นอีเมลที่ส่งแต่ละฉบับในแชท",
   "afe2b4798ae03503": "Auto-send",
   "9f6c438503c4d07a": "ถามก่อน",
   "6604988b5471a520": "Connect email mailbox",
+  "4cfefb4902608476": "IMAP / SMTP",
+  "91d50f2d62008be7": "Gmail (OAuth)",
+  "5949da4ce9143b07": "Outlook (OAuth)",
   "ccb2b3cce1f8bd12": "Detect",
+  "5d867d41a08dc45c": "Continue with Gmail OAuth",
+  "179122da63a66f9c": "Continue with Outlook OAuth",
   "043f6ac7deadcb6f": [
     "IMAP ",
     {
@@ -26954,7 +28134,7 @@
     }
   ],
   "10e0383df951cc76": "Choose the model that this channel's orchestrator bot will use to triage messages and reply.",
-  "16ffdfec60df751d": "Create bot",
+  "16ffdfec60df751d": "สร้างเอเจนต์",
   "0760a433942200f5": "Disable Socket Mode (clear App-Level Token)",
   "9bcf31befa20ea79": "WhatsApp failure notices",
   "4c6c5fbe4c49a2a2": "Send failure notices in private groups",
@@ -27009,6 +28189,20 @@
   "fd8e04bfa3df7bd7": ["Downloaded first 1 MB of ", ["name"]],
   "de05a45a9c730bf8": "Could not refresh storage usage",
   "59d000953095d6dc": "Could not update starred status",
+  "2c7bb3b81c6bb189": ["Could not upload ", ["name"]],
+  "44ab01268049805e": [["name"], " is empty and cannot be uploaded as a binary attachment."],
+  "50ee531ac2ef7061": "Binary file uploads require attachment upload permission.",
+  "c93f5b2ac59e8e1f": [
+    "Uploaded ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " file"],
+        "other": [["count"], " files"]
+      }
+    ]
+  ],
   "78eb600eb4d153a7": "Could not preview file",
   "42f0a9e4d9778497": "Could not load library files.",
   "8c4b656f4b276ee9": "truncated",
@@ -27056,6 +28250,7 @@
   "533b27f5ab2096d2": "สเปรดชีต",
   "481c4287ed5320ed": "เมื่อวาน",
   "6df1ea6bc820ea5f": "ก่อนหน้านี้",
+  "e060449e3b5e39cc": "Upload files to library",
   "112e982023432264": "หมวดหมู่คลัง",
   "98aa6e7833e2835c": ["เลือก ", ["name"]],
   "22fc2b67b12c6618": "Unstar file",
@@ -27232,6 +28427,7 @@
   "f37660dfd4c451ec": "Move folder to",
   "2c0d725bdf1939b7": "ระดับบนสุด",
   "052cfecdebf6081d": "โฟลเดอร์ใหม่",
+  "b0f1e8b56f2b870c": "Uploading…",
   "3cfc045e1f3f9e3c": "ยกเลิกการเลือกทั้งหมด",
   "bbfcc1d161e9b2ad": "เลือก",
   "6780df75f1caf63b": "ใหม่สุด",
@@ -27450,6 +28646,32 @@
   ],
   "e7b10c52259cdfc4": "อัปเดตขอบเขตสิทธิ์",
   "1bfe948a82225c1f": "สิทธิ์การเข้าถึงของบอท",
+  "b08c4b896853d07c": [
+    "Bots with access to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3aafec38a77dfa7c": "Member & role access",
+  "4edb542f7a9a946d": "ทุกคน",
+  "266f04f25c2362a1": "Connect Slack workspaces and channels to your bots",
+  "b10172c172eaf202": "Receive and reply to Slack messages, threads, and mentions directly from your OpenBot bots.",
+  "72c6b7436463f88a": "เว็บไซต์",
+  "2cf755970c0267be": "Bring your bots into Discord servers and channels",
+  "84f328dbca74ca4b": "Connect Discord bot tokens with role-based access controls and live gateway presence.",
+  "f17af1dfd5552a60": "Chat with your bots from Telegram chats and groups",
+  "8390dde2052429a8": "Pair Telegram bots to forward direct messages, groups, and media to your OpenBot channels.",
+  "c3dc8c0f18e0957c": "Link WhatsApp personal or cloud accounts to your bots",
+  "80c2f3f81b18e781": "Pair WhatsApp via QR code or Cloud API with sender allowlists and group reply rules.",
+  "9e3b84cd13dc118a": "Give bots repository access, PR reviews, and webhooks",
+  "1be3781de07d8764": "Connect one or more GitHub accounts and scope repository access per bot.",
+  "46250f7d75d8dc13": "Connect Gmail, Calendar, Drive, Docs, Sheets, and Slides",
+  "18c54ba39f0dce20": "Authorize Google Workspace accounts with per-bot read/write permissions and daily call quotas.",
+  "e9f839a69ca74f0b": "Connect Microsoft Outlook Mail and Calendar accounts",
+  "8eb2f491662bf5ff": "Authorize Microsoft 365 Outlook Mail and Calendar accounts with per-bot access controls.",
+  "7f4475798315c689": "Read credentials securely from your 1Password vaults",
+  "d4c1dbdf40196d81": "Connect the 1Password desktop app or a service account token so bots can request logins safely.",
   "84e0299b155118c1": "เลือกบอทที่สามารถใช้เครื่องมือ Outlook Mail และ Calendar ได้",
   "29c28a0dbbf00b39": "Scopes:",
   "278a1c5f2de39b05": "Sign in with Microsoft",
@@ -27466,15 +28688,23 @@
   "a8a2d6cd5485eebf": ["เขตเวลาปลายทาง: ", ["zone"]],
   "79d8fe39ada83a7b": ["อัปเดตเขตเวลาเริ่มต้นของโฮสต์เป็น ", ["zone"], " แล้ว"],
   "54f1e63ee65d8240": "งานประจำใหม่จะใช้เขตเวลานี้ ส่วนงานประจำที่มีอยู่เดิมจะคงเขตเวลาที่บันทึกไว้จนกว่าจะแก้ไข",
+  "df1cdb1c1bf20fbe": ["Paused ", ["name"]],
+  "c754e9c08844a9c0": ["Resumed ", ["name"]],
+  "f768879a8e292bfc": ["เริ่มเมื่อ ", ["name"]],
+  "54cc409f4767ddae": ["ลบ ", ["name"], " ไหม"],
   "583ddc63309da4f1": ["ลอง ", ["name"], " ใหม่แล้ว"],
   "07e3da7b290727f2": "ปิดการแจ้งเตือนเขตเวลา",
   "4f9bd5c5135b2365": ["เพิ่มงานประจำเวลา ", ["time"]],
+  "68cec01b30ee0122": ["Resume ", ["name"]],
+  "ef5432c7c42df973": ["Run ", ["name"], " now"],
+  "f1a74db9ebcd245f": ["Run history for ", ["name"]],
   "5d1d588012e70b8d": "เวิร์กโฟลว์",
   "a7aaeef8672299a3": "Update the host to edit this workflow.",
   "96d185e086a70faf": "กรอกชื่องานประจำ",
   "40fc073912ab957b": "ความถี่",
   "24efd29064579bb4": "กรอกคำสั่ง",
   "18c2c6838119073d": "ตัวเลือกกำหนดการเพิ่มเติม…",
+  "bdd5e74d1c1fa1b8": "New webhook routine…",
   "11da7928c6e56743": [
     "เขตเวลาในเครื่องของคุณคือ ",
     {
@@ -27540,34 +28770,49 @@
     }
   ],
   "e88e2fd92a3824a0": "สร้างด่วน…",
-  "91b129027a2704a4": [
-    "คุณมีการแก้ไขสเปรดชีตที่ยังไม่ได้บันทึก ",
-    ["count"],
-    " รายการ ละทิ้งการเปลี่ยนแปลงที่ยังไม่ได้บันทึกหรือไม่?"
-  ],
+  "092d0612b37ffb5c": "All routines",
+  "9b66515ddddf784a": "Could not stop the routine run.",
+  "af01723ac7794c46": "Stopped routine run",
+  "c4e0b8c824c40e23": ["Paused ", ["routine"]],
+  "6fdea76e5fb6ae72": ["Resumed ", ["routine"]],
+  "b6724bd3fad12263": ["ลบ ", ["routine"], " แล้ว"],
+  "74eb2352c774de7a": "Routine details",
+  "e6a7480f5377184e": "Close routine drawer",
+  "11543311f0186164": "Routine sections",
+  "e8020e194fef6c8c": "เว็บฮุก",
+  "00af33a0a074afb5": "Script",
+  "94490c7706243363": "Scheduled",
+  "95a84e85f00fa031": "งานประจำ",
+  "96700c2f903d4a1d": "กำลังโหลดงานประจำ…",
+  "7f28cd662cd0a0ff": "This routine could not be found. It may have been deleted.",
   "1d302469ce479ad6": "Could not open spreadsheet.",
+  "8fb67ba91c94f196": "Could not load worksheet",
+  "c03b34f6b2650258": "Worksheet name cannot be empty.",
+  "3cd49acca5e17358": "Worksheet names cannot contain [ ] : * ? / or \\.",
+  "bfc7a3a208fe81de": "Worksheet names must be 31 characters or fewer.",
+  "f55a4eeaddbb8e9e": "A worksheet with that name already exists.",
+  "cb8e8f2c7994aa9d": "Invalid worksheet name",
+  "bdb9534f60706ab6": ["Delete worksheet \"", ["sheet"], "\"?"],
+  "7448eacae8d2e404": "Could not read CSV file",
+  "3b301700387f63c2": ["Opened CSV \"", ["name"], "\" (", ["rows"], " rows)"],
+  "70708554990c650b": ["Imported ", ["rows"], " rows from \"", ["name"], "\""],
+  "cdf62dca2d4ef7a9": ["Exported \"", ["name"], "\""],
+  "af1a40c7df1b6091": "Could not export CSV",
   "4f438540520bd78e": ["Saved ", ["count"], " cells"],
-  "8b60f1dc28e59f05": "แทรกแถวแล้ว",
-  "2ab9e853399d3328": "ไม่สามารถแทรกแถวได้",
+  "7bf47028b4a094a1": "Saved spreadsheet layout and worksheets",
   "9684579376a345a9": "Could not save spreadsheet edits",
-  "71cd25cd69292119": ["Delete row ", ["row"], " from \"", ["sheet"], "\"?"],
-  "84556f49b19d4eb4": "Row deleted",
-  "a29e79c9b6603496": "Could not delete row",
-  "a7fa4633e9d804a2": ["แทรกคอลัมน์ ", ["col"], " แล้ว"],
-  "8e5b87abe506e20e": "ไม่สามารถแทรกคอลัมน์ได้",
-  "4e04e6132aaa6ccd": ["ลบคอลัมน์ ", ["col"], " ออกจาก \"", ["sheet"], "\" หรือไม่?"],
-  "49f42a95fc8220e5": ["ลบคอลัมน์ ", ["col"], " แล้ว"],
-  "512d362a442e3fe1": "ไม่สามารถลบคอลัมน์ได้",
   "0595d8fe13735b45": ["คัดลอก ", ["range"], " แล้ว"],
-  "5f35ba1b9cea221a": "Bot workspace",
+  "5f35ba1b9cea221a": "เวิร์กสเปซของเอเจนต์",
   "ded19836e94fd193": "Relative path to .xlsx file (e.g. reports/budget.xlsx)",
   "a66015eaebd1c004": "Spreadsheet view mode",
   "8a417426ab26d6c9": ["Formula or value for cell ", ["cell"]],
   "98e9769cfa79ae03": "Enter value or formula (=SUM(A1:A5))",
   "1b09847cba6ce80f": "เลือกเซลล์ทั้งหมด",
   "7dd8a49fade4bb4d": ["เลือกคอลัมน์ ", ["col"]],
+  "2dec1fcdd5548edb": ["Sort column ", ["col"]],
   "8686243f33e714e3": ["แทรกคอลัมน์ก่อน ", ["col"]],
   "2b8e1a70c32d1f22": ["ลบคอลัมน์ ", ["col"]],
+  "28882cb03e8da328": ["Filter column ", ["col"]],
   "ac3d848d99c712f3": ["เลือกแถว ", ["row"]],
   "4dca34c5ee5dd509": ["Cell ", ["cell"]],
   "b5a7a2b996ae35c9": ["Delete row ", ["row"]],
@@ -27581,8 +28826,7 @@
     " รายการ ละทิ้งการเปลี่ยนแปลงที่ยังไม่ได้บันทึกและปิดหรือไม่?"
   ],
   "9a782225e88ecace": "Shared files",
-  "6b352672101e3ba5": "Bot workspace",
-  "4b2265bc2be466a0": "Enter the relative path to an .xlsx workbook in shared storage or a bot workspace, or open one directly from the File Library.",
+  "6b352672101e3ba5": "เวิร์กสเปซของเอเจนต์",
   "558136dcdc383184": [
     {
       "i": 1,
@@ -27595,11 +28839,47 @@
     },
     " cols"
   ],
+  "c3f2a0422c3afefc": "Fill color",
+  "433f9014c03e2f72": "Text color",
+  "75de28ff1386fdf5": "Unmerge",
+  "6b76aed521a09798": "Merge",
+  "14d11b72be4e1d50": [
+    "Freeze (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "R·",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "C)"
+  ],
+  "48c9b874facfdb13": "Freeze",
+  "486f25201c73282e": "Freeze panes",
+  "191725c7811105f4": "Top row",
+  "bcd102b1b5481787": "First col",
+  "853b70d549a02594": "Up to active cell",
+  "fee0cc904b6144d1": "Unfreeze",
+  "3d44352cb254ddb3": "Frozen rows",
+  "92912a5c370a32c4": "Frozen columns",
+  "b65e98ea8040aebb": "Sort A–Z",
+  "8da825cfb48a034c": "Sort Z–A",
+  "17e9b6e387ece36a": [
+    "Filter (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "09e409a914e00842": "กรอง",
   "de0698240cf48a86": "Styled",
-  "01447c9fa5d431e8": "Grid",
+  "01447c9fa5d431e8": "ตาราง",
   "3ffb44e31ade0d2e": "Add row",
-  "d4d700558808e357": "แทรกแถวด้านบน",
-  "86fe59227d57a969": "แทรกคอลัมน์",
+  "69db5852a148fcd3": "Row above",
+  "2c29815a3a46936e": "Add col",
   "b6ecff23c089ee9c": [
     "Save (",
     {
@@ -27615,7 +28895,22 @@
       "v": "v"
     }
   ],
+  "89adae05ee198968": "No rows match the active column filters.",
   "9bcffb2a3b848f8c": "This sheet is empty. Click Add row to insert data.",
+  "8496edb9ecf9a900": [
+    "Showing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "rows (filtered)"
+  ],
   "787dc5ce9aafb6a5": [
     "แถวที่ ",
     {
@@ -27647,8 +28942,8 @@
     },
     ")"
   ],
-  "d94a5663cab43db9": "Spreadsheet Editor (XLSX)",
-  "f34468e637bed199": "View and edit Excel workbooks stored in shared files or bot workspaces with inline cell editing and formula support.",
+  "20d9684067055335": "ตัวแก้ไขสเปรดชีต",
+  "abe8e5cffee93c12": "View and edit Excel (.xlsx) and CSV workbooks with formulas, undo/redo, worksheet tabs, sorting, filtering, frozen panes, and merged cells.",
   "734d4da3db369068": ["มอบหมาย \"", ["title"], "\" ใหม่จาก ", ["name"]],
   "b55b338e12e3b06b": "ปิดการแจ้งเตือนงาน",
   "6269cdf2f73dbccf": "Could not dispatch task",
@@ -27723,6 +29018,53 @@
   "a0c580de55281718": "บันทึกในห้องนิรภัยแล้ว",
   "230b1a58ea1aef96": ["Delete \"", ["name"], "\" from the Vault?"],
   "f93da03652b8fe10": "Copied to clipboard",
+  "92f2ec56bb613722": "Enter a valid email address",
+  "374334152f070def": "Permanent invite link created and copied",
+  "d8fb0a4aea4671b9": "Invite link created and copied",
+  "402b739e7001ebab": "Invite revoked",
+  "c26081ae6d694a65": ["Remove ", ["name"], " from this server?"],
+  "b615da90682c3316": "Provide an OIDC issuer URL, client ID, and at least one verified domain.",
+  "7773c014ba2a8144": "Company sign-in (SSO) saved",
+  "4565a141dd49cc40": "Revoke the SCIM provisioning token? Directory sync will stop.",
+  "f8ecdd0f57c3c7d1": "SCIM token revoked",
+  "0f1126222c858eba": "Enter a valid recipient email address",
+  "dca6e8a606b58389": ["Owner transfer initiated for ", ["email"]],
+  "7eb4d6e74e48851d": "Team members & invites",
+  "f4e0b4af53629b9b": "One-time link",
+  "b05ec3ffe29fb41e": "Permanent",
+  "56833628c204cc6b": "Invite email address",
+  "873fabe243b5d413": "Invite role",
+  "6223687254485fab": "Copy invite link",
+  "8e6f11c583cbd3b1": "Toggle invite QR preview",
+  "96b26088220df188": "Revoke invite",
+  "fd93c376d5b2f5e6": "Search members…",
+  "bceb283e5f665bcf": "ค้นหาสมาชิก",
+  "f946ffb8f72e96f0": "Company sign-in (SSO / SCIM)",
+  "5e971e4c17412e78": ["OIDC issuer ", ["issuer"], " · Domains: ", ["domains"]],
+  "311428252a9bddfb": "Connect an OIDC identity provider (Okta, Entra ID, Google Workspace) and provision members with SCIM.",
+  "93ab8ab8c20a1f1d": "Enable company sign-in",
+  "0ff08697e2b86ab1": "Server ownership transfer",
+  "cba215d6b8834d91": ["Pending transfer to ", ["email"], "."],
+  "a5c5b35f2acfb4a3": "Transfer full owner permissions for this server to another member by email.",
+  "40790fe66f082875": "Owner transfer cancelled",
+  "020840ee0556b6a5": "URL ผู้ออก",
+  "355420556bea2dd8": "รหัสไคลเอนต์",
+  "1a548c149b925284": "Client Secret",
+  "308045ea4b2f6104": "Optional for PKCE public clients",
+  "ad36fd42ea758561": "Verified domains",
+  "6f0a4ce850902455": "example.com, acme.io",
+  "319d7ed8644ce364": "Company sign-in removed",
+  "4a90c08266cfb3da": "Issuer URL must start with https://",
+  "05449fe27723c70b": "New owner email",
+  "c0935109c48bc896": "Choose the preferred signal home relay region for remote connections and control whether chat previews are shared with remote clients.",
+  "6e61a9cb8265f715": [
+    "Customize how ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " appears in server switchers and manage host server release updates."
+  ],
   "0ef2fd4b4731ad36": "ยกเลิกการเชื่อมต่อ Bitwarden หรือไม่? บอทจะไม่สามารถอ่านข้อมูลเข้าสู่ระบบจาก Bitwarden ได้อีก",
   "4fe8b5dae1a911c3": "ยกเลิกการเชื่อมต่อ 1Password หรือไม่? บอทจะไม่สามารถอ่านข้อมูลเข้าสู่ระบบจาก 1Password ได้อีก",
   "7472e0c1c0ab5fb5": "ยกเลิกการเชื่อมต่อ Proton Pass หรือไม่? บอทจะไม่สามารถอ่านข้อมูลเข้าสู่ระบบจาก Proton Pass ได้อีก",
@@ -27819,6 +29161,14 @@
   "5d6e0b3a7da4c163": "Secret storage is currently unavailable on this host.",
   "c6dea12ee4a7b765": "รีเซ็ตห้องนิรภัย",
   "016662fc1161a692": "Import CSV",
+  "a62400975ac25613": "Enter the relative path to an .xlsx workbook in shared storage or a bot workspace, import a local .csv file, or open one directly from the File Library.",
+  "db94fc46c7b6b8f5": [
+    "Merged ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "2a26534610b7d58f": "Add item",
   "b9fc11d2d51b0bc3": "No Vault items match your search.",
   "703f6389e5fd49d1": "No items saved in the Vault yet.",
@@ -27853,6 +29203,81 @@
   "5ef6a0a3f2f7a150": "กำลังลงชื่อเข้าใช้…",
   "a7cbd06085091ed5": "Install Proton Pass CLI",
   "c86cbdf8889a91b9": "Configure",
+  "972489a78833429c": "Set up SSO",
+  "1650ae526c28b865": [
+    "SCIM: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "425bf954315d8a38": "No SCIM provisioning token created",
+  "5a22e1b22f92d356": "Generate SCIM token",
+  "981e539af33e0368": "ยกเลิกการโอน",
+  "a3f13753e2c86a6f": "โอนความเป็นเจ้าของ",
+  "4023bcce14abba65": "Company sign-in (OIDC / SSO)",
+  "3b1e8e51feef5710": "Configure your organization's OpenID Connect provider so team members sign in with company credentials.",
+  "dfd26b276924e4e5": "OIDC discovery format validated",
+  "66329c67d616e34d": "Test configuration",
+  "1b0a9ca5f4afb8a9": "Transfer server ownership",
+  "8b4cbe40dca8655f": [
+    "Enter the email address of the teammate who should become the new owner of",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "20e60fb63a45307d": [
+    "Confirm transferring full ownership of ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " to",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ". You will remain an admin until they accept."
+  ],
+  "9417972fccc839ec": "The recipient will receive a confirmation request. You can cancel the transfer at any time before acceptance.",
+  "18c63c73fe2dd824": "Review transfer",
+  "db4cf425eabb3ba4": "Confirm transfer",
+  "229a5c366e79fcfe": "Updated agent memory limit",
+  "6990b275dd9f8ad8": "Memory limit",
+  "f94f8f7098551858": "ความจำต่อเอเจนต์",
+  "885e623169114add": "Applies to all bots running on this environment.",
+  "c82b6f7e3171b04b": "Updated media approval credit threshold",
+  "fabd84568a6c835a": "Updated default image model",
+  "4b7eebe08dc35fc6": "Updated default video model",
+  "8b30763870894747": "Updated credits prompt preference",
+  "53073e332e0b2e34": "Media generation & credits policy",
+  "3b0187d2ef839778": "Allow bots to spend credits on media",
+  "ca345aa88fffa5d2": "When turned off, media tools hold and display a Credits Hold card until enabled.",
+  "2aeb4c2d99927f6d": "Updated bot media credit permission",
+  "e62527f85f8deedb": "Ask for approval above",
+  "3997efa7acb44825": "Media requests costing more than this credit amount pause for explicit approval (0 asks every time).",
+  "97979f8aa5bf3052": "Media approval credit threshold",
+  "0c09abe035e60ea4": "Ask when blocked on credits",
+  "2699715f9315cde4": "Show an interactive credits hold prompt in chat when balance or policy stops media generation.",
+  "b7d455f4c4391fae": "Updated blocked credits prompt policy",
+  "b5b07b0abaaaa97c": "Mute personal credits prompts",
+  "9d7b2a911836d29d": "Stop asking to use your personal credits when workspace balance is low.",
+  "93100f37b0d7e981": "Default image model",
+  "c9d00ae5a375451b": "Optional model slug preferred when bots generate images (leave blank for automatic).",
+  "0ae5b2d610b113df": "Default video model",
+  "a10f1680e4fe92ea": "Optional model slug preferred when bots generate videos (leave blank for automatic).",
+  "815ea002a43b24a1": "Updated bot default override",
+  "55392314b1d44ce8": "Updated plan card setting",
+  "fcce0b4533e7cd18": "Updated automation rate limit",
+  "8f789e06c5b2a092": "Disabled automatic plan start delay",
+  "b09ab35ca74bacff": "Updated plan start delay",
+  "8ad8c48457758233": "New chats",
+  "c5a6b397f1168f1b": "Plan card",
+  "75dfaf3c1af6baea": "Busy mode",
   "e29d7f41bc660a57": "Open Proton Pass sign-in page",
   "ef05a5951ce6a667": "Sign in with browser",
   "e5a2ea618c0c214d": "เชื่อมต่อด้วยคีย์",
@@ -27909,8 +29334,9 @@
   "667183ee37f59122": "การแจ้งเตือนหน่วยความจำ",
   "e522c13f5b85693a": "การแจ้งเตือน CPU",
   "3acec40f17c49540": ["สลับเป็น ", ["environment"], " แล้ว"],
-  "ba4071720a160b77": ["หยุดเอเจนต์ที่กำลังทำงาน ", ["count"], " ตัวแล้ว"],
-  "9949fa749ef51141": "ส่งสัญญาณหยุดไปยังเอเจนต์ที่ทำงานอยู่ทั้งหมดแล้ว",
+  "d7376d13e91f0a89": "Stop all running bots and activate computer-use emergency stop?",
+  "0c8acc827221b4e4": ["Stopped ", ["count"], " running bots"],
+  "048d94bf9ba6130f": "Emergency stop enabled for all bots",
   "32696f67bdc7779a": [
     "Safe Mode active (",
     {
@@ -27940,10 +29366,83 @@
   "b7531c77d08dfbee": "เปิด",
   "49d29fd5095c1bc6": "Download PNG",
   "3f6a1f9946cdd3ae": "Shared tables",
+  "25913bd80613af2f": "Shared SQLite tables accessible across bots on this host.",
+  "c576031ee4b85f00": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " usage (last 30 days)"
+  ],
+  "87c9243094b21a37": "Token and cost breakdown for this bot across the past 30 days.",
+  "4a3db86e10214da1": "Open full Usage",
+  "99ca9ad4dfb3a8d5": [
+    "Delete chat history with ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "?"
+  ],
+  "123fd3e3cd4a0d25": [
+    "This permanently removes ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " direct chat thread(s) with",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ". Memories, duties, skills, and routines stay untouched."
+  ],
+  "8d01ed931a4c5812": "กำลังลบ…",
   "0a3d479e381400cc": "Inspect and manage shared SQLite tables accessible across bots.",
   "219965578bafc372": "Routine calendar feed (iCal)",
   "556140fc3fc60033": "Subscribe to scheduled bot routines from any external calendar app.",
   "f1eefe2fa1402662": "Browse public bots and skills or paste a marketplace link to import.",
+  "49e5de322e230fbf": ["ดิสก์เกิน ", ["level"]],
+  "64ed9934cf93bf51": ["หน่วยความจำเกิน ", ["level"]],
+  "f1a468d8dbcfd789": ["CPU เกิน ", ["level"]],
+  "2f447d671c8634c9": [["server"], " · ว่าง ", ["free"]],
+  "01552aa237b81b0b": [["server"], " · ใช้งาน ", ["percent"]],
+  "4151d621b18f8812": ["การใช้เครื่องบน ", ["server"]],
+  "bc3fe77f9122bf9f": ["ใช้ไป ", ["percent"]],
+  "e207bd19734bace1": "ซ่อนจนกว่าจะมีการแจ้งเตือนครั้งถัดไป",
+  "15d3f346f83b8ee4": [
+    "ใช้ไป ",
+    ["used"],
+    " จาก ",
+    ["total"],
+    " บนคอมพิวเตอร์นี้ เอเจนต์อาจบันทึกไฟล์ไม่สำเร็จ"
+  ],
+  "34b2d3ca78587d85": ["ใช้ไป ", ["used"], " จาก ", ["total"], " บนคอมพิวเตอร์นี้"],
+  "d13eb4772a45f0e2": [
+    "ใช้ไป ",
+    ["used"],
+    " จาก ",
+    ["total"],
+    " บน ",
+    ["server"],
+    " เอเจนต์อาจบันทึกไฟล์ไม่สำเร็จ"
+  ],
+  "fa73dee64e42c50f": ["ใช้ไป ", ["used"], " จาก ", ["total"], " บน ", ["server"]],
+  "14af558669b66ec1": "พื้นที่จัดเก็บที่ใช้บนคอมพิวเตอร์นี้",
+  "20081a3065ca5ba7": ["พื้นที่จัดเก็บที่ใช้บน ", ["server"]],
+  "dd482cd888729abc": "ซ่อนจนกว่าพื้นที่จะเต็ม",
+  "84653ac5cf7ec620": [
+    "การแจ้งเตือนส่งถึง ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "69f1343d9155f907": "เพิ่มพื้นที่ว่าง",
+  "61e1f62a3bf8ac7f": "ดูรายละเอียด",
+  "b2193ab4b6f55e7d": "พื้นที่จัดเก็บเต็ม",
+  "882b9f63c262a81f": "พื้นที่จัดเก็บใกล้เต็ม",
   "58a6074a492b7179": "Sidebar section",
   "38dce5b19f7f44d8": [
     [
@@ -27961,7 +29460,7 @@
   "c0ac5ef8d30a335d": "ทำสำเนาโฟลเดอร์",
   "224dd9c6e37cf825": "นำออกจากโฟลเดอร์",
   "b7e516bfb83821e4": "ย้ายไปที่",
-  "eaef8a7f01b66d15": "Search bots and channels",
+  "eaef8a7f01b66d15": "ค้นหาเอเจนต์และช่อง",
   "103ecde4e54ad917": "Workspace tools",
   "6f74cd89b8480edb": "ทำเครื่องหมายทั้งหมดว่าอ่านแล้ว",
   "d25565e18b6b9000": ["กรองแชท ตั้งไว้ ", ["count"], " รายการ"],
@@ -27974,24 +29473,30 @@
   "cf416bf2aeaff8cd": "Bot hidden",
   "fee015d3941961f4": "คัดลอก ID ไม่สำเร็จ",
   "00b9eb5bde360a7a": "ข้อความใหม่",
-  "0fa863f605dc23f5": "Unmute bot",
-  "0b9aacb6d0c159d8": "Mute bot",
+  "0fa863f605dc23f5": "เปิดเสียงเอเจนต์",
+  "0b9aacb6d0c159d8": "ปิดเสียงเอเจนต์",
   "8474d6f0b6f612d6": "Edit bot…",
   "94735a5edc768378": "Memories…",
-  "2825025fd378b479": "Duplicate bot",
+  "2825025fd378b479": "ทำสำเนาเอเจนต์",
   "80a0b60f682fc160": "เผยแพร่เอเจนต์…",
-  "18cbbfcdac8c0c40": "Bot settings",
+  "18cbbfcdac8c0c40": "การตั้งค่าเอเจนต์",
   "275d98708c83be5d": "Show bot",
-  "e8e635a8bb70ba95": "Hide bot",
-  "f6de0286167d68d8": "Remove bot",
+  "e8e635a8bb70ba95": "ซ่อนเอเจนต์",
+  "f6de0286167d68d8": "นำเอเจนต์ออก",
   "9fbc0e717ef0abeb": [["status"], " · ", ["preview"]],
   "992909497e0fbd71": ["กำลังทำงาน · ", ["preview"]],
   "33db9717f03232b4": "ยังไม่ได้อ่าน",
   "973e98349b22b93c": ["New message to ", ["bot"]],
   "3dbdbf12048dbc7e": ["Threads with ", ["bot"]],
   "db54c53b467c8bd7": "ลบเธรด",
-  "3ab057fc9835eb56": "Wrapped recap",
   "899f5de4cbe4c1d4": "Dismiss Wrapped recap",
+  "3e63d3c383e19139": "ปิดประกาศส่วนขยาย Chrome",
+  "0545c4bddb9ba714": "ปิดประกาศแอปมือถือ",
+  "07fbb857b1c8660a": "ปิดคำเชิญเข้าร่วมชุมชน",
+  "ccd380fdcbe4bc4a": "ติดตาม OpenBot บน X",
+  "ea08c8f8e4c3d310": "สรุป Wrapped",
+  "2a3f3f43377b87db": "เอเจนต์ของคุณ ใน Chrome",
+  "dbcab84b6a1cf848": "เอเจนต์ของคุณ ในกระเป๋าของคุณ",
   "859ff35fb0e11546": "โค้ด",
   "8a97ac04d5f46969": "Needs attention:",
   "2e0c24176dd3442d": "Unread:",
@@ -28001,6 +29506,17 @@
   "e8d09d1e747d55da": "Routine feed",
   "96ae26dffde814b2": "Spreadsheet editor",
   "effdcd633af15789": "อีเมล",
+  "0f5aae52f562d7f0": "One-time",
+  "74fdaa3e235ce730": "Share or open on mobile:",
+  "f48fd420b58dd4cf": [
+    "Members (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "c01c00acdc821ea6": "No additional team members yet. Create an invite above or add organization members below.",
   "d078c1ffc2f0e313": "ตัวเชื่อมต่อ",
   "1b483159a62f8f71": "มาร์เก็ตเพลส",
   "e43aa62f3c78bf22": "สรุป Wrapped",
@@ -28012,14 +29528,15 @@
   "19d61932d5e157ac": "จัดเรียงด้วยตนเอง",
   "d27f13e1e62caffb": "ไม่ได้จัดกลุ่ม",
   "3fe9728594a7340c": "ล้างตัวกรอง",
-  "6056316fed180230": "New bot",
+  "4e77ec44c1a4d5b0": "Upload files",
+  "6056316fed180230": "เอเจนต์ใหม่",
   "8fb5017717209ee2": "ทั้งหมด",
   "6f5bcbe51f542bad": "ไม่มีแชทที่ตรงกับตัวกรองเหล่านี้",
   "ce936ec60399cefa": "Empty folder. Right-click a bot or channel to move it here.",
-  "8e537622505ef7e5": "Loading bots…",
+  "8e537622505ef7e5": "กำลังโหลดเอเจนต์…",
   "9e46faca8bef556f": "No bots yet. Start with Boss A to oversee projects and build your engineering team.",
   "64fc9d7a31ec5527": "Quick setup",
-  "c3cb3fe916f6fec5": "No bots yet.",
+  "c3cb3fe916f6fec5": "ยังไม่มีเอเจนต์",
   "baa7f4c5029d2c34": "ซ่อนอยู่",
   "e3597def13beb66a": "เลือกทั้งหมดที่ตรงกัน",
   "3177fc09703a1674": [
@@ -28228,6 +29745,10 @@
   ],
   "4fd8cc1421cb4c38": "ไฟล์แนบที่แคชไว้และสื่อที่สร้างขึ้น การลบจะช่วยเพิ่มพื้นที่ว่างบนดิสก์",
   "51d0afc86ccc5438": "กำลังล้าง…",
+  "0365af5b04d642c0": ["Back to ", ["name"], " (", ["shortcut"], ")"],
+  "a047d24148f1d8c0": ["Back (", ["shortcut"], ")"],
+  "7cd9df5fc5de11c3": ["Forward to ", ["name"], " (", ["shortcut"], ")"],
+  "5aea77818c603c73": ["Forward (", ["shortcut"], ")"],
   "c49a17fe2c9e1346": "Dismiss notice",
   "4845d80ee1fe19a3": "Until it clears",
   "8ecce321b138f497": "1 ชั่วโมง",
@@ -28235,14 +29756,14 @@
   "bbf9067036735a80": "Direct messaging is read-only on this connection",
   "199b4dc383f2e58a": "Could not open direct conversation.",
   "9322350663ff1535": "ผู้คน",
-  "b700919b0b439148": "Online",
+  "b700919b0b439148": "ออนไลน์",
   "41cdef95ef07d7ac": "ผู้คน",
   "49db64f9a5b15360": [
+    "ยังไม่อ่าน ",
     {
       "i": 1,
       "v": "v"
-    },
-    " unread"
+    }
   ],
   "7737f15cc36390b8": ", needs you",
   "47b0ec14afc8d78e": ", failed",
@@ -28828,6 +30349,8 @@
   "d55a46360c077cf5": "Improve the step names and make each step's instructions clearer and more specific.",
   "216dd4a78eb3c730": "AI Workflow Builder",
   "9ba35cb4d1b1a37b": "Start new builder chat",
+  "ae8484c3a0880e7e": "Expand AI Builder",
+  "2ae1d1dc35095677": "Minimize AI Builder",
   "4677744520e45b53": "Close AI Builder",
   "f6e917b8c62fe11f": "Builder bot",
   "d9b857b09327f9b7": "โมเดลตัวสร้าง",
@@ -28936,6 +30459,23 @@
   "beb5e887d05e6b3a": "ทำซ้ำ",
   "c3a9b8a88131be6c": "Add step",
   "6848686ec40ee487": "หยุดชั่วคราว",
+  "4fbd3406ce57b057": "Run history",
+  "21da57def6398aae": [
+    "เขตเวลา: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "fec1ff103f4522c5": "Trigger this routine from an external webhook instead of a schedule.",
+  "9dc1ff9f7792baaa": [
+    "Webhook routines for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "d4ec3395d6dc7e7f": "You have unsaved spreadsheet changes. Discard unsaved changes?",
   "7876dcb395743d84": "Another device saved this workflow. Your edits are still here.",
   "5c8d416d82487b3b": "Discard and reload",
   "e2124751d3f1f96d": "Save a copy",
@@ -29191,6 +30731,21 @@
   "d2e1ba04b2408000": "Empty workflow",
   "e00d619207ec324c": "No earlier versions.",
   "4fc630d6b2bf647f": "กู้คืน",
+  "abbb8ba4298fefa3": "ป้อนอีเมลที่ถูกต้อง",
+  "f4858af857e31f14": ["Verification code sent to ", ["email"]],
+  "38bf53c99182d1fc": "Enter the verification code sent to your email.",
+  "7fc2fe915454e47f": "Could not verify sign-in code with this host. Use a pairing link below to connect directly.",
+  "68fded665c213557": "Paste a server pairing URL or token.",
+  "8a5195aa551ce5ed": "Could not connect using that pairing link.",
+  "bba9df40dee70dcf": "Server connected",
+  "0c3bf29f736aa270": "Set up your server",
+  "efba97dfb1a62ebd": [
+    "Sign in or paste a pairing link to bring your headless ",
+    ["app"],
+    " host online."
+  ],
+  "6427684492941e44": "Account email",
+  "f2a4e269d15022b8": "Pairing URL or token",
   "1c7e81a56117bf82": "Enable bot memory",
   "9ff4edd8a895c339": "Turn off to disable persistent memory retrieval and updates for this bot.",
   "56e240f256d2201d": "Memory backend",
@@ -29223,7 +30778,11 @@
   "891e8f277ee11d1c": "ชั่วโมงที่ใช้งานสูงสุด",
   "c2e3e73f430f87a3": "Est. usage",
   "b4accda257d16fd1": "บอทที่ใช้มากที่สุด",
-  "a6d33cb1253afcc8": "Top model",
+  "a6d33cb1253afcc8": "โมเดลอันดับต้น",
+  "e374127df8fd6db9": ["OpenBot Wrapped ", ["year"]],
+  "40a2709515e6f09e": [["count"], " ข้อความ"],
+  "6ff372b582851245": [["count"], " conversations"],
+  "e8fe41d48d83eab9": [["count"], " active days"],
   "8587ab7595f005a8": ["OpenBot Wrapped: ", ["label"]],
   "20d2559c5d779ea6": [["count"], " archived"],
   "1de679e75b97f2ff": [["user"], " sent"],
@@ -29538,6 +31097,24 @@
   "4e3651869ea68676": "Setup progress",
   "e7bc1ae8c3cc7ad1": [["step"], ", step ", ["number"], ", ", ["summary"]],
   "714f828e9d55616b": [["step"], ", step ", ["number"]],
+  "70b656b3b6cea864": "Welcome media credits",
+  "02dbca91dbc8ce1a": "10 GB (Included)",
+  "409f7a01ef256874": "50 GB (+$5/mo)",
+  "7a1bf61b1b5cbb4b": "200 GB (+$15/mo)",
+  "8215f2cfaca08a3c": "1 TB (+$45/mo)",
+  "903c8c5e94720394": "Failed to copy referral link.",
+  "a0b94b2a9f4269f9": "Referral link copied",
+  "fdcb18ef71319b53": "Enter a valid credit code",
+  "ba00ae8ccf927d91": ["Redeemed code ", ["code"]],
+  "70ca715826c6e47b": ["Added ", ["bonus"], " credits to your balance"],
+  "483abc1f7c47dfbf": "Enter a valid credit amount within your available balance.",
+  "03fcf0b6e6f0edd9": ["ย้ายไปยัง ", ["target"]],
+  "e09b21c9becfc7c9": ["Moved ", ["amount"], " credits to ", ["target"]],
+  "1b92f984840392a7": ["Credit pack (", ["priceUsd"], ")"],
+  "169fe3d6941b8f13": ["Added ", ["credits"], " credits"],
+  "f134813ce8e25f82": "Pro",
+  "377013ccb02250c9": "Self-hosted / Free",
+  "f2e9260f8d37bfb9": "Credits, billing, and referrals",
   "4c18143fb0643be5": "Usage breakdown by bot",
   "d71dfd39c4894827": [["input"], " in · ", ["cached"], " cached · ", ["output"], " out"],
   "dedb54fed1258966": ["เปิดแชทกับ ", ["name"]],
@@ -29703,6 +31280,60 @@
   "a75691e26c466bd2": "Last active",
   "a72ce29bf02f9771": "Open bot chat",
   "76ad7789499ae759": "Models:",
+  "c777dcec7fc957e8": [["tokens"], " โทเค็น"],
+  "555b6cd70adc9a09": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " ข้อความ"]
+      }
+    ]
+  ],
+  "7b8cd686db0b862c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["formatted"], " day"],
+        "other": [["formatted"], " days"]
+      }
+    ]
+  ],
+  "6e8e8a35842ad242": [["start"], " – ", ["end"]],
+  "bf26dd9fcca004e5": "None yet",
+  "b13afd77cbcf9c39": "Active window",
+  "da7e0c81e73ed94c": "วันที่ใช้มากที่สุด",
+  "a41c418d590a3712": "Recorded",
+  "47c3211de472dcf2": "ต่อเนื่องปัจจุบัน",
+  "41f39ea5091cdbf1": ["ตั้งแต่ ", ["date"]],
+  "6f7f409df98362da": ["กิจกรรมบน ", ["server"]],
+  "d83d4e67768f4a4b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Active on ", ["formatted"], " day"],
+        "other": ["Active on ", ["formatted"], " days"]
+      }
+    ]
+  ],
+  "8ba27e5609e2ef19": "No activity recorded yet.",
+  "9a14ac1bd6ebe50b": [
+    ["tokens"],
+    " tokens across ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["formatted"], " active day"],
+        "other": [["formatted"], " active days"]
+      }
+    ]
+  ],
+  "67d83fbffef4f5c9": "Top provider",
+  "86dd3fcd45b01f75": "Estimated API cost",
+  "aba3f673b73d9a9a": "days",
   "8d802467f2a7f93b": "Show agent usage?",
   "6d5f3b2a31488b88": "Bud Code reads these from each agent, system-wide. Pick which agents to allow.",
   "d0eb90f0a42166b7": "Don't allow",
@@ -29848,6 +31479,12 @@
   "d57eef71f53204b9": "ค่าใช้จ่าย",
   "794c799ae95f95cd": "Unpriced",
   "f22f04439026c7a9": "โทเค็น",
+  "c12a105db8caea5f": ["เริ่มแชทใหม่กับ ", ["name"], " ไหม"],
+  "b861671d28555bec": "This opens a fresh direct thread without previous conversation context.",
+  "c1ad26694f1ab89a": "Could not delete all chat history",
+  "b5a85fae8c809566": [["failed"], " thread(s) could not be deleted."],
+  "71da11e2ab14e927": "Chat history deleted",
+  "6d874061d4eacd50": "สีแชท",
   "ccc3d1ee721610e0": "Per 1M tokens",
   "d2ab31a194e6bdba": "Cache hit",
   "b8edb943bfbbf168": [["share"], " of cost"],
@@ -29993,6 +31630,17 @@
   "e3b21669ee91d865": "Mixed cells keep each environment’s rate until you edit them.",
   "c85fc464592e4a64": ["Not saved · ", ["error"]],
   "a88a5f313dac798f": "บันทึกแล้ว",
+  "8282c908dfca19da": "ใช้สำหรับ",
+  "ed1cd91651f74685": ["การพิมพ์ด้วยเสียง · ", ["model"]],
+  "63b82d1a2ec22e54": ["คำตอบด้วยเสียง · ", ["model"], " · ", ["voice"]],
+  "abaa1398e8fb960b": "เซิร์ฟเวอร์เสียง",
+  "9680cee27a2607c4": "เซิร์ฟเวอร์ที่เข้ากันได้กับ OpenAI",
+  "8206c759ad06f3fc": "ลบเซิร์ฟเวอร์เสียงไม่สำเร็จ",
+  "e4a8b685380453a1": "พิมพ์ด้วยเสียง",
+  "3f40e185b52ff16a": "ไม่มีบนเซิร์ฟเวอร์นี้",
+  "e6ab100ae90cf205": "อ่านคำตอบ",
+  "a5d2e8fbe9bac047": "API key (ไม่บังคับ)",
+  "2c37d76583ec72be": "ใช้สำหรับ",
   "842d1da3568f931c": ["Changes apply to ", ["destination"]],
   "e9c2ea712df2dc1c": "Discard pending changes",
   "a96c8598ac960564": "ทิ้งการเปลี่ยนแปลง",
@@ -30015,6 +31663,37 @@
   "c11edf3b18611877": "Hourly cost by provider",
   "b29c533ced7a7884": "Daily processed tokens by provider",
   "5785fd3d7b2b3e8d": "Daily cost by provider",
+  "fc60a2ba1b83faf0": "API key / pay-as-you-go",
+  "a2f580d9c9a0ef4d": [["plan"], " (", ["price"], "/mo)"],
+  "291191079217b978": ["Plan for ", ["provider"]],
+  "0c0e525b1db1dd43": ["บันทึก ", ["amount"], " แล้ว"],
+  "5744a9eade79f072": ["+", ["amount"]],
+  "d51063886062dbf4": [["amount"], " API"],
+  "1c2d1570b9d6b35a": ["แพ็กเกจ ", ["amount"]],
+  "8607e3aea492da87": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Saved in ", ["count"], " day"],
+        "other": ["Saved in ", ["count"], " days"]
+      }
+    ]
+  ],
+  "feea0ee71d70ae58": ["~", ["amount"], "/year at this pace"],
+  "d36b56dc3f48fe0a": [["value"], "×"],
+  "b8304a05cec17831": [["date"], " (day ", ["day"], ")"],
+  "b33dcd64f6071b43": "แพ็กเกจของคุณ",
+  "36bfb0aff86a293d": "Subscription savings",
+  "b17a8606895ff27c": "Collapse subscription savings",
+  "6681907a30051ec1": "ประหยัดตามผู้ให้บริการ",
+  "c86e02dfac8d205b": "ราคา API",
+  "be66bda048ee641f": "แพ็กเกจของคุณ",
+  "b20b1fa645a42f79": "ไม่ได้นับ",
+  "da7f8dbecb8c6499": "Value per dollar",
+  "a889876674e2203e": "Paid off",
+  "216cb13e51775c2c": "ยังไม่เคย",
+  "1a82b47b7e70c318": "Per day",
   "5012753505e77a68": "Input",
   "28b61d66af6934a2": "Cache read",
   "8a51da6d48b38844": "Cache write",
@@ -30116,8 +31795,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " run"],
-        "other": [["count"], " runs"]
+        "other": [["count"], " ครั้ง"]
       }
     ]
   ],
@@ -30149,6 +31827,7 @@
     ]
   ],
   "ca238566fb4e2e4a": "Keyboard shortcuts",
+  "4a60df0711ad793f": "Browser & computer use",
   "cae5c3205c01d062": [
     {
       "t": "span",
@@ -30525,6 +32204,7 @@
   "1c6a57e5fccac7b9": "Return to static preview",
   "cfd49409d5a9f3ed": "Run scripts",
   "b6aaf8aa5df366ac": "Copy HTML",
+  "96ff087c38752749": "ตารางเปรียบเทียบ",
   "7dbae68b427a5fcf": ["ขั้นตอนสื่อนี้ใช้ ", ["cost"], " เครดิต (คงเหลือ: ", ["balance"], ")"],
   "816f62b126840ff2": [
     "การสร้างวิดีโอ ",
@@ -30561,6 +32241,37 @@
   "a31ad1c97c5275d5": "เผยแพร่แล้ว",
   "7791768e3ca19b03": "Workspace page",
   "920ceec895b32142": "ป้องกันด้วยรหัสผ่าน",
+  "e9c459bcc72b626c": "ลงชื่อเข้าใช้ OpenBot เพื่อนำออก",
+  "1f4d69ba17ba6eb9": "OpenBot นำรายงานนี้ออกไม่ได้ รายงานถูกส่งก่อนที่จะนำรายงานออกได้ หรือส่งด้วยบัญชีอื่น",
+  "f3b9d2facd38894a": "OpenBot นำรายงานออกไม่ได้ในขณะนี้ ลองอีกครั้งภายหลัง",
+  "969ffa8b184a8937": "ลองหลายครั้งเกินไป รอหนึ่งนาที แล้วลองอีกครั้ง",
+  "c397f1d2eb5dca1e": "OpenBot ไม่พบรายงานนี้ในแชท",
+  "1f2056ced1fd4503": "OpenBot นำรายงานนี้ออกไม่ได้ รายงานถูกย้ายไปที่อื่นบน GitHub ขอให้ทีม OpenBot นำออก",
+  "bcbaccb8c1c0c2a7": "OpenBot นำออกไม่สำเร็จ ตรวจสอบการเชื่อมต่อ แล้วลองอีกครั้ง",
+  "97d543eb02c7fc1f": "นำรายงานออกแล้ว",
+  "e5bfac8931cf7ad4": "Thank you for your feedback",
+  "871c4f5beff29513": ["เปิดปัญหา #", ["number"], " บน GitHub"],
+  "2d1f33ef84f8599f": "นำออกแล้ว",
+  "771cfdfc7886358e": "ส่งแล้ว",
+  "4a923340cbec4303": "รายงานของคุณไม่อยู่บน GitHub แล้ว หากต้องการส่งรายงานที่แก้ไขแล้ว ให้ขอเอเจนต์",
+  "d4b4042b8d9a8f3a": "The OpenBot team will read it and take care of it.",
+  "7d6d9154f99058d8": "คำขออยู่ในช่องข้อความของคุณแล้ว เติมให้ครบ แล้วส่ง",
+  "c9d486d9b89a371d": "นำรายงานนี้ออกจาก GitHub ไหม รายงานจะถูกนำออกสำหรับทุกคน และเลิกทำไม่ได้",
+  "be3a82583ff1cbfb": "เก็บไว้",
+  "235f25266f14adb6": "กำลังนำออก…",
+  "1587ba29f97e95cb": "นำออก",
+  "e6d090ffe777a48d": "ส่งรายงานที่แก้ไขแล้ว",
+  "05c3606cf1b23fbf": "เอเจนต์จะนำรายงานนี้ออกและส่งอีกครั้งโดยไม่มีส่วนที่คุณเลือก",
+  "e6545f994f6756b0": "นำออก",
+  "f998576d40993983": "นำออกจาก GitHub เลิกทำไม่ได้",
+  "bc20547485b3cc0a": "แก้ไขหรือนำออก",
+  "164e23be58406034": [
+    "#",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "42f440b943e4ec3b": "Open link",
   "761a0f01f2b4b61f": "Google Apps limit raised",
   "99213abfcd15dbf7": ["Please try the ", ["app"], " step again."],
@@ -30595,10 +32306,27 @@
   "d5ae94a651668b35": "อนุมัติคำขออ่านข้อมูลสุขภาพนี้บนโทรศัพท์ที่จับคู่ไว้",
   "b4ce3214acae6e5b": "อนุมัติการบันทึกรายการสุขภาพเหล่านี้บนโทรศัพท์ที่จับคู่ไว้",
   "cbb3127d8fbef0b2": "ปฏิเสธการบันทึก",
-  "325abd032d42a753": "ดาวน์โหลดรูปภาพ",
-  "8fd79206763e297b": "ขยายรูปภาพ",
-  "004e51dea80cc7ac": "ไม่สามารถดูตัวอย่างรูปภาพได้",
-  "f0cf54229c552155": "ไม่สามารถเล่นวิดีโอได้",
+  "823ee1dcea2ab140": "กำลังสร้างรูปภาพ",
+  "a5a64f6d13c76f75": "การสร้างรูปภาพถูกขัดจังหวะ",
+  "7daa258796dc0d58": "สร้างรูปภาพไม่สำเร็จ",
+  "98d988fd6f364db5": "รูปภาพที่สร้าง",
+  "204aac404a13a517": "การสร้างรูปภาพถูกขัดจังหวะ",
+  "f95f20628c56dfe4": "การสร้างรูปภาพไม่เสร็จสมบูรณ์",
+  "27a6729740a3a6e5": "ตัวอย่างรูปภาพที่สร้างไม่พร้อมใช้งาน",
+  "d35e2b5ea1ece01f": "การสร้างรูปภาพ",
+  "6ea8e240c1b3c013": "ดาวน์โหลดรูปภาพที่สร้าง",
+  "63c9141d035d6fd4": "ดูตัวอย่างรูปภาพที่สร้าง",
+  "1006d3cafcc6f9ed": "Generating image…",
+  "03e9d356e44e86dd": "กำลังสร้างวิดีโอ",
+  "00378067a12fe59d": "การสร้างวิดีโอถูกขัดจังหวะ",
+  "aeaf2fdb92dc5f51": "สร้างวิดีโอไม่สำเร็จ",
+  "a421c795b380bfda": "วิดีโอที่สร้าง",
+  "94205e03a5e7afae": "วิดีโอนี้โหลดไม่สำเร็จ",
+  "204d504a0ecc10de": "การสร้างวิดีโอถูกขัดจังหวะ",
+  "eb06f0c50bfa84b2": "การสร้างวิดีโอไม่เสร็จสมบูรณ์",
+  "fda25ea505d370e2": "วิดีโอที่สร้างไม่พร้อมใช้งาน",
+  "92654d6560a7aa03": "การสร้างวิดีโอ",
+  "c6ee8d65397d9644": "Generating video…",
   "433876f69972c531": "หยุดวิดีโอชั่วคราว",
   "0660ba15427a6993": "เลื่อนตำแหน่งวิดีโอ",
   "86fd51626c947328": "หยุดเสียงชั่วคราว",
@@ -30606,8 +32334,14 @@
   "1edcb506141c1f4d": "ตำแหน่งการเล่นเสียง",
   "60170ec8d73e9796": "ความเร็วในการเล่น",
   "309dc949a123c75c": "ดาวน์โหลดเสียง",
-  "815c53000109a761": "กำลังสร้างรูปภาพ…",
-  "17c9259f75a106df": "กำลังสร้างวิดีโอ…",
+  "df985ea1cf8313b7": [
+    "“",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”"
+  ],
   "ed5a1a77cea865d1": "นำการแก้ไขคำแนะนำไปใช้ไม่สำเร็จ",
   "6be976bb3a2cb87d": "ปฏิเสธการแก้ไขคำแนะนำไม่สำเร็จ",
   "f0001e85b3e5c484": "เลิกทำการแก้ไขคำแนะนำไม่สำเร็จ",
@@ -30643,6 +32377,18 @@
   "ca2354c4cab62389": "ลงชื่อเข้าใช้แล้ว คลิก ดำเนินการต่อ เพื่อทำต่อ",
   "da18db3566a583fd": "การลงชื่อเข้าใช้ MCP",
   "4f40598caa97ab7b": "จำเป็นต้องลงชื่อเข้าใช้",
+  "6b7ea88043274d64": "Custom MCP server",
+  "3766e16fba431170": "เซิร์ฟเวอร์",
+  "e506c578bd99e403": "Account authorization",
+  "fe3356cba74efb6c": "Signed in to this MCP server.",
+  "5ab2d8910f73e461": "Sign in to authorize bot requests to this server.",
+  "a32fc6c5a36b6a95": "นำเซิร์ฟเวอร์ออก",
+  "6d849ced60fc34a2": "Deletes this custom MCP server configuration from this environment.",
+  "080fcd39edd9e99c": "This app is no longer available.",
+  "1db549b6414dbfab": "Add custom MCP server",
+  "628bcdc42a428476": "A server with this name already exists.",
+  "20083fe34542e21b": "Enter a valid server name.",
+  "e4c938ffecbcc0f9": "การรับส่งข้อมูล",
   "cc34f5c70e242e0e": "เปิดการตั้งค่า MCP",
   "57be8bdae2abbbff": "ดำเนินการต่อแล้ว",
   "221a3f0da8df1d56": "Image generation approval",
@@ -30656,7 +32402,7 @@
   "594d3241c4247f16": "Media model",
   "0b1af444ea9c171f": "Choose model…",
   "4e7e60c5a95f4842": ["Media settings: ", ["value"]],
-  "5f57f3ac58f21b31": "Mode",
+  "5f57f3ac58f21b31": "โหมด",
   "aa3157c9e84e34ba": "Transparent background",
   "54faa96386bef1fd": "Batch takes",
   "85852bd4b2665f53": "Estimate cost",
@@ -30689,7 +32435,7 @@
   ],
   "3ee9f5e88e327989": "Credits unavailable",
   "de4700b6798897ea": "Reference inputs",
-  "6af3b30604820829": "Models",
+  "6af3b30604820829": "โมเดล",
   "84170b19fab51ab0": "Custom dimensions (px)",
   "473eeef1e20fe572": "Transparent background",
   "4db0ebc1049b5ce5": [
@@ -30713,7 +32459,7 @@
     },
     ")"
   ],
-  "9d09a11ff4697af5": "Expand",
+  "9d09a11ff4697af5": "ขยาย",
   "5b41f9020954dc84": [
     "ยอดคงเหลือส่วนตัวของคุณมี ",
     {
@@ -30761,10 +32507,12 @@
       "v": "v"
     }
   ],
+  "5d460f49ee0e1608": "Loading context status…",
   "4d64a5dbcca933dd": "Click Status to inspect token usage, or compact/reset the bot context directly.",
   "501a0179e7fe4420": "รีเซ็ตบริบท",
   "ef36df80ec50cd4b": "Compact on cache expiry",
   "9f5da2750052fbb5": "Automatically compact idle context before prompt cache expires.",
+  "a6e4b5c28e4548b9": "Only server admins can change cache-expiry compaction.",
   "08b73ad10d22eff9": "Idle delay",
   "0f1fde4286d47966": "คัดลอกบริบทไปยังคลิปบอร์ดแล้ว",
   "b264558544efdbd9": "คัดลอกข้อความอ้างอิงไปยังคลิปบอร์ดแล้ว",
@@ -30773,8 +32521,15 @@
   "de01173b5fbd01e1": "ไม่รองรับการส่งข้อมูลรับรองไปยังห้องนิรภัยในการเชื่อมต่อนี้",
   "24e057cf2d36b5f4": "ไม่สามารถยกเลิกคำขอข้อมูลรับรองเบราว์เซอร์ได้",
   "957c609a0e8c6d28": "ไม่สามารถขอเข้าควบคุมเบราว์เซอร์ได้",
+  "7a800112d8a5f4f5": ["นำรายงาน #", ["number"], " ของฉันออกจาก GitHub และส่งอีกครั้งโดยไม่มีส่วนนี้:"],
+  "659218d772746d95": ["นำรายงาน #", ["number"], " ของฉันออกจาก GitHub"],
+  "5f6f8fe09ee31941": "Could not start editing queued message",
+  "d1661ae2922b284b": "One or more attachments failed to upload",
   "bac4c58bb0bb6b5d": "Queued message updated",
+  "b1d8ff924ddaaab5": "Could not save queued message",
+  "602861d6f8f75238": "Could not reorder queued messages",
   "2175b2119debf0bd": "Promoted queued message to independent task",
+  "8ac62cc5688092a0": "Could not promote queued message",
   "01ad9c4cd320612b": "Queued message steered into active turn",
   "78d649311bd1c4e2": "Active turn could not be steered; message remains queued",
   "47d771b2b2f2a850": "Steer request sent",
@@ -30783,20 +32538,27 @@
   "4154f5c8bf043bb9": "Bot queue",
   "80f451f8438d6000": "Refresh queued messages",
   "3149bfc3f25265fe": "(attachment only)",
+  "be10b4525ea3e427": "Stop channel task",
+  "b97263636ec3d4fc": "Cancel channel task",
   "99a4ccbc084128e9": "Move queued message up",
   "7ecc73db24514296": "Move queued message down",
   "34298c59831792b4": "Steer active turn with queued message",
   "0f9ee33c83dbc5da": "Steer now",
+  "25f9bbb57978814c": "Send queued message now",
+  "30acc752519ca54c": "ส่งเลย",
   "5ef904d60435bedd": "Promote queued message to task",
   "a74fb74aeb55c19c": "Promote to task",
   "7566f56ca0c89f26": "Cancel queued message",
   "0f7d8be53e7854c4": "Edit queued message text",
+  "df03e26adefc14f2": ["กู้คืน ", ["name"]],
   "75ec802a4eef0f25": "ข้อความในคิว",
   "03497d60e5b1f708": ["Queued messages for ", ["name"]],
   "bc6034679238026b": "Loading queued messages…",
   "77fd46110d35df5b": "No queued messages waiting for this bot.",
   "0b5ad49aaf551d78": "กำลังปรับทิศทาง",
+  "409bf13de61113aa": "Channel task",
   "4daf5c5d03e6ca77": "กำลังแก้ไข",
+  "031a7344b99484b4": "Managed in channel",
   "7499a3bd8f987e23": "ข้อความในคิว",
   "ebc635784082ede9": [
     "Edit, reorder, steer, promote to task, or cancel pending messages for",
@@ -30845,6 +32607,10 @@
   ],
   "df0b13d74a5eae90": "Enable",
   "f34d9206af99183a": "ทดสอบการทำงาน",
+  "747301ba3c16bf0a": "Waiting for answer",
+  "85bcde9c8064deac": "Waiting for takeover",
+  "beeafdc8aeca7fba": "Review approval",
+  "c4e2772a4a34efa4": "Answer question",
   "d4eea7a3345d8ea0": "Signing secret copied",
   "7d5a3bdd91018e7c": "Rotating signing secret…",
   "93a3bc79837106d3": "Signing secret rotated",
@@ -30885,7 +32651,16 @@
   "9432f92ed640435e": "เปิดข้อความส่วนตัวกับบอทนี้เพื่อเปลี่ยนการตั้งค่า",
   "cea1bffd30798e65": "เครดิตและการใช้งาน",
   "ec862d197fafa23c": "เครดิต",
+  "c1ef1dcfb2ded18f": "Billing & plan",
+  "d34f185bea5c0549": "Referrals",
+  "65464166a02f1e4d": "Referral link",
+  "b1e916b190f3231e": "รหัสเครดิต",
+  "522e516ddad74a08": "OPENBOT-XXXX",
+  "d4d2f97413f16c3f": "Destination workspace",
+  "5ec21d92deb15f90": "Amount (credits)",
   "2eb846cf56bffaac": "โปรไฟล์เบราว์เซอร์",
+  "1c03b3df0ecaf417": "Profile name (e.g. Work Chrome)",
+  "d40eefe30ef2d29a": "Working directory copied",
   "571cf889a9587cc1": "Routines & schedule",
   "d35254d57d471af6": "การเชื่อมต่อ",
   "0010f5e691c73936": "การเข้าถึง",
@@ -30894,18 +32669,42 @@
   "b26c0e60fa55793f": "การเข้าถึง MCP",
   "492f53d063cb49c7": "มาร์เก็ตเพลส",
   "9c170b740c6ee6ef": "General settings",
+  "abc2cf86c5130b64": "การตั้งค่าแอป",
   "ea36b60391c49b60": "เรียงแชท",
   "a9fd435ed58d6d9d": "แสดงขั้นตอนของเอเจนต์",
+  "96d7b4b7d55f064e": "เปิดการคิด ขั้นตอนเครื่องมือ และการเปลี่ยนแปลงความจำของแต่ละรอบไว้ตั้งแต่แรกบนอุปกรณ์และเบราว์เซอร์นี้",
+  "ee8ce4781ad30636": "Reset show agent steps to default",
   "ef2622db13ab1881": "การดำเนินการข้อความแบบกะทัดรัด",
+  "bfcc6deec1c1525c": "แสดง “แสดงความรู้สึก” “ตอบกลับ” และ “เพิ่มเติม” ข้างข้อความ และแสดงเวลาระหว่างข้อความ เมื่อปิดไว้ การดำเนินการทั้งหมดและเวลาจะแสดงใต้แต่ละข้อความ",
+  "a1414cf08d21a897": "Reset compact message actions to default",
   "cf9622cb51968556": "ลิงก์ภายนอก",
   "9dfb6337fb570499": "ขนาดอินเทอร์เฟซ",
+  "288105cf27bcda05": "The size of text and controls in the app.",
+  "d81c8ec49c73a730": "Reset interface size to default",
   "abea42ca6f9bf083": "สีแชท",
+  "c338de7ef3e5eda7": "Default chat color",
+  "40edec8f2611363b": ["Female ", ["number"]],
+  "8af823fb4019c7d9": ["Male ", ["number"]],
+  "11ca147c32d60cdb": "เสียงสด",
+  "0737f5fb1d1aea45": "Spoken voice",
   "a981396751482efb": "สไตล์บับเบิล",
   "d18b8eb91943588e": "พื้นหลังแชท",
+  "70439044a2a75ffa": "แต่ละธีมเก็บสีของตนเอง สีที่ทำให้อ่านข้อความยากจะถูกปรับให้เข้มขึ้นหรือสว่างขึ้น",
+  "32f784c9139a3601": "Reset chat background to default",
+  "f4f5900b50199f31": "ฉากหลัง",
+  "0e961d30d93f74a1": "ฉาก รูปภาพ GIF หรือวิดีโอหลังหน้าต่างทั้งหมดบนอุปกรณ์นี้ ขอให้เอเจนต์สร้างฉาก แล้วเลือก “ใช้เป็นฉากหลัง” ในคำตอบของเอเจนต์",
+  "3376b310adda5eb8": "Reset chat backdrop to default",
   "ebf587a5b3692bf7": "พื้นหลังแชท",
   "ba89fe908f7cfad3": "Remove chat backdrop",
-  "59aaed387d8ad385": "Chat backdrop",
+  "59aaed387d8ad385": "พื้นหลังแชท",
   "dc5d34c45083597f": "สีโลโก้",
+  "2519c4b6ca64bd62": "แสดงใน Dock, แถบงาน และ Dynamic Island",
+  "054b9865391ea790": "Reset logo color to default",
+  "c37ec2fc75a37d52": "Tints the bubbles of your messages.",
+  "952c8156d5947112": "Reset chat color to default",
+  "b77bf58c8d55a9a2": "บับเบิลของคุณ",
+  "12b0dd6e1a67f9b4": "ในแชทกับเอเจนต์ บับเบิลของคุณจะใช้สีของเอเจนต์ มีเพียงคุณที่เห็น",
+  "05866ebce8bce7a2": "Reset bubble style to default",
   "2bf7fd37978de5c8": "รายการติดตามและการทำงานเชิงรุก",
   "b5f25dbb12b54eb0": "การแจ้งเตือนบนเดสก์ท็อป",
   "f4ab08d742d40cc8": "ตัวอย่างการแจ้งเตือน",
@@ -30948,6 +32747,34 @@
     }
   ],
   "cd565aa46a4a8d00": "คำแนะนำสกิล",
+  "bd56c376a5c96fcc": ["คัดลอกโพสต์แล้วเปิด ", ["name"]],
+  "02f3e2eed0bbe538": ["โพสต์ใน ", ["name"]],
+  "0e003779a88d170d": ["โพสต์บน ", ["name"]],
+  "7b0ceaa5197b476f": ["เราคัดลอกโพสต์ไว้ให้แล้ว วางใน ", ["name"], " ได้เลย"],
+  "739eb63c4e1af28b": ["เปิด ", ["name"], " พร้อมลิงก์ OpenBot แล้ว"],
+  "4f7099f8b73943ee": ["เปิด ", ["name"], " พร้อมโพสต์ตั้งต้นแล้ว ปรับให้เป็นสไตล์ของคุณได้เลย"],
+  "7e758b83f9f18643": ["เปิด ", ["name"], " แล้ว เขียนถึง OpenBot สักหน่อย"],
+  "24235fb67b2d3586": ["เข้าร่วม ", ["handle"]],
+  "028fa43661e7f156": ["ติดตาม ", ["handle"]],
+  "3524eca518147767": ["ติดตาม OpenBot บน ", ["name"]],
+  "c3dcb1b04bc5acc7": "โพสต์เกี่ยวกับ OpenBot บน",
+  "f7971c430264b303": [
+    "ตอนนี้เอเจนต์ AI ของฉันทำงานบนคอมพิวเตอร์ของฉันเองด้วย OpenBot แชทและไฟล์ของฉันอยู่กับฉัน ลองใช้ดู: ",
+    ["site"]
+  ],
+  "4efa78eafcb7f57d": "ฉันใช้ OpenBot อย่างไร",
+  "f6734bc6662ac68e": "ขอบคุณ!",
+  "8d28f66c9063569e": [
+    "แล้วพบกันบน ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "!"
+  ],
+  "64e1dca328693efe": "คุณจะได้รับข่าวสารของเราที่นั่นก่อนใคร",
+  "3e99b8ccb7582d3e": "ชอบใช้ OpenBot ไหม",
+  "19b678c94de9e264": "บอกเพื่อนด้วยโพสต์เดียว ช่วยเราได้มากกว่าโฆษณาใด ๆ",
   "570e61ec807b9444": "โมเดล",
   "ee8f0b386a3ac6b4": "เครื่องมือ",
   "a624e1b6e83571d6": "โทเค็น",
@@ -31034,14 +32861,16 @@
   "ca484df60f14fa3b": "ลบบันทึก",
   "57c086e442054d04": "Return browser to dock",
   "19f76aafac4d9919": "Open browser tabs",
-  "d3525873a1d4f72a": "New tab",
+  "d3525873a1d4f72a": "แท็บใหม่",
   "437b7ec16dbdbd42": "Open new browser tab",
   "404441ee835dacf1": "Could not steer queued message",
+  "01d9eed340d8094d": "Could not send queued message now",
   "4fb2612d7b539d95": "ไม่สามารถดำเนินการคิวต่อได้",
   "b6bbcde681231d80": "ไม่สามารถอัปเดตข้อความในคิวได้",
   "1f14011de2815e3b": "ไม่สามารถจัดลำดับข้อความในคิวใหม่ได้",
   "92699b55e50576be": "Could not cancel queued message",
   "e31031886241e03f": [["name"], " กำลังทำงาน"],
+  "3f2b7367bf0ef6f2": [["names"], " และ ", ["last"], " กำลังทำงาน"],
   "39e8bb1bf7ff46c5": "Working on browser task",
   "7433f0deb7fc82fc": "Queued instructions",
   "fa131f4cea53d02f": "แก้ไขคำสั่งในคิว",
@@ -31056,6 +32885,11 @@
   "795f6b613f378165": "นำออก",
   "85f074970b9cc514": [["name"], " has a question"],
   "b68dc15c45b968f1": [["name"], " needs approval"],
+  "2e7740093ab8f162": "Sign-in window failed to load.",
+  "7f81a37639ea9994": "remote server",
+  "b5b33d6d38761e8e": ["No sign-in session was found for ", ["site"], "."],
+  "871c62d3d9490666": ["Sent ", ["site"], " session to ", ["server"]],
+  "b341ab77d37483bf": "Could not send sign-in session.",
   "b515eb25220c6468": "Dismiss reply",
   "cc059f86f0920d11": "แชร์",
   "47d5a163840cae41": "Unable to open new tab",
@@ -31063,7 +32897,7 @@
   "eaf7ad77a97794b3": "Could not hand control back to the bot",
   "3aff0055a8eac6e3": "Enter a valid web address",
   "84503ec408468440": "Unable to open address",
-  "2de33d6935738c2d": "Could not stop the bot",
+  "2de33d6935738c2d": "หยุดเอเจนต์ไม่สำเร็จ",
   "b0d1fcf61072bde9": "Live element picker unavailable; enter a selector or anchor text instead.",
   "d53e27badff6d317": "Pinned element note",
   "f29f31fc7e6b2403": ["Focused page for ", ["target"]],
@@ -31090,7 +32924,7 @@
   "a3701804f4e23e1d": "Anchor text or component label",
   "d8f3b79d0c00079d": "กล่าวถึงเอเจนต์",
   "7a80954cad21c86c": "แทรกสกิล",
-  "99584b245039300c": "Switch bot",
+  "99584b245039300c": "สลับเอเจนต์",
   "162a26f17ae8e6bc": ["Steer or queue for ", ["name"], "…"],
   "fab38fd4bdaa4094": ["ถาม ", ["name"], " เกี่ยวกับหน้านี้ (@agent, /skill)…"],
   "f5b94536ab32c3bc": "Page notes",
@@ -31117,10 +32951,46 @@
   "88d025378c2855d3": "Stop browser teaching",
   "4cf58d36e36b2581": "Teach browser task",
   "517ebc1ad6ccd22d": "Take over browser",
+  "f06dda9cab7e25f7": "Open routine thread",
+  "5530b3844493dca0": [["finished"], "/", ["total"]],
+  "19f4e1be6931407b": [
+    "Running ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " routine"
+  ],
+  "2d96125c58f7e5ca": [
+    "Running ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " routines"
+  ],
+  "b1b1e86ea33d2356": [
+    "Ran ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " routine"
+  ],
+  "0cf03c12f0e92368": [
+    "Ran ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " routines"
+  ],
+  "7c50e22eae90cb63": "การตั้งค่างานประจำ",
+  "42d6e56b67f80d0f": "หยุด",
   "9ec5491a7aebd329": "Hand back control",
-  "bc0cfea7e544f6fd": "Window",
+  "bc0cfea7e544f6fd": "หน้าต่าง",
   "81dc96691d5bf8d5": "PiP",
-  "d495131b0b6d3bb1": "Dock",
+  "d495131b0b6d3bb1": "แท่น",
   "2c741249ed762bea": "คิวถูกพักไว้จนกว่าจะสั่งดำเนินการต่อ",
   "5fc06d5a0337a21f": [
     "+",
@@ -31132,7 +33002,11 @@
   ],
   "7b1eb2afdf315b08": "Sign-in required in browser",
   "bd65c3908eec3568": "Browser takeover requested",
+  "db1e100854dc27f7": "Sign in locally",
   "c130e85c4bb98568": "Vault approval needed",
+  "715a5bad7160e102": "Interactive prompt",
+  "46c71762d0dd1ff7": "NEAR wallet approval",
+  "13ab50c7b2964ecb": "Mobile device request",
   "74a70575448e22cd": "คำตอบ",
   "2c463d7891ccc297": "ตอบกลับแล้ว",
   "c45458479459e3f9": "แชท",
@@ -31142,6 +33016,21 @@
   "41c05bb6526d8619": "Teaching",
   "d0336569c0f2b480": "Takeover",
   "b34dbaf6dcca8cba": "ส่งคืนการควบคุม",
+  "a44fe8685c3f3e97": "Sign-in failed. Please try again.",
+  "546b1055a7f3b5f7": "Username or password was not accepted.",
+  "cd3361cdece794c5": ["ลงชื่อเข้าใช้ ", ["site"]],
+  "27308426924453cb": "This site requires HTTP authentication.",
+  "a66743c1b1c0e666": [
+    "Sign in to ",
+    ["site"],
+    " in the local browser window, then click Done to send your session to ",
+    ["server"],
+    "."
+  ],
+  "fe5fe0e17a88dcc0": ["กำลังส่งไปยัง ", ["server"], "…"],
+  "4889ebc384261ca7": "Complete sign-in in the open browser window, then return here and click Done.",
+  "0eca230e01d3cd80": "The sign-in window closed. Click Done if you finished signing in, or reopen it to continue.",
+  "8c188270a5c0fa73": "Reopen window",
   "5ef4970d3b7e1f6d": "Could not register this computer.",
   "834f6141f1ab1c3a": "Denied by user",
   "142e2135963e0286": "Approval timed out",
@@ -31158,11 +33047,14 @@
   "1635665daf496377": "List directory",
   "8870a254171396c3": "Inspect tools",
   "ceb1427f019ed230": "ควบคุมคอมพิวเตอร์",
+  "b5e2e848067d78b3": "Could not update Computer Use permission",
   "d2546a89cda8f55a": "สคริปต์ในเครื่อง",
+  "24e6ca7a00676088": "ส่งอีเมลโดยไม่ถาม",
   "6e5a9f37b20607ca": "โฟลเดอร์",
   "a5b718ef586fe151": "ข้อความเมื่อไม่ว่าง",
   "a959d634705a5dc5": "แชทใหม่",
   "4652187e1159f460": "เริ่มแชทใหม่",
+  "d49dbd5fbb0e56dc": "Could not update new chat permission",
   "810bc2f325160b28": "การตอบรับด่วน",
   "d733b039f02a5134": "ความจำในตัว",
   "c78a68710c497e31": "Capture a screenshot of this display.",
@@ -31198,6 +33090,19 @@
   "2a9a577d3bbf9803": "Allow all (switch to Full)",
   "65947ad9a6cae20d": "อนุญาตครั้งเดียว",
   "7daf0f24aa9efd8f": ["Emergency Stop activated for ", ["name"]],
+  "64a01de218f02541": "Privacy & Security › Accessibility",
+  "6a7499df26abf7ee": "Privacy & Security › Screen & System Audio Recording",
+  "68f5c5c384acf3a3": "Could not open System Settings.",
+  "f2f5a3485584dd8d": "Could not reveal app in Finder.",
+  "88f45bea9fd5cd70": "Could not start dragging the app.",
+  "3d5a5aa2b4771c21": "Open System Settings",
+  "de86c4f8a7fc06b1": ["Drag ", ["name"], " into System Settings or click to show in Finder"],
+  "87abcc010f5da5fe": [["permission"], " enabled"],
+  "0a274cbce00cc0e6": ["เปิดใช้งาน ", ["permission"]],
+  "9958034db8991538": ["Turn on ", ["name"], " in System Settings."],
+  "24a064281da5cb7f": ["Press ", ["shortcut"], " anytime to capture and ask about your screen."],
+  "18542fe69e79ef4a": ["If ", ["name"], " still cannot capture the screen, quit and reopen it."],
+  "cf6255365cd6b088": "If it is missing from the list, drag the app card above into the list.",
   "00598dd3e4c12cb1": "ไม่สามารถทำงานต่อบนโมเดลสำรองได้",
   "911b77a46c079035": ["สลับเป็น ", ["model"], " แล้ว"],
   "aba31fc53c6720b5": "Choose a model for this bot in Settings.",
@@ -31322,10 +33227,22 @@
     },
     " annotations"
   ],
+  "efcb9fa02506638a": "Ask about your screen",
+  "ac86bf1231abc733": "Reset shortcut to default",
+  "7816cedf54970834": [["shortcut"], " is already in use by another app."],
+  "6856da51a46db3d6": "Ask about your screen",
+  "c9a6f6be1606d461": "Use this global shortcut anytime to capture part of your screen and ask a bot about it.",
+  "946d8345015296c9": "Press shortcut keys…",
+  "e3a874fdd4974f3d": "Click the shortcut to record a different key combination.",
+  "fa718ba93c8813cb": "Start selection",
   "b10c32722fb81062": ["Slide ", ["number"]],
+  "12ef1b779a6101c7": "Mute recap sound",
+  "1de36f130c4a6b35": "Unmute recap sound",
   "6062f8264b130e55": "หยุดสรุปชั่วคราว",
   "9b6e369e15bd4986": "เล่นสรุป",
   "3aa3c54ca2dbdbe7": "ปิดสรุป",
+  "aee6c2a58d110edd": "Full-year activity calendar heatmap",
+  "56d863b206033480": [["date"], ": ", ["count"], " events"],
   "8b339f5a3c1583a8": "42-day activity calendar heatmap",
   "f335d234026a740b": [["date"], ": ", ["count"], " messages"],
   "59265b6d803ac9f1": [["date"], ": ", ["count"], " conversations"],
@@ -31361,9 +33278,19 @@
   ],
   "c84ea6c149d1c962": "24-hour activity distribution",
   "2606dbf21e54ebdf": [["hour"], ": ", ["count"], " events"],
+  "b51075e72f109587": "Morning",
+  "e125cd2b9868d72d": "Afternoon",
+  "ff8bd7efcfde6c43": "Evening",
+  "15baddd1da44ce4b": "Night",
   "9ff731691cdd0dcd": [["count"], " เวิร์กสเปซ"],
   "56a3e6d694022790": "สรุป Wrapped",
   "652dd26131a8f36c": "View recap",
+  "495e2433afa84f49": "เอเจนต์ของคุณ ใน Chrome",
+  "d9108afb3685dede": "เพิ่มลงใน Chrome",
+  "5891ea71742a50ae": "เอเจนต์ของคุณ ในกระเป๋าของคุณ",
+  "4f7b832280f1f861": "มานั่งด้วยกันสิ",
+  "925631e21076f4c9": "อนาคตของ AI มีที่สำหรับคุณ เข้าร่วมชุมชนบน Discord และ X",
+  "d0fce2503472a6f1": "เข้าร่วม Discord",
   "253c793efb8d9502": "ไฮไลต์เวิร์กสเปซ",
   "5cbcde5782c228ed": "Syncing full history…",
   "7ed9b4ec58025b83": "Local snapshot",
@@ -31415,6 +33342,14 @@
   "39d8d12b8fc6218e": "จังหวะและสถิติต่อเนื่อง",
   "ff31b8b586635648": "วันที่ใช้งาน",
   "eee0e51fbb8ceff7": "ต่อเนื่องนานที่สุด",
+  "fef7ed65c3c63ff0": [
+    "Full-year activity (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "be28d6d5d1a288d5": "Last 42 days activity",
   "9b23ea32db40ee68": [
     "Peak: ",
@@ -31494,6 +33429,14 @@
     "% weekend"
   ],
   "ec5896027826a0c4": "โปรไฟล์นักสร้างของคุณ",
+  "08a050cf9a6c47d5": "Celebrate",
+  "357e94ab80c5601a": [
+    "OpenBot Wrapped ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "c8c95697eec9d03d": [
     {
       "i": 1,
@@ -31505,9 +33448,35 @@
       "v": "v"
     }
   ],
+  "9a0292070f4feb35": "Include bot names on share card",
   "b438bb1f5bcee614": "ดาวน์โหลดการ์ด (PNG)",
+  "e05538a6ab398a41": "Share post",
   "8dd9d6a52f3dd876": "เล่นซ้ำ",
   "aa39c8d4b0caedfb": "ก่อนหน้า",
+  "afe567dd25f21120": "OpenBot Wrapped",
+  "4bb711b65f76e539": "Replay your top bots, streaks, routines, and daily rhythm.",
+  "271ad7f38034964b": "Watch recap",
+  "1115e17c9f5a9aaf": "Worksheet name",
+  "d58de375af2d571d": "Confirm rename",
+  "3e3abcf63304a6aa": ["Rename worksheet ", ["sheet"]],
+  "129c8e1863a74c51": ["Delete worksheet ", ["sheet"]],
+  "75f47b3ce4bc2ae4": "Add worksheet",
+  "6863ec3c19e544d8": "Undo (Cmd/Ctrl+Z)",
+  "ba4746bbc753285c": "Redo (Shift+Cmd/Ctrl+Z or Ctrl+Y)",
+  "f04700434c174637": "ตัวหนา",
+  "e385758f0b6eff93": "Italic",
+  "a6513a124bdb069d": "Align left",
+  "e46157f89322f5c4": "Align center",
+  "987d9531ec03187e": "Align right",
+  "998f838ce51fadc6": "Cell colors",
+  "79d2a8b686e9370f": ["Fill ", ["color"]],
+  "0d85fc85a4decd4b": ["Text ", ["color"]],
+  "b355758170a0de64": "Decrease frozen rows",
+  "01707cfc67e5f757": "Increase frozen rows",
+  "4d4b074ab4f452bb": "Decrease frozen columns",
+  "e0f03384be0dbe79": "Increase frozen columns",
+  "54c90782d701e76e": ["Sort column ", ["col"], " ascending"],
+  "8f6985cca3db820d": ["Sort column ", ["col"], " descending"],
   "d27c0abf15356201": "This browser cannot draw slides.",
   "687612b219717474": "Preview limited to presentations with 1 to 500 slides.",
   "4a1d5f1d22d4ecb4": "Speaker notes",
@@ -31705,6 +33674,16 @@
   "21fde84faccede7e": "ยังไม่ยืนยัน",
   "480bd56b3aa6340e": "การชำระเงิน NEAR",
   "550a4c597ccbd395": "ธุรกรรม",
+  "aa77e8eec60fc278": "กำลังรอคำตอบ",
+  "f65fdb0e60d0dffe": "Dismiss awaiting replies",
+  "e03a0757632f5300": "Replies finished",
+  "9d892d8b20bb7879": [
+    "Waiting for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "8e74033dcd0ecea5": [
     "Late ",
     {
@@ -31757,6 +33736,19 @@
   "2f4ef70d15027bb0": "บันทึก",
   "89cc2f3e127dd62a": "Activity timeline",
   "6e978f9ce3bc7ce7": "กำลังโหลดกิจกรรม…",
+  "9dab23908f67072b": "Could not load activity summary.",
+  "cdba9cbc224385eb": "ข้อมูลเชิงลึก",
+  "c35b3c7186deeb45": "Top provider",
+  "e33d29764623062b": "โมเดลอันดับต้น",
+  "402f5fd9afd66334": "วันที่ยุ่งที่สุด",
+  "3074e431fe794be0": "Estimated API cost",
+  "d8cfe553dba268ef": "Model share",
+  "cc30e8a3a1a9c02d": "Activity image copied",
+  "21f66813e5e99349": "Could not copy activity image.",
+  "8bb1283f79c21c28": "Activity summary preview",
+  "18bd73dde2d98b34": "Share activity",
+  "af18b951a88efc1a": "Could not generate activity image.",
+  "b9d102d07073f33c": "Generating preview…",
   "a7403abe6217ec70": "No activity recorded yet.",
   "7d4cd2b81afaae97": [
     "suggested by ",
@@ -31766,6 +33758,10 @@
     }
   ],
   "137201e9be09ae16": "Load older activity",
+  "3c12430d056028c3": "Edit inline",
+  "bf687166132ca8ad": ["Change status for ", ["name"]],
+  "3b5040ead2b7fcdd": ["Change payment method for ", ["name"]],
+  "ac41754e6cfc962c": ["Change owner bot for ", ["name"]],
   "bc363b5f45a88cb9": "Company / Name",
   "508a53de9cc155a4": "Contact Name",
   "0cc89bd870d41d44": "Contact Email",
@@ -32045,6 +34041,10 @@
   "65466f47eea4b6d2": "Last Paid",
   "e99415bce01b1962": "Created",
   "4d31e9e61a25c97c": ["Exported ", ["count"], " customers to ", ["file"]],
+  "7775d20679220be9": "ผู้สนใจ",
+  "67a3ce4fde4e03a4": "สัปดาห์นี้",
+  "a1cbe1805b3a4080": "ผลรวม",
+  "ef1fe8ed83c7d0f6": "ต่อเดือน",
   "1d9431e5869fe2a9": "Overdue",
   "5c9de1cbb38bc0e1": "ชำระล่าสุด",
   "f520f5ea39ef52d4": "Due within 7 days",
@@ -32055,6 +34055,20 @@
   "d6aea0c65ecc78f6": "All statuses",
   "2a2714241a93ff0b": "All tags",
   "63768719d95eedbc": "All owners",
+  "ac901fe0b5ca8561": "Customers layout",
+  "fa24ee75de14f92c": "Sheet view",
+  "05719f4e836e96b8": "Table view",
+  "ddf519b1617f70cc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " customer selected"],
+        "other": [["count"], " customers selected"]
+      }
+    ]
+  ],
+  "2e478de6d8125dfc": "ลูกค้า",
   "f8aab37fbd7e2fe7": [["field"], " ถูกซ่อนจากบอท (คลิกเพื่อปลดล็อก)"],
   "7599c963e03f6267": ["ทำเครื่องหมาย ", ["field"], " เป็นส่วนตัวจากบอท"],
   "c70089611a6e67f8": ["ปรับขนาดคอลัมน์ ", ["column"]],
@@ -32086,8 +34100,14 @@
   "43ead4a81a93e1b6": "Due within 7 days",
   "95643690e5ae52ca": "ชำระครบแล้ว",
   "1cdf1aba78bf4e9f": "ไม่เคยชำระ",
+  "7c3d79f0d52a5eac": "Sheet",
+  "ce1c91994281ac47": "Table",
+  "baa83ebc9ffd7909": "Duplicates",
   "4eaaeecdc284561e": "ตัวกรองคอลัมน์",
   "8e41daacd72f6c87": "คอลัมน์",
+  "133b7fe8d6844758": "Merge selected",
+  "cf2fe837feddd364": "Export selected",
+  "89d35f96068fbc93": "ล้างการเลือก",
   "0196ea4b516cf2a4": "ส่งออก CSV",
   "5507fdc0d4a7a98e": "Loading customers…",
   "6a2f87289a8d2c02": "No customers yet. Add your first customer or connect Stripe.",
@@ -32269,6 +34289,7 @@
   "bfda81cfa9021a40": "ชำระเมื่อ",
   "158ec76168fe8231": "วิธีการ",
   "74a958107a8166e4": "เลยกำหนด",
+  "9e15a10f4d02cb21": "No duplicate customers detected.",
   "5024e9f2ff0fc403": "เปิดลูกค้า",
   "a603b905ce668eaa": "ชำระล่าช้า",
   "1f3ec2ad4f42672a": "Filter proposals by bot, customer, or reason…",
@@ -32354,6 +34375,39 @@
   "140e864d16702083": "Paste a restricted read-only Stripe API key (rk_live_… or rk_test_…) to sync customers, subscriptions, and invoices automatically.",
   "8ed7cd195707dda7": "Create Stripe key",
   "cef03005b5db2359": "Key must start with rk_live_ or rk_test_ followed by alphanumeric characters.",
+  "16e3094713d29785": "ซ่อนจากเอเจนต์แล้ว",
+  "d7ce0d26876f1cd3": [["min"], " – ", ["max"]],
+  "5862e272dbd4e5b5": ["≥ ", ["min"]],
+  "11f64f5ae8d4e0dc": ["≤ ", ["max"]],
+  "64b887aab8adfb55": ["Filter ", ["column"], " range"],
+  "a362aad61a8d65a2": "ทั้งหมด",
+  "0dd3b3b2f1e38e38": "เลือกทุกแถว",
+  "dc34d30374394072": "ล้างตัวกรองคอลัมน์",
+  "c8f9ffdc56639df1": "Earliest first",
+  "75cbac9b8d74194c": "Latest first",
+  "f527408c4ae73dca": "Low to high",
+  "03b813e9961df50d": "High to low",
+  "6c9c018e17eb4bb3": "A ถึง Z",
+  "958a5f6edc4ad700": "Z ถึง A",
+  "2adec9231d41e2e0": "No sort",
+  "898d3a63fee874aa": "ย้ายไปทางซ้าย",
+  "8688f074d8bbd153": "ย้ายไปทางขวา",
+  "162395b9f970bf26": "ซ่อนคอลัมน์",
+  "a7b6805419ae633e": "ซ่อนจากเอเจนต์",
+  "5b32b6f4d465657a": "Min",
+  "0e647965eb9b506d": "สูงสุด",
+  "76fd8d2cbc02419e": "Clear range",
+  "16708e00d779d894": "แถว",
+  "142c469f236337e3": [
+    "ซ่อน ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " รายการ"
+  ],
+  "b5333283e2ae1666": "แสดงทุกคอลัมน์",
+  "26e82fa9021bb213": "Default column order",
   "ac504acdfb0254fc": "ลูกค้าเก่า",
   "c69ca82ad4a29793": "โอนผ่านธนาคาร",
   "7e7671ad878927bf": "คริปโต",
@@ -32370,6 +34424,120 @@
   "8c1e9eab4726fd83": "แพ็กเกจ",
   "f321cdcf8976ca5f": "ครบกำหนดถัดไป",
   "0ff824fc7ea177f7": "วิธีการชำระเงิน",
+  "d0a54843dd6909c7": [
+    "Merged ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " duplicate"],
+        "other": [["count"], " duplicates"]
+      }
+    ],
+    " into ",
+    ["name"]
+  ],
+  "e7a72fe9232b8102": ["Include ", ["name"], " in merge"],
+  "d96cbf5766d525f1": [["amount"], " paid"],
+  "2a0251a95deb0d8a": "No contact details",
+  "458e357d19874a02": [["value"], " (#", ["number"], ")"],
+  "533f60425a6c6387": "Append duplicate notes",
+  "db09ae1dd21abb81": "Replace with duplicate notes",
+  "55bad4fca5629826": "Keep primary notes only",
+  "3057411a2e41de80": [
+    "Copy ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " manual plan"],
+        "other": [["count"], " manual plans"]
+      }
+    ],
+    " onto primary"
+  ],
+  "f5fbb5e0caaf38b1": [
+    "Recreate ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " manual payment"],
+        "other": [["count"], " manual payments"]
+      }
+    ],
+    " on primary"
+  ],
+  "c64b71bc820dbf1c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " payment cannot be moved (Stripe-synced or different currency)."],
+        "other": [["count"], " payments cannot be moved (Stripe-synced or different currency)."]
+      }
+    ]
+  ],
+  "caf23724d10f3256": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " plan cannot be moved (Stripe-synced or different currency)."],
+        "other": [["count"], " plans cannot be moved (Stripe-synced or different currency)."]
+      }
+    ]
+  ],
+  "2361453e47a656aa": [
+    "Delete ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " duplicate record"],
+        "other": [["count"], " duplicate records"]
+      }
+    ],
+    " after merging"
+  ],
+  "34d5680f0fd8910e": "Same email",
+  "dbf5f3ace4a7e09c": "Same phone",
+  "9e03b7537e8ef9df": "Same domain",
+  "5f8af2aca13fdb9e": "Similar name",
+  "b288374dbc800303": "Merge duplicate customers",
+  "455a4d9458dd9150": "Choose a primary customer to keep, resolve differing fields, and merge tags, notes, plans, and payments.",
+  "0666476fe8711151": [
+    "Duplicate group ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "add965261880f26c": "Matched by:",
+  "43efbc2e7f3f6348": "Select primary record & duplicates",
+  "8742386d1cdd43de": "หลัก",
+  "c16d534a8abe8307": "Make primary",
+  "d6535fa40d0deae6": "Field resolution",
+  "8c416964859958c1": "Append duplicate notes",
+  "87108e69d3115782": "Keep primary notes only",
+  "9a4a153bc60f1ac6": "Replace with duplicate notes",
+  "a1d1170a7f8ed4f8": [
+    "Merge tags (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " total tags on primary)"
+  ],
+  "4095a4bb7b577b73": "Payments are recreated with their original amounts, due dates, and paid dates. Invoice numbers and prior activity logs remain tied to the original record.",
+  "0d3db70fa744b339": "Deleting a Stripe-synced duplicate ignores its Stripe record on future syncs.",
+  "ce0aeaa2e95f8368": "Merging…",
+  "b3da873703f6bed3": "Merge customers",
   "a2537a807d2e91ba": "Owner bot",
   "4db593714737dd86": "The Stripe API key was rejected. Disconnect and reconnect with a valid key.",
   "08c1a5e703cf3084": "This Stripe key is missing required read permissions (Customers, Invoices, Subscriptions, Products, Plans).",
@@ -32415,6 +34583,63 @@
   "cade8779300af255": ["Update tags on ", ["customer"]],
   "25fe7ab1a713a1e7": ["Add plan \"", ["plan"], "\" (", ["price"], ") for ", ["customer"]],
   "f1e1dc74eb233c16": "แพ็กเกจ",
+  "35e926f7b7c1f2d3": "Seats",
+  "c21add7c0802e695": "Updated plan settings",
+  "881e216df4bfe9d4": ["Updated storage tier to ", ["gb"], " GB"],
+  "e862736b6fdc5ecc": "Credits, billing & referrals",
+  "4df9a7d698a62cfa": "Manage media generation credits, workspace plan & storage tiers, and referral rewards.",
+  "9b285dad6911560f": "Available balance",
+  "610fd155ecc739bf": [
+    "Includes ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " welcome credits"
+  ],
+  "79e675c6ba4119d9": "ใช้รหัส",
+  "cc0eeeb3f7be50d6": "ย้ายเครดิต",
+  "79a64dfef703504e": "วิธีใช้เครดิต",
+  "aceace785ffcecb3": "Spending policy",
+  "6a99cc9f64fcd4e8": "Top up",
+  "27da965a9c787afd": "Recent credit activity",
+  "53775a0661bc3e63": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " seat(s)"
+  ],
+  "abe032aefbada704": "Bring-your-own-subscription local hosting is free. Upgrade for managed team licensing and expanded cloud storage.",
+  "6ebba8b2750122da": "เปลี่ยนแพ็กเกจ",
+  "039d0c8da5f0a487": [
+    "Hosted storage tier: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " GB"
+  ],
+  "0bb08b93fd70470d": "Covers hosted sites, shared media attachments, and synced workflow assets.",
+  "39a2e73d885ffbaf": "Change storage tier",
+  "c2ab9fb3ad647fac": "Invite teammates & earn credits",
+  "945e26a81536d81b": "Share your referral link. When someone signs up and sets up a server, you both receive 250 bonus media credits.",
+  "8fb37ea5420a1869": [
+    "Earned: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " credits"
+  ],
+  "3a9700ca1ac91d88": "Copy referral link",
+  "23013b1d57cc7a4f": "Regular coding-agent turns use your own provider subscriptions or API keys. Credits are only spent on hosted image/video generation and metered add-on media tools.",
+  "b4a77bb085de775d": "Server admins can disable bot credit spending or require per-request approval above a credit threshold in Workspace & Policies.",
+  "b91176262e619dcf": "When a media step exceeds the threshold or balance, the bot pauses with an interactive approval or Credits Hold card.",
+  "f7b3bb2a99443d54": "Redeem credit code",
+  "c4eb681aa81e6d3e": "Enter a promotional or referral code to add credits to your balance.",
+  "4f5f53d79111bb8e": "Transfer credits from your personal balance to a shared server workspace.",
+  "3f0215be34281843": "Storage tier",
   "ecdab55df73d210e": ["Update plan \"", ["plan"], "\" for ", ["customer"]],
   "a0d4df0c596130a0": ["End plan \"", ["plan"], "\" on ", ["date"]],
   "006caf2ea4717c22": ["Record paid ", ["amount"], " for ", ["customer"]],

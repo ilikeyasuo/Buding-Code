@@ -429,6 +429,16 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeAuthAccess]: "auth",
   [WS_METHODS.openbotComputerActivity]: "openbot",
   [WS_METHODS.openbotWrappedSummary]: "openbot",
+  [WS_METHODS.openbotBotsPurge]: "openbot",
+  [WS_METHODS.openbotAgentAnalytics]: "openbot",
+  [WS_METHODS.openbotHostAnalytics]: "openbot",
+  [WS_METHODS.openbotMemberMessageStats]: "openbot",
+  [WS_METHODS.openbotNotificationRules]: "openbot",
+  [WS_METHODS.openbotNotificationRulesAction]: "openbot",
+  [WS_METHODS.openbotAttention]: "openbot",
+  [WS_METHODS.openbotAttentionAction]: "openbot",
+  [WS_METHODS.openbotChannelMessageMarks]: "openbot",
+  [WS_METHODS.openbotChannelMessageMark]: "openbot",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

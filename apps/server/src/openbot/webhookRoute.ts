@@ -61,6 +61,13 @@ import { OPENBOT_OUTLOOK_OAUTH_CALLBACK_PATH } from "./BotOutlook.ts";
 import { OPENBOT_MCP_LINK_ROUTE } from "./BotMcpAccess.ts";
 import { OpenBotBots } from "./OpenBotBots.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
+import {
+  decodeWatchRelayHttpRequest,
+  WATCH_RELAY_BODY_BYTES_LIMIT,
+  WATCH_RELAY_PATH,
+  WATCH_RELAY_VERSION,
+  WatchRelay,
+} from "./watchRelay.ts";
 
 const FORM_MEDIA_TYPE = "application/x-www-form-urlencoded";
 const BEARER_PATTERN = /^Bearer\s+(\S+)$/iu;
@@ -203,6 +210,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
       clientBrowser,
       routineFeed,
       safeMode,
+      watchRelay,
     } = yield* OpenBotChannels;
     const random = yield* SecureRandom.SecureRandom;
     const maybeBots = yield* Effect.serviceOption(OpenBotBots);
@@ -210,6 +218,8 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
     const maybeConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
     const maybePath = yield* Effect.serviceOption(Path.Path);
     const maybeEnv = yield* Effect.serviceOption(HostProcess.Environment);
+    const maybeWatchRelay = yield* Effect.serviceOption(WatchRelay);
+    const activeWatchRelay = Option.isSome(maybeWatchRelay) ? maybeWatchRelay.value : watchRelay;
     const windows = new Map<string, { since: number; count: number }>();
     const publishedPagePostWindows = new Map<string, { since: number; count: number }>();
 
@@ -1857,6 +1867,31 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
         return answer(signed.format !== undefined && status == 202 ? 200 : status);
       },
       Effect.catchCause(() => Effect.succeed(answer(503))),
+    );
+
+    yield* router.add("POST", WATCH_RELAY_PATH, (request) =>
+      Effect.gen(function* () {
+        if (!activeWatchRelay || safeMode.isActive()) return answer(503);
+        const ticket = bearerToken(request.headers["authorization"]);
+        if (!ticket) return answer(401);
+        const raw = yield* readJsonBody(request, WATCH_RELAY_BODY_BYTES_LIMIT);
+        if (!raw.ok) return answer(raw.status);
+        const decoded = decodeWatchRelayHttpRequest(raw.value);
+        if (!decoded) return answer(400);
+        const outcome = yield* activeWatchRelay.deliver({
+          ticket,
+          ts: decoded.ts,
+          sealed: decoded.sealed,
+          proof: decoded.proof,
+        });
+        if (outcome.status === 200 && outcome.sealed !== undefined) {
+          return HttpServerResponse.jsonUnsafe(
+            { v: WATCH_RELAY_VERSION, sealed: outcome.sealed },
+            { status: 200, headers: { "cache-control": "no-store" } },
+          );
+        }
+        return answer(outcome.status);
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
     );
 
     yield* router.add(

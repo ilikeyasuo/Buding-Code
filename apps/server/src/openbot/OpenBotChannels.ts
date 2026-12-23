@@ -221,6 +221,7 @@ import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
 import { makeBotWebhooks } from "./BotWebhooks.ts";
+import type { WatchRelayService } from "./watchRelay.ts";
 import { BotRoutines } from "./BotRoutines.ts";
 import { ChannelRoutines } from "./ChannelRoutines.ts";
 import { ChannelTurnState } from "./ChannelTurnState.ts";
@@ -328,6 +329,7 @@ export class OpenBotChannels extends Context.Service<
     readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
     readonly routineFeed: Effect.Success<ReturnType<typeof makeBotRoutineFeed>>;
+    readonly watchRelay?: WatchRelayService;
     readonly tables: Effect.Success<ReturnType<typeof makeBotTables>>;
     readonly dashboard: Effect.Success<ReturnType<typeof makeBotDashboard>>;
     readonly sidebar: SidebarLayoutStore;

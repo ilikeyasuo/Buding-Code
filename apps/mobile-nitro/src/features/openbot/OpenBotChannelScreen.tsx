@@ -101,7 +101,7 @@ import {
 } from "../../state/composerAttachments.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { openbotChannelMessageMark, serverEnvironment } from "../../state/server.ts";
+import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { useIOSChromePosture, usesLargeIOSComposerControls } from "../../ui/chromePosture.ts";
 import {
@@ -672,7 +672,9 @@ function ChannelView(props: {
       ),
     [allMessages],
   );
-  const canMarkMessage = useAtomValue(openbotChannelMessageMark.permissionAtom(environmentId));
+  const canMarkMessage = useAtomValue(
+    serverEnvironment.openbotChannelMessageMark.permissionAtom(environmentId),
+  );
   const [pinOverrides, setPinOverrides] = useState<Readonly<Record<string, boolean>>>({});
   const [reactionOverrides, setReactionOverrides] = useState<
     Readonly<Record<string, string | null>>
@@ -722,7 +724,7 @@ function ChannelView(props: {
     if (!canMarkMessage) return;
     const result = await runAtomCommand(
       appAtomRegistry,
-      openbotChannelMessageMark,
+      serverEnvironment.openbotChannelMessageMark,
       {
         environmentId,
         input: {
@@ -765,7 +767,7 @@ function ChannelView(props: {
     setReactionOverrides((prev) => ({ ...prev, [entry.id]: nextEmoji }));
     const result = await runAtomCommand(
       appAtomRegistry,
-      openbotChannelMessageMark,
+      serverEnvironment.openbotChannelMessageMark,
       {
         environmentId,
         input: {

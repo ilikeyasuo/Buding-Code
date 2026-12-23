@@ -455,8 +455,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " file"],
-        "other": [["count"], " files"]
+        "other": ["共 ", ["count"], " 個檔案"]
       }
     ]
   ],
@@ -3697,8 +3696,7 @@
       "count",
       "plural",
       {
-        "one": ["Ran ", ["count"], " subagent"],
-        "other": ["Ran ", ["count"], " subagents"]
+        "other": ["執行過 ", ["count"], " 個子助手"]
       }
     ]
   ],
@@ -3730,8 +3728,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " agent"],
-        "other": [["count"], " agents"]
+        "other": ["共 ", ["count"], " 個助手"]
       }
     ]
   ],
@@ -3882,8 +3879,7 @@
       "count",
       "plural",
       {
-        "one": ["In ", ["count"], " day"],
-        "other": ["In ", ["count"], " days"]
+        "other": [["count"], " 天后"]
       }
     ]
   ],
@@ -6039,7 +6035,7 @@
   "d9819471d6fab48f": "Hide items",
   "1416042e4d3291df": "Show items",
   "c941bad629bb28aa": ["同意 ", ["name"]],
-  "9f12ae816ab8d2a8": "Managing MCP servers requires permission to manage providers.",
+  "9f12ae816ab8d2a8": "管理 MCP 伺服器需要管理提供者的權限。",
   "5d91deb6e6c5cb88": "就緒",
   "3621b68bdaed7854": "已略過",
   "fbecd088fa73cff9": "資料匯入",
@@ -6078,7 +6074,7 @@
   "a375dcd0b23c850d": "預覽",
   "639d6c8b50689635": "Sign in to publish",
   "5b4feb1a6af8c30b": "Share bot template",
-  "57629090874b4793": "Publish bot",
+  "57629090874b4793": "發布此助手",
   "b2aa646752352f2a": "Publish skill",
   "8812395f356e709c": "My submissions",
   "505a2a9deaa8fa0e": "登出",
@@ -6105,7 +6101,7 @@
   "ec5e89ce54bc1048": "生成連結",
   "f39019c025583c31": "Disable link",
   "af425b7f9e0f07a5": "Link disabled",
-  "04ec3abe9a3aecbc": "No bots yet.",
+  "04ec3abe9a3aecbc": "還沒有助手。",
   "960ac1bb1f9b035c": "Show creator avatar",
   "1b51b0d5fb00f898": "Submit for review",
   "c218961925d6ad06": "Update listing",
@@ -6261,7 +6257,7 @@
   "4ad396c1741fd7f7": "Could not load shared tables.",
   "4e77a791f498336b": "Delete this table for all bots? Its records cannot be recovered.",
   "371750b33315304c": "Created outside OpenBot",
-  "fa515a3ba6937a6b": "Removed bot",
+  "fa515a3ba6937a6b": "已移除的助手",
   "30dff16cc57dbab3": "未計數",
   "34bec743b7d29705": ["Rows: ", ["count"]],
   "b2e8bac679effe49": "Check the workflow fields before saving.",
@@ -6276,7 +6272,7 @@
   "f2c8036de4781c28": "Input text",
   "95a0fc5c1272c09b": "Image input",
   "c64ab020a8d1c210": "使用的模型",
-  "fdb07d6509f37d90": "Bot",
+  "fdb07d6509f37d90": "助手",
   "34c86ac495f1085d": "Generate image",
   "958808de8f268045": "Generate video",
   "365ff741c462662c": "條件",
@@ -7017,6 +7013,7 @@
   "d70378e0bd2aee00": "Describe the bot or a change to its profile",
   "47c9b0e8048ab70d": "生成中…",
   "31d2c07c6bd441ec": "Generate",
+  "aad812845af995e2": "頭像顏色自動選取",
   "a20f7876866f2ef5": "Such as Commander",
   "172681c538e59755": "Such as Lead, or Designer",
   "c4b02ba7dfc9506e": "File access",
@@ -7024,7 +7021,7 @@
   "70df7a4160eeddb1": "Concurrent tasks",
   "25da44c408116be8": "Loading duties…",
   "eec40ae9cb265eb9": "What this bot is responsible for and how it works",
-  "22bce906cfb793b2": "New bot",
+  "22bce906cfb793b2": "新建助手",
   "f2e505be20625869": "Pick what the bot runs on, then who it is. It gets its own project, and its duties go into the rules file there.",
   "1b623443ebf74d30": "供應商",
   "e408c57aea8cdeb9": "標識",
@@ -7032,6 +7029,8 @@
   "9e95e9450d526767": "Generate profile",
   "97585565390197f6": "放棄",
   "e321d312eb7386a8": "Apply",
+  "cd0ed9dc381d7994": "頭像的顏色",
+  "5722a08edf8eb345": "隨機外觀",
   "4614a422f1430cd7": "名字",
   "d3f299150f9ea6cd": "Title (optional)",
   "f29b8cf26643d79d": "File access",
@@ -7042,6 +7041,8 @@
   "62f8a7774dc1ffb7": "排隊",
   "c711b55bc1500f08": "引導",
   "59c944666b047816": "Concurrent tasks",
+  "07f93b65b4ad24e0": "快速確認回覆",
+  "f5835ad25e81d75c": "在開始較長任務前先傳送簡短回覆。",
   "b5e56ec9bff7b06b": "Duties (optional)",
   "334129c2b172c856": "Duties",
   "7dd2c4ea72caa4b3": "The duties changed on disk after you opened them. Reload to see the new version; your edits here will be replaced.",
@@ -7067,7 +7068,7 @@
   "caba814f204b40ac": "分享卡片",
   "c8e5d8e9e51be6fb": "重新載入",
   "9eb2dbf6073def42": "儲存",
-  "9158eae47c21b730": "Bot model",
+  "9158eae47c21b730": "助手使用的模型",
   "1dda972c142bfa0a": "Bot permissions",
   "9c61fea13eda3101": "備用模型，按順序排列",
   "09963a9bb5939b3c": ["將 ", ["model"], " 上移"],
@@ -8613,8 +8614,8 @@
       "count",
       "plural",
       {
-        "one": ["Show ", ["count"], " more"],
-        "other": ["Show ", ["count"], " more"]
+        "one": ["再顯示 ", ["count"], " 個"],
+        "other": ["再顯示 ", ["count"], " 個"]
       }
     ]
   ],
@@ -9899,6 +9900,12 @@
   "c60e1bdea6022614": "This commit is not in the thread's workspace",
   "a480b18658a30b68": "Open link",
   "012159ac7b90ba7c": "Unable to open pull request link",
+  "a4ac071959ee3a5d": "請輸入 http:// 或 https:// 網址。",
+  "cc535a20dac503be": "無法連線到語音伺服器。",
+  "a1e78cf301e4cfbf": "伺服器拒絕了此 API 金鑰。",
+  "6616248db22e136e": ["伺服器傳回 HTTP ", ["status"], "。"],
+  "bd0fce9b8ac2e7a2": "伺服器未傳回有效的 OpenAI /models 回應。",
+  "1bd601f930f97bbd": "伺服器未傳回相容 OpenAI 格式的模型清單。",
   "de1be67854b45646": "Invalid keybinding.",
   "d8c1d99f74954d77": "No environment is selected.",
   "68a71b09cb86bb87": "This connection cannot restart the resource monitor.",
@@ -10210,15 +10217,17 @@
   "3bbae7c96b6cbfc3": "Open app",
   "c844eb016d679bd5": "Recommended starter role",
   "a9a6ea214b2359e3": ["Avatar color ", ["hue"]],
+  "bb7eb171a942295d": "頭像風格",
+  "5a5a187427b8b97c": ["頭像外觀 ", ["number"]],
   "98cbc71ce34336b7": "AI Engineering Team",
   "1199d0092fe2822a": "Create your first engineering bot",
-  "0560ebfc532595a2": "Start with Boss A to oversee your projects and spin up dedicated role teams in one sentence, or pick any standard engineering role below.",
+  "093dcd810942b8d4": "從 Boss A 開始統籌你的專案，一句話建立專屬角色團隊；也可選擇標準角色、產生自訂設定，或安裝範本。",
   "11abf926b7c35e41": "稍後",
   "20e561260f09cc77": "Recommended first bot",
-  "887533af27cca2e5": "Customize this bot",
   "2d28790771f36fef": "Role / Title",
   "7c77b90fb24cd359": "Duties & positioning",
   "61935307ef253604": "Provider & model",
+  "e7a7efd95d26388c": "更多選項與範本",
   "de84be355ce72cba": "Tip: Bind any code repository folder to a bot or channel later, or ask Boss A to create project-specific bots for you.",
   "a9259586993dea80": "建立中…",
   "82e6884932985a0f": "Create & start chatting",
@@ -10395,7 +10404,7 @@
   "50772f24fbbd54f3": "Agent task threads",
   "c0beb9666d3afffb": "Isolated task threads that bots can run, branch, close, and reopen.",
   "aaefa2f82e9c2a0b": "New task thread",
-  "4eb9f15722252eaf": "Bot",
+  "4eb9f15722252eaf": "助手",
   "3ac8ed47fe50bd34": "頭銜",
   "87d0b7005cf0bc62": "Brief",
   "bba1e3a22505b87f": "正在開始…",
@@ -10418,7 +10427,7 @@
   "64058c02cf535ed5": "Edit bot picture",
   "23a19154d8b09d0f": "Picture to upload",
   "02f9269b75a70abc": "Pick a color automatically",
-  "acad014b87311033": "Bot color",
+  "acad014b87311033": "助手的顏色",
   "696323813e02e99f": "Bot picture",
   "58c9024be4791706": "影像",
   "111a44209dc6e701": "刪除",
@@ -10435,6 +10444,7 @@
   "420495e182c8f41c": ["給 ", ["name"], " 發訊息"],
   "dd01bbc535f0b6b5": "Message the channel",
   "0eb20c05c6f7254f": "The attachment limit has been reached.",
+  "faec8c5ff1bb03fb": [["name"], " 接下來讀取"],
   "ca7e30012550b7d2": "Some files did not upload. Remove them or try again.",
   "4a20e3b98c16ea3a": "Quick mention members",
   "7cbb077c92b90863": "成員",
@@ -10603,6 +10613,13 @@
   "f496641e7abe6fb8": "成員保留頻道會話的簡短摘要,使用更少的令牌。",
   "1f81b80589b95565": "緊湊",
   "94f0d4533d1a0495": "刪除歷史記錄",
+  "3a83252c7af324c9": "工作區與歷史記錄",
+  "e1e4c7a861da1791": "智慧體檔案",
+  "31db1a62ae4d95ce": "各助手用量",
+  "da9ea5b042584463": "新聊天",
+  "2903564c33ac34c2": "與此機器人開啟全新的私訊對話。",
+  "3eec3798c0a6e6a1": "刪除聊天記錄",
+  "3f7eab9720795e93": "永久刪除此機器人的私訊討論串。",
   "2bd31b162944ceff": "訊息會被刪除，成員也會忘記它們。頻道設定保持不變。",
   "aba29e77e52bca46": "刪除",
   "5ca392122b48c63c": "The channel request failed.",
@@ -10612,7 +10629,7 @@
   "0d71df2d961315dc": "Could not restore the channel.",
   "bea9a45c257fabb8": ["Delete ", ["channel"], " for good?"],
   "a854436f4b1218a1": "Its messages and files are removed. This cannot be undone.",
-  "698df94cfb830a1c": "Search bots",
+  "698df94cfb830a1c": "搜尋助手",
   "c5820a8cd7fc036d": ["將", ["bot"], "設為頻道負責人"],
   "6abf72bd727cb146": ["移除成員 ", ["id"], "（不可用）"],
   "ed21facd2c9b0c79": ["Could not create ", ["channel"]],
@@ -10620,7 +10637,7 @@
   "0b869980710bb1a4": "What this channel does",
   "588ae24f67093691": "What work is this channel responsible for?",
   "176be416c92fe762": "Create a bot first, then add it to this channel.",
-  "f90519fa51a7a99c": "No bots match.",
+  "f90519fa51a7a99c": "沒有匹配的助手。",
   "d0c6c080016dc88e": "Make lead",
   "1c1c333811535500": [
     "成員 ",
@@ -10704,6 +10721,8 @@
   "d95bb1cd5cdf67d8": "找不到檔案",
   "bc5eccb4be5b63b1": "新增資料夾…",
   "3f537679641bdb86": "A lasting fact or preference",
+  "b8b18e8a40fd1eb5": "要刪除此記憶嗎？",
+  "7521e7f0afa38f9a": "這會將其從此頻道機器人的記憶中永久移除。",
   "ea49315a6c681cb1": "修改記憶",
   "8e2785d461b8e26c": "無法更新記憶。",
   "4828e3bbefa21cf6": "刪除這條記憶",
@@ -10787,13 +10806,16 @@
   "0f2b30ac22430332": "Could not load older messages.",
   "94dc4dac6881e65d": "頻道操作未成功。",
   "80fadefb65d2df0a": "刪除這條訊息？",
-  "f16cb3ad6e902577": "This removes the message for everyone in this chat. Bots can still remember it.",
+  "f16cb3ad6e902577": "此聊天中的所有人都將看不到這條訊息。智慧體仍可能記得它。",
   "0fe1cfb96a11ca50": "Could not delete the message.",
   "22f83735edef37b5": "取消任務",
   "69c857cd8305d51b": "取消後無法繼續這些任務。",
   "bb01141792e41958": "Could not load the cited response",
   "9589508432b3f913": "Click the citation to try again.",
   "19eaab0f8c742cb5": "The cited response is unavailable",
+  "f1a0f719c6088eb2": "無法將頻道標記為未讀。",
+  "2588317163157e31": "已從此處標記為未讀",
+  "77b9656f19e681d1": "無法取消釘選訊息",
   "1f01d6c6c8e2bcd9": "使用量受限",
   "09b358b42189e2a1": "上限即將重設",
   "93de370be765741c": ["將於 ", ["minutes"], " 分鐘後重設"],
@@ -10891,6 +10913,7 @@
   "5608a94dd87ebbae": "酸橙色",
   "4765c26f3c0df655": "綠色",
   "05e5b4120243a243": "青藍色",
+  "4d86edd4ce20df89": "Sky",
   "1cc0f3ddca490b5f": "藍色",
   "d1d0ebcf77183062": "靛青色",
   "f08ca0f6d84097e7": "紫色",
@@ -11115,6 +11138,8 @@
   "504941e50227c79e": "Choose what happens when a member hits a temporary error or rate limit.",
   "f5675ef3d7fcbe89": "最多重試 3 次。單輪費用超過 0.25 美元時，僅重試 1 次。",
   "533ff8a6e3ee0bee": "移除頻道",
+  "cd26e56b917ea604": "無法釘選訊息",
+  "afc7eb155127d621": "無法更新表情回應",
   "9a726dafca1759f6": "答覆",
   "7975d309d3daa6cb": "複製文字",
   "75c0543706408a8c": ["Jump to ", ["name"], " DM"],
@@ -11189,13 +11214,14 @@
   "d8f8fde996b4c7d8": "Filter by type",
   "cc61c0e08d01bcfe": "所有",
   "223a9b95ce7ee2c5": "DMs",
+  "e05207c654cce497": "操作與設定",
   "189f0ba3e3edc4ca": "搜尋結果",
   "923f23c203c37117": "任務清單",
   "940fc4e093a5a0ff": "排程與例行任務",
   "ca31a524af20ad2e": "Scheduled",
   "f9e428e31276a07a": "DM",
   "d05f56d2129e990b": "搜尋",
-  "d5b1363fe2637879": "All bots",
+  "d5b1363fe2637879": "所有助手",
   "86ae93641ba184ad": [
     {
       "i": 1,
@@ -11331,7 +11357,7 @@
   "22d752c6b70193fb": ["Please complete required field: ", ["field"]],
   "f6e8b882de9f9541": "Could not respond to the confirmation request",
   "6692a969ad185d9e": "Could not dismiss the confirmation request",
-  "eb84517c95dccad2": "Submit",
+  "eb84517c95dccad2": "提交",
   "9d40801e3afcf685": "Choose an option…",
   "4f15034231f60427": "Additional note",
   "6a36e6548acb2f6e": "Optional note for the bot…",
@@ -11348,6 +11374,13 @@
     " min"
   ],
   "a87212dee280b4c9": "無",
+  "978d4257c3d14a12": "聲音",
+  "16451f21e0ce7025": "即時語音",
+  "5bce8fc948685fcf": "女聲",
+  "dfb6d7d45e94a5af": "男聲",
+  "c18895a15ac8a37f": "其他",
+  "654613856af6ebe1": "朗讀語音",
+  "3d4c86637adf73f6": "即時語音用於語音通話；朗讀語音用於大聲朗讀回覆。",
   "e33c5f2cf62cd08d": "確認破壞性操作",
   "38f2855958b3a8d0": [
     "確認 ",
@@ -11415,21 +11448,23 @@
   "ce2d3ac4fec5745e": "Filter pinned messages",
   "dfcaa7a8efd41b6e": "你",
   "c13eacff748c818e": "Unpin message",
-  "acfae34d2d76f6db": "Could not send to channel.",
-  "351bf45b726bf328": ["Sent to #", ["channel"]],
   "0086d5dbd3e3ee47": "Filter channels…",
   "e8cbe68e1144872a": "Filter channels",
   "44f956b7725c7ca6": "選擇頻道",
+  "aeabd9980437ebba": "選擇一個使用中的頻道，將此訊息加入其草稿並在傳送前檢視。",
   "a7aa26cfc1d67279": "技能學習",
   "f574e91662aef3a8": "拒絕",
   "a15041b8f737f1c4": "接受",
   "b72fabac88ade055": "Reactions",
   "bca36e6e774eab9d": ["Remove ", ["emoji"], " reaction"],
+  "300110e27c2c9aab": ["新增 ", ["emoji"], " 表情回應"],
   "8748c5d75a58f27c": ["回應 ", ["emoji"]],
+  "ea708118b1923131": "更多訊息操作",
   "27d880a68d6d9b4c": [["emoji"], " reaction, ", ["count"]],
   "c19573a778c08654": [["emoji"], " reaction"],
   "dfefe3a51152149d": "傳送到頻道",
   "e7f022b49476cf3f": "Pin message",
+  "e39e1641c0526f25": "從此處標記為未讀",
   "9fe72a0837681781": "React to message",
   "a30c0c3311abd999": "置頂訊息",
   "edc49e42e6e68c6f": "Current chat",
@@ -11438,17 +11473,14 @@
   "0b5d01bfca87dde8": "沒有置頂訊息",
   "1667a3e063755055": "Pin important messages to find them quickly here.",
   "b31682d3c780ef48": "傳送到頻道",
-  "fce3a4516f2422d2": "Choose an active channel to post this message to.",
+  "bd6ccbea3097227f": "刪除此訊息",
   "381c19b5c4d4dffa": "No matching channels.",
-  "f877eac37d144c9b": [
-    "Send to #",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "0d00a8b718362990": "在頻道中開啟",
   "b67dfd6af7548dc9": "已置頂",
   "36d82540f878c3ab": "React to message",
+  "351e5f2bd70acb68": "Unpin message",
+  "3687b31d1eb78530": "Pin message",
+  "754d86e69b0674a2": "從此處標記為未讀",
   "3b62e2370bc1961b": "無法拒絕行動裝置請求",
   "3728777ca8964599": "NEAR 轉帳",
   "679c8a4dc5a54f4a": "合約呼叫",
@@ -11882,8 +11914,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " account"],
-        "other": [["count"], " accounts"]
+        "other": [["count"], " 個帳戶"]
       }
     ]
   ],
@@ -12292,6 +12323,7 @@
   "81665d075454d4f3": [["label"], ": Limited."],
   "c4c0a9a5a182aa6b": [["label"], ": Not ready."],
   "c77fb2068a5a56ec": "供應商",
+  "dd0b74813807f062": "工具與外掛",
   "df0b1926f0b24578": "新增供應商",
   "3b205a1c17c06fbd": "收藏",
   "1a0c999db1e9896a": "新增供應商",
@@ -12632,8 +12664,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " comment"],
-        "other": [["count"], " comments"]
+        "other": [["count"], " 條評論"]
       }
     ]
   ],
@@ -14534,6 +14565,8 @@
   "2610f6db57c5e312": ["共 ", ["projectName"], " 個檔案"],
   "bb60a3700a8053c6": "More matches available. Refine your search.",
   "ffe1f2305d0a274d": "檔案載入中…",
+  "f1278a1014c7f2c9": "尚無此機器人的檔案記錄。",
+  "7de5fd46f39c7a7a": "開啟檔案庫",
   "723d88a5fa7e2fdd": "No matching files.",
   "4f35510f82831e79": "File explorer",
   "6e121d73fc197357": "Resize file explorer",
@@ -15375,8 +15408,8 @@
       "count",
       "plural",
       {
-        "one": [["count"], " folder"],
-        "other": [["count"], " folders"]
+        "one": [["count"], " 個資料夾"],
+        "other": [["count"], " 個資料夾"]
       }
     ]
   ],
@@ -16750,8 +16783,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " selected"],
-        "other": [["count"], " selected"]
+        "other": ["已選擇 ", ["count"], " 項"]
       }
     ]
   ],
@@ -17609,8 +17641,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " failed"],
-        "other": [["count"], " failed"]
+        "other": ["失敗 ", ["count"], " 個"]
       }
     ]
   ],
@@ -17629,8 +17660,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " running"],
-        "other": [["count"], " running"]
+        "other": [["count"], " 個執行中"]
       }
     ]
   ],
@@ -17873,6 +17903,16 @@
   "1dba319be363366f": "No results found.",
   "87cdf1594c1d940e": "搜尋中…",
   "131f2af2717d2232": "Invalid regular expression",
+  "908edc669a480ce3": "要還原預設本機伺服器嗎？其機器人、頻道與工作區狀態將重新連線。",
+  "f13868e51ad91bdc": "已還原預設本機伺服器",
+  "11d14dc0cb234d7a": "要永久捨棄已刪除預設伺服器的備份嗎？此操作無法復原。",
+  "50cc8a6da16131df": "已捨棄已刪除伺服器的備份",
+  "f5026cc87644d0e0": "已刪除的預設伺服器",
+  "dccf85c4b729e211": "還原預設伺服器",
+  "cc9d844d6d34eb55": ["本機伺服器「", ["label"], "」將保留以供復原，直至捨棄。"],
+  "40d9802bd88f555e": "重新連線或復原此電腦上的預設本機伺服器。",
+  "9d81f45a6c0855db": "還原預設伺服器",
+  "03926805511f25f2": "你可以還原先前的本機伺服器資料，或將其永久捨棄。",
   "c9da72a875e4c67b": "Clipboard API is unavailable while copying version.",
   "739ae9d3715dd287": "Failed to copy version to the clipboard.",
   "159a22a3fe191ef2": "Could not copy version",
@@ -18163,7 +18203,7 @@
   "6926af8ef81aa40a": "桌面版",
   "e29138233134f2b1": "移動裝置",
   "b496347fa0c25ab7": "Tablet",
-  "cf351d5d12aa11e4": "Bot",
+  "cf351d5d12aa11e4": "助手",
   "71b051cc106b540c": [
     [
       "count",
@@ -18316,7 +18356,10 @@
   "a72ad01a6ab0217a": "Not granted",
   "fdb9ad92336452ce": "Required on host",
   "9f90d63bcad3e2a7": "管理設定",
-  "d9610359e93336f7": "Open System Settings",
+  "84bf098bd648924d": "此機器人的新瀏覽器分頁將使用所選設定檔。",
+  "4b47996e2a4d35d1": "工作資料夾",
+  "4393212d4c86b063": "通知層級",
+  "d9610359e93336f7": "開啟系統設定",
   "8fdca2e5ce112b92": "已拒絕",
   "298ff7a5cf4e2568": "無法使用",
   "644694cc7cfcccda": "Loading Computer Use status…",
@@ -18504,6 +18547,17 @@
   "b848773fd942cc02": "安裝",
   "97aa58a720469371": "Plugin Store",
   "ce96fc01807cae19": "線上",
+  "55cd2da9bf3fa299": "等待設定",
+  "170a361a8cc8e2b2": "你的伺服器已上線並就緒。",
+  "fde86341c4e11d25": [
+    "已以 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 登入。"
+  ],
+  "86a341a094d78a82": "開啟工作區",
   "88516c68e8bb86e0": "本機",
   "26be767c8026bc9f": "Loading plugin catalog…",
   "73f9f33220dc3947": "No matching plugins in catalog.",
@@ -18532,6 +18586,18 @@
     },
     " 個檔案"
   ],
+  "140950cce685ee2d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個檔案 · ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "62562f4d4eb18d93": "此機器人擁有的工作區檔案、附件與產生的資產。",
   "2641e96ead74fb75": "Synced",
   "79f21a20be761794": "Advanced: Publish HTML site manually",
   "9269b0b5b909d804": "發布",
@@ -18750,9 +18816,147 @@
   "aa07b67c993825a5": ["Server Hermes directory (e.g. ", ["path"], ")"],
   "8fea9bb692bbf9fd": "Server Hermes directory path (e.g. ~/.hermes)",
   "6fce82061f108588": "Server Hermes directory path",
-  "8d655c20dbf6e650": "Import bots from ZIP",
+  "2b5a06d75af41a16": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 個機器人"],
+        "other": [["count"], " 個機器人"]
+      }
+    ]
+  ],
+  "ec29a60886220f73": "有些項目不會遷移",
+  "05a0804edde87489": ["名為 ", ["name"], " 的機器人已存在。匯入將會額外新增一個。"],
+  "306c3d28c1210384": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 個設定檔"]
+      }
+    ]
+  ],
   "ab3678d86e39e8c4": "Load folder",
+  "66c8d1d5fc1fd211": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 匯出檔案"
+  ],
+  "9f6bf6de68d5811f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 匯出"
+  ],
+  "22a11378278639b3": [
+    "檔案共 ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a41c2123dc97ffbd": "沒有工作區檔案",
+  "c2ba6e3b72ee7c34": "另選一個",
+  "7e4a8a0cf8651748": "要匯入重複的智慧體嗎？",
+  "ba549386d9e9c54d": "重複的機器人名稱",
+  "826a0fbe2326e042": [
+    "此伺服器已存在以下機器人：",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "。匯入會為每個機器人建立獨立副本，各有自己的聊天、檔案與記憶。"
+  ],
+  "957c5b5920ad9440": [
+    "已選 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " 項"
+  ],
+  "e714dd1d8bb01159": "名稱已被使用",
+  "ef4d369d34cbea11": [
+    "名為 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 的機器人已存在。匯入將會額外新增一個。"
+  ],
+  "3f22c65c96ac8388": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 項技能 · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " 個例行任務 · ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " 筆記憶"
+  ],
+  "07236ce64c0527ae": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個機器人 · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " 個例行任務 · ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " 筆記憶"
+  ],
+  "8cbebcc3fdf60b15": "至少選擇它的一個助手，才能匯入它。",
+  "4e75b68416a5ef3a": [
+    "匯入時不含 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "。"
+  ],
+  "d3bca66e5698ff45": "來自 Hermes Agent 的智慧體",
+  "0a455c965d080629": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · 只讀 · 不複製 .env 中的金鑰"
+  ],
+  "c259aa996955c3b3": "此前已匯入過",
+  "ed99832c04e36829": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 來自這個設定檔。它的對話會保留。"
+  ],
+  "3fd2ddb54a708147": "更新它",
+  "434240a257778a79": "不做更改",
+  "5ba49ed7d2cb986e": "管理 MCP 伺服器需要管理提供者的權限。",
   "08c9dfd4bb6997c8": "Transfer from another computer",
+  "23a07b33b327ed8b": "使用「傳輸」可一併遷移助手和設定。",
   "bd42a2ce56944c8f": "已修改的技能",
   "f100d1e33b2c3552": ["更新 ", ["name"], " 的選擇"],
   "1e234b49b69cb36f": [
@@ -18777,6 +18981,8 @@
       }
     ]
   ],
+  "1cb2350a2e002143": "選擇要管理本機技能的機器人",
+  "baf731cfc34a0987": "新增自訂伺服器",
   "b1784e1efdcd025d": [
     "Installed ",
     ["name"],
@@ -18855,11 +19061,21 @@
   ],
   "7a04eb4c480b848d": "No bots match your search.",
   "6ab05d286639293e": "正在安裝…",
+  "8b84cb68876a4aba": "此環境不允許管理本機技能。",
+  "bbfbb9c7fed3a582": "請先建立一個機器人，再管理其本機技能。",
+  "7f40238dc47274cd": "本機技能庫",
+  "89422c50254c0671": "直接在你的機器人上建立、編輯、啟用或匯入 GitHub 技能。",
+  "eda22e6f4c49db40": "你的本機技能",
+  "03dac46bb78d0b68": "管理已安裝的技能、編輯指示或從 GitHub 匯入。",
+  "7eaebd8cab888e91": "管理本機技能",
   "85401658ec61af92": "OpenBot marketplace",
-  "a23004cfa8efbdcb": "Optional: browse public skills or paste a link to install (no sign-in required).",
-  "7cd08a13c1d54cb3": "Optional: browse public bots and skills or paste a marketplace link to import (no sign-in required).",
+  "89d8ec97d63d442b": "瀏覽應用程式、公開技能與本機技能，或貼上市集連結以安裝。",
+  "b7fad81b354ddc3b": "連線應用程式與 MCP 伺服器、瀏覽公開機器人與技能，或管理本機技能。",
   "2418e32afde270c2": "摺疊",
   "3e2ce1afebf93bab": "Sign in with your OpenBot account email only if you want to publish bots/skills or import private share links.",
+  "fca9e2c114be1950": "瀏覽公開技能",
+  "e60c3a081260e76b": "瀏覽公開機器人",
+  "a905809020b63d7a": "帳號與分享連結",
   "034d82568e9b8fe1": "Create a bot first to install this skill.",
   "0957e27423602260": "Choose bots…",
   "c41477135392c39a": "Install on bots…",
@@ -18999,117 +19215,260 @@
   "57cc4cd019f680e1": "Local skills",
   "f542b03573fb0a55": "Save skill",
   "188008e0210539e9": "New skill",
+  "af402b44da7d1ec0": "匯出未完成。",
+  "6fa26de99338499e": "無法下載匯出的封存檔。",
   "2824eea2faacc6cd": "Instance archive downloaded",
-  "cd3d1f67aa9ae08e": [
-    "Imported ",
-    ["_gt_1"],
-    " bots, ",
-    ["_gt_2"],
-    " channels, ",
-    ["_gt_3"],
-    " workflows"
+  "4467825f539ead6c": "無法開始上傳封存檔。",
+  "42225626f6d8afd4": "檔案尚未傳送完成，上傳已中斷。",
+  "947977c836ace7dd": "無法開啟該檔案。",
+  "7b73822a7971223a": "匯入未完成。",
+  "46e5090a456b4dfe": [
+    "已匯入 ",
+    ["bots"],
+    " 個機器人、",
+    ["channels"],
+    " 個頻道、",
+    ["workflows"],
+    " 個工作流"
   ],
-  "1b33d3de442e60bb": ["Copied ", ["_gt_1"], " bots and ", ["_gt_2"], " channels to ", ["_gt_3"]],
+  "fc4e5caee8c78a3f": "遷移的流程",
+  "4ebed9c231884820": "請檢查以下內容",
+  "07dc7ba7dca40ab4": "匯出未能完成",
+  "16f5bad2c3259bc4": "檔案包含的內容",
+  "91122cf8a1424b16": "助手及其配置",
+  "94d1ce06ba2b20c6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 個機器人"],
+        "other": [["count"], " 個機器人"]
+      }
+    ],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 個頻道"],
+        "other": [["count"], " 個頻道"]
+      }
+    ],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 個工作流"],
+        "other": [["count"], " 個工作流"]
+      }
+    ],
+    "。始終包含在檔案中。"
+  ],
+  "82a3df936f84a7e2": "工作區檔案",
+  "df40b86abe7a4256": [["size"], " · 機器人建立的檔案與共用資料夾。"],
+  "d8821ce539e6075c": "頻道定義、成員、共用指示、記憶與例行任務。",
+  "c60ed3264176c548": "頻道訊息",
+  "d847037dab91a4cb": "已匯出頻道的訊息與例行任務執行記錄。",
+  "4e7908fd2b66ba13": "對話歷史",
+  "a045a6d62b757c2e": "私訊對話與側邊討論串，讓機器人能延續上下文繼續工作。",
+  "0e1a7bdba543f4ea": "已儲存的例行任務流程與視覺化工作流。",
+  "6333b9969217279d": "側邊欄版面與設定",
+  "5cd7d1b23902ebdc": "側邊欄分區、自訂模型提供者、MCP 伺服器定義與共用技能。",
+  "ee6b5a13301dcf3a": "伺服器偏好",
+  "9051b68aae54e431": "時區、記憶與技能設定，以及伺服器層級偏好設定。",
+  "98ac25eaa88af567": ["一併匯出 ", ["name"]],
+  "3aafb8705da6a58a": "這個檔案打不開",
+  "05a74ecb4c9b8fa3": "檔案內容",
+  "b89c81e6756456f6": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["共 ", ["count"], " 條記憶"]
+      }
+    ]
+  ],
+  "a4ec171ab540e840": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["共 ", ["count"], " 個頻道"]
+      }
+    ]
+  ],
+  "f913f100bdef8a99": "匯入未能完成",
+  "6fdab1ec8c5223a1": "匯入開始前",
+  "bd356add4c271e20": "檔案中的助手",
+  "b7cfadb1b78d47c8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["匯入 ", ["count"], " 個機器人"],
+        "other": ["匯入 ", ["count"], " 個機器人"]
+      }
+    ]
+  ],
+  "fc461ed38aa2de4d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["已匯入 ", ["count"], " 個機器人"],
+        "other": ["已匯入 ", ["count"], " 個機器人"]
+      }
+    ]
+  ],
+  "b050dbf92fcade91": "把這台伺服器遷移到另一台電腦",
+  "3dbad55236ab099b": "你的機器人及其技能、例行任務、記憶、頻道、工作流與檔案都會打包進同一個封存檔。",
+  "7d2411e0b8aa9f2a": "在舊伺服器上匯出",
+  "447cfa718ef248d9": "複製 .zip 壓縮檔案",
+  "1aeb8861a27f6557": "在新伺服器上匯入",
+  "bac2b2ab06471f48": "從該伺服器匯出",
+  "15a92e5985b2e35e": "把它的助手和伺服器設定儲存到檔案。",
+  "8a8663de63b00d97": "匯入到該伺服器",
+  "9cd6078c65a9c6c1": "從檔案新增助手和伺服器設定。",
+  "9e497b90ce2587cb": "複製到其他伺服器",
+  "b2bde9e97b6af942": "將機器人傳送至你已連線的另一台伺服器。",
   "d93d9806cd930f84": "Target server URL (https://...)",
+  "30d98b54a84c2e17": "目標伺服器網址",
   "67e2ea3a1bc2da04": "Auth token (optional)",
-  "1481be6e71e34a11": "Export, restore, or copy a complete OpenBot instance (bots, files, memories, routines, channels, messages, conversation history, workflows, and server preferences). Secrets in Vault and connectors are never exported.",
+  "be513bc60ef2f033": "驗證權杖",
+  "0dd4ced14a20dbb2": "複製未完成",
+  "dd08885d4056703c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["複製 ", ["count"], " 個機器人"],
+        "other": ["複製 ", ["count"], " 個機器人"]
+      }
+    ]
+  ],
+  "7c0321ed3394f7dc": "選取伺服器",
+  "8e87ffbce418f682": "將助手複製到其他伺服器",
+  "f77a90c25567f446": "將所選機器人直接傳送至另一台已連線的伺服器，或手動輸入遠端伺服器網址。",
+  "e5a26f662e40898e": "已連線的伺服器",
+  "7481e4a8ec809690": "手動輸入伺服器網址",
+  "e63bf7d8ce519359": "在 T3 Code 中連線第二台伺服器，或切換至「手動輸入伺服器網址」。",
+  "7a67e61edaf6c666": "轉出方",
+  "11c0428188e80631": "此伺服器上沒有助手。",
+  "58cc5a89ee4262a2": "接收方",
+  "c599efdfdd977124": "請選擇目標伺服器。",
+  "dc92af23543b4c5a": "正在讀取目標伺服器機器人…",
   "078e59ae78359890": "Inspect instance",
-  "ad820796c818cf75": "Import instance ZIP",
-  "e1eadba719612651": "Inspecting instance…",
-  "246363f3883c2fd7": [
+  "76100791c41fec3e": "匯出檔案已儲存",
+  "f07d0932a826a489": "把檔案複製到新伺服器的電腦上",
+  "85f71a4e0ef4d26e": "可使用 隨身碟、AirDrop 或雲端資料夾。",
+  "2948f1fd7ccf83c5": "在新伺服器上開啟「設定 → 維護 → 移轉」",
+  "58eee0209d5619f9": "選擇「匯入到該伺服器」並選中該檔案。在改動任何內容之前，你可以先看清裡面的內容。",
+  "56db92e265662122": "重新匯出",
+  "0e1202d591b0412b": "匯出此伺服器",
+  "e0306c830f01643c": "正在讀取你的智慧體…",
+  "d3e125d1803adf77": [
+    "/ ",
     {
       "i": 1,
       "v": "v"
     },
-    " bots"
+    "（工作區檔案）"
   ],
-  "a343d8d2490df4d4": [
-    "共 ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " 個頻道"
-  ],
-  "e1cd0f6e9786f1a5": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " workflows"
-  ],
-  "46d86f8760b87dd5": [
-    "Est. size: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " of",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "b72cf7118beec3b4": [
-    "Est. size: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "bbfed60dc7885ff9": "Export instance ZIP",
-  "b06493c5c090c5c6": "Scope preset:",
-  "ce7a7c312aeb4a25": "Templates only",
   "2dd1fea50f2769cc": "全部",
   "d292627e33bc2cc2": "自定義數量",
-  "9f54c48b845bc07e": "工作區檔案",
-  "0e0f4e8e9e031451": "頻道",
-  "a172940ebda6a45b": "Include channel messages",
-  "d66400bec91c2bc5": "Include conversation history",
-  "2d6107cb78382d08": "工作流",
-  "565eb5026014ae1b": "Sidebar layout",
-  "3af85a38112d725c": "Include server preferences",
-  "8074b86fb482f2f1": [
+  "29ffba96f676b140": "隱藏智慧體",
+  "8bdc7cd683c92f10": [
+    "選擇助手（已選 ",
     {
       "i": 1,
       "v": "v"
     },
-    " memories · ",
+    "/",
     {
       "i": 2,
       "v": "v"
     },
-    " ",
-    "routines · ",
+    "）"
+  ],
+  "d126ba9d4ba0552e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 筆記憶 · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " 個例行任務"
+  ],
+  "406e46efd00cc19e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個檔案（",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "）"
+  ],
+  "b1286925da3cc1e3": "正在匯出…",
+  "c9607b34092f19ca": "儲存匯出檔案…",
+  "b80ae3d57e5062e8": "選擇從另一台伺服器匯出的檔案，副檔名為 .zip 或 .openbot。",
+  "a0daf958918b9b9d": "正在讀取檔案…",
+  "8212823b1e1f8f2a": "選取檔案…",
+  "3ed6b1c5010b8b26": "此檔案包含",
+  "9cdbd5f870614ca4": [
+    "OpenBot ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · 匯出於 ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8c7555993547e014": [
+    "OpenBot ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "ef86b8eb9983933b": "無檔案",
+  "251cbda90cdd7fbd": "無伺服器設定",
+  "49e157ef8e51ee87": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 筆記憶 · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " 個例行任務 · ",
     {
       "i": 3,
       "v": "v"
     },
-    " files (",
+    " 個檔案（",
     {
       "i": 4,
       "v": "v"
     },
-    ")"
+    "）"
   ],
-  "ad856c03892e0509": "Instance archive ready to import",
-  "01dab9b199939b59": "Restore selected",
-  "3fe98697595194b8": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " channel messages"
-  ],
-  "f5728bd70573eedf": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " history threads"
-  ],
-  "136511f01a6d2eff": "Creates new copy",
+  "9f54c48b845bc07e": "工作區檔案",
+  "260ddb2f953e5a11": "助手生成的檔案以及共享資料夾。",
+  "0e0f4e8e9e031451": "頻道",
+  "2d6107cb78382d08": "工作流",
+  "565eb5026014ae1b": "Sidebar layout",
   "6c96cd407ea9d4bd": [
     {
       "i": 1,
@@ -19149,45 +19508,155 @@
     },
     " workflows"
   ],
-  "0590a269eac939ff": "Import sidebar settings",
-  "0569b60473b89057": "Copy to Another Server",
-  "88cd7319142de5b6": "Send the selected bots, channels, messages, history, and preferences directly to another server over HTTPS (or localhost).",
-  "6bfabd44ca4c73ef": "頻道訊息",
-  "1634284963571239": "歷史",
-  "1f0eaa566eb8775e": "伺服器偏好",
-  "81fa961a7788e702": "Copy to server",
-  "701d60f973938709": [
-    "Copied to ",
+  "1c7ddb3c8c7b9267": "匯入伺服器設定",
+  "715206d36c8945d2": "匯入伺服器偏好",
+  "a0e076a30d4c63c8": [
+    "匯入的機器人將套用此伺服器的核准規則。",
     {
       "i": 1,
       "v": "v"
     },
-    ":",
-    " ",
+    " 個頻道 · ",
     {
       "i": 2,
       "v": "v"
     },
-    " bots ·",
-    " ",
+    " 個工作流"
+  ],
+  "f7abb62e13c21eec": [
+    "這些助手在該伺服器上已存在：",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "。匯入會為每個助手再新增一份副本。每份副本都是獨立的助手，有自己的對話、檔案和記憶。"
+  ],
+  "1ecca5ae3b1d5ddd": "匯入重複項",
+  "dfba3e2394cf227f": "上傳到伺服器",
+  "4da20d7c883e8503": "正在目標伺服器套用匯入資料…",
+  "132a7df4261f5c3d": "伺服器正在讀取檔案…",
+  "63d2d32eff251f76": [
+    "正在下載封存檔：",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "（",
     {
       "i": 3,
       "v": "v"
     },
-    " channels ·",
-    " ",
+    "%）"
+  ],
+  "774e0ff586947eeb": [
+    "已傳送 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "（",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    "%）"
+  ],
+  "b076fec73d08b516": "剩餘不到 1 分鐘",
+  "69a61ab984f8cbbc": [
+    "剩餘約 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 分鐘"
+  ],
+  "c326e912e43a5384": [
+    "剩餘約 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 小時 ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " 分鐘"
+  ],
+  "c440c205ade2d78c": "API 金鑰、登入狀態、連接器與應用程式偏好不會移轉，請在新伺服器上重新設定。",
+  "3b2110b878f1c44f": "它們的頻道、例行任務流程、工作流與工作區檔案也可一併複製。API 金鑰、登入狀態、連接器與保險庫機密不會複製，請在另一台伺服器上重新設定。",
+  "c254ab6750ed359f": "它們的頻道、例行任務流程與工作流也可一併複製。API 金鑰、登入狀態、連接器、保險庫機密與工作區檔案不會複製，請在另一台伺服器上重新設定。",
+  "a997ee2590d92d6a": "提供者 API 金鑰與 OAuth 登入（請在目標伺服器上重新登入）",
+  "51ed81c438697d31": "保險庫機密、已儲存憑證與私鑰",
+  "6a1a2bf1612ad2f3": "外部訊息連接器（Telegram、Slack、Discord、WhatsApp、電子郵件）",
+  "e4afd4cadb0bcaa7": "裝置本機應用程式偏好與瀏覽器設定檔 Cookie",
+  "c179ae881ec6910c": [
+    "要永久刪除 ",
+    ["bot"],
+    " 嗎？這會移除其檔案、記憶、例行任務與歷史記錄，且無法復原。"
+  ],
+  "6bfabd44ca4c73ef": "頻道訊息",
+  "47e82928cd4b3ccb": "對話記錄",
+  "1f0eaa566eb8775e": "伺服器偏好",
+  "69a529d9ac5aac30": [
+    "已將 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個機器人複製到 ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "f966579281b38e80": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個頻道 · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " 個工作流 · ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " 則訊息 · ",
     {
       "i": 4,
       "v": "v"
     },
-    " messages ·",
-    " ",
+    " 個歷史討論串"
+  ],
+  "ce910d32a4131d4c": "正在複製…",
+  "42fdb1f22acf02c6": "複製重複的助手？",
+  "2a4e7d68b07ee193": [
     {
-      "i": 5,
+      "i": 1,
       "v": "v"
     },
-    " history threads"
+    " 上已有這些名稱的助手：",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "。複製會為每個再新增一個助手，每份都是獨立助手，擁有各自的對話、檔案和記憶。"
   ],
+  "75216d0bade02024": "複製副本",
   "6d0a71d103db9a55": "Account pool",
   "30744965b7824336": "關閉",
   "efa56c6fe49b267f": "先用滿",
@@ -19199,17 +19668,19 @@
   "0fe743b7facf6b61": "先詢問",
   "ff894b5d49848700": "Git commit co-author",
   "619426e85ef1f046": "Add a Co-authored-by trailer when bots author git commits on this server.",
-  "6b94d730384e9d1d": "Loading bots…",
+  "6b94d730384e9d1d": "正在載入助手…",
   "cf8339d8af03bd3a": "A bot has its own name, duties, model, permissions and project.",
   "f11d7a15596acfa6": "Removed. Its project, duties and threads are kept.",
   "efb1d72b28564ab5": ["還原 ", ["bot"]],
+  "298c5266de4d31a9": ["永久刪除 ", ["bot"]],
   "fd804a63e5536930": "No model set",
   "9a352db60da88a7e": [["bot"], " 的操作"],
   "48bf9c9373f87bfc": "Review commitments, watched pull requests, proactive assistance offers, and follow-up preferences.",
   "5c9791dd2ea898f0": "Configure idle thread auto-archiving, run manual sweeps, and restore or delete archived bot threads.",
   "e3aeae730e635104": "Connect an environment to manage its bots.",
-  "15803be23a4fc975": "New bot",
+  "15803be23a4fc975": "新建助手",
   "605df65894530311": "恢復",
+  "d283c9861e0bef80": "永久刪除",
   "c0d13605faacfdf5": "正文",
   "912db05bd543a913": "修改",
   "5c477aa654a630af": "刪除",
@@ -19356,6 +19827,11 @@
   "2860d54cde04d33f": "Importing cookies",
   "81149d282e60295a": "This may take a moment.",
   "f207560eef7a6e83": "匯入中…",
+  "2450e6b1f28f4a5f": "正在讀取 Hermes 的設定檔…",
+  "8b38dfe00110aba5": "這台電腦上找不到 Hermes 設定檔",
+  "7a3c4e49545bcfad": "這台伺服器上沒有 Hermes 設定檔",
+  "383394a7c12e9b2e": "如果 Hermes 使用其他資料夾（例如由 HERMES_HOME 指定），請選擇該資料夾。",
+  "2732bb49b7939a19": "T3 Code 會讀取此伺服器上的 Hermes 資料夾。若要從其他電腦匯入 Hermes，請從 Hermes 匯出 .zip 檔案或在下方輸入伺服器路徑。",
   "cc8e87df9bd2d18f": [
     "Checking ",
     {
@@ -19427,6 +19903,35 @@
     "to free up the keys."
   ],
   "4bf700ad94c0c486": "I've added the shortcut",
+  "a528ecffa5e84a36": "錦鯉池",
+  "0253bed8a6df8758": "水母",
+  "f20417b307a0f01b": "復古日落",
+  "9d4648d7007756f3": "飄雪",
+  "05a73e2604a039a1": "螢火蟲",
+  "6187295bfab89f4f": "霓虹海岸",
+  "95bf1c1e49d8424d": "無",
+  "91dac79465597666": "上傳背景圖",
+  "b8a97f541c9cdb48": "上傳…",
+  "bf5cf69d3f3ef392": "背景未儲存。",
+  "cadeb9b7a0d28ccd": "請使用 20 MB 以內的 PNG、JPEG、GIF、WebP 或 AVIF 圖片，或 100 MB 以內的 MP4 或 WebM 影片。",
+  "faf8230a0e9f0df5": "背景未移除。",
+  "e739628b1adbf087": "淺色主題中的聊天背景",
+  "c31d8e90b3cdc506": "深色主題中的聊天背景",
+  "84e5d27e785824f4": "預設",
+  "2c21974ef2b02e3f": "純色",
+  "7be81aef72003547": "淡色",
+  "24ddeb5e92c48734": "經典",
+  "fdc11021c5b6394b": "紅色",
+  "c97d5420b0e8e85c": "橙色",
+  "cc35fd299c0eb064": "黃色",
+  "2643d950f242d2e4": "綠色",
+  "fde4fa73158a0988": "青藍色",
+  "3600d23ce7372aab": "天藍色",
+  "f78df56be9c317a2": "藍色",
+  "06736a4629e12d32": "靛青色",
+  "f8a8d8d2a14b9a50": "紫色",
+  "6c5b66a26b09ecb0": "品紅色",
+  "70fa0f2b9aad63ad": "粉色",
   "cfbbe439fd61d6dd": "ChatGPT account to connect",
   "b0f535667fb1e651": "Reconnect ChatGPT",
   "0060cf3253f851c6": "On OpenAI, sign in with the account you choose here.",
@@ -19818,6 +20323,9 @@
   "26562aa6a47c090c": "Show environments as",
   "32ba54fde0d97929": "Map",
   "b11c890761d84354": "清單",
+  "425b97dd1038da78": "無介面伺服器設定",
+  "8c0a240ded388739": "設定無介面伺服器",
+  "c725e3eb5daf3560": "開啟瀏覽器設定精靈以登入或配對遠端無介面主機。",
   "493685e264877b13": "Showing access for",
   "5b2287f7b10cfa2f": "離線",
   "03f150efa96ec728": "Switch to Windows",
@@ -19844,6 +20352,28 @@
   "82af9c66caf2f40c": "HTTPS endpoint",
   "3f48a92617b7e6ce": "已置頂",
   "f505b62311ba6476": "Other environments",
+  "78b81182c6afaea2": "開啟設定",
+  "7327c9ce54a695da": "無法讀取助手",
+  "4c45e26a160d6f44": "無法從來源伺服器匯出所選機器人。",
+  "1597dba46a1a48d1": "無法從來源伺服器下載封存檔。",
+  "b8bce7e659bafd38": "無法在目標伺服器開始上傳。",
+  "5617a60172f749a1": "上傳至目標伺服器時遭到中斷。",
+  "3682db53fde9d1fe": "目標伺服器無法讀取傳送的封存檔。",
+  "f477f9eef39d1e7f": "目標伺服器無法完成匯入機器人。",
+  "01c2a4c0107ebfdd": ["已將 ", ["count"], " 個機器人複製到 ", ["server"]],
+  "e75d648507152427": "複製未完成。",
+  "b0261651e578bcd4": "目標模式",
+  "10c00e252d649b80": [["server"], " 上的助手"],
+  "c8e5ec0a281d7865": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["全部 ", ["count"], " 個機器人"],
+        "other": ["全部 ", ["count"], " 個機器人"]
+      }
+    ]
+  ],
   "7925ae502ce5cf55": "請求標頭的值",
   "ed9c8f4da4edf8e3": "Choice value",
   "05464c1206795a4e": "Choice label",
@@ -19995,6 +20525,25 @@
   "ade3fa791770251d": "Current Relay Node",
   "7bc5a28ec60df6c0": "Assigned relay edge routing remote control, tunnel traffic, and device fleet state.",
   "0ec16e33afdd0511": "伺服器設定",
+  "8993dfe75b7a85e6": "傳送登入碼",
+  "a2b36101dec5aa19": "改用配對連結",
+  "86aab3011704bdcb": [
+    "請輸入寄送至 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 的一次性驗證碼。"
+  ],
+  "43ca82a21acb2b9e": "驗證並連線",
+  "f09cae4b2f5a58c5": "更改電子郵件",
+  "3684b2f2cdc0930f": "使用配對連結",
+  "9bd6acbe645687eb": "連線伺服器",
+  "3fc10643aaf53636": "返回電子郵件登入",
+  "1dc0bd6530509450": "重試狀態檢查",
+  "dcf0175d52c1c33d": "返回應用程式",
+  "9e05a16ec71343fb": "無法啟動更新。",
+  "3727cb6ba592ba32": "已檢查更新",
   "18ffdd9f328f8251": "Assigned relay",
   "54bae2e977f8d58b": "Primary relay node",
   "da0d0bf0e8adf11d": "Auto-assigned",
@@ -20076,6 +20625,7 @@
   "b29f24537a1881ef": "Device sources",
   "9c72ac25f8113732": "可用",
   "9cc5b1693651040e": "不可用",
+  "5e4099c139a4f3ea": "複製工作目錄",
   "e8f6b55327ac71ed": [["source"], ": ", ["platform"], " available"],
   "2644167696e563e0": [["source"], ": ", ["platform"], " not available"],
   "28ae40441a7b3ab3": [["platform"], " available on some"],
@@ -21048,10 +21598,22 @@
   "a70ec68b435623ed": "Bud Code will restart and start running a server on this computer again.",
   "ad4c0dc7cb149010": "Restart and turn off",
   "6cf55bab5d92fa90": "Restart and turn on",
+  "fb1bafb03235d05d": "薰衣草紫",
+  "d2a2ac3894fb27a4": "綠色",
+  "463ab8889973439a": "金色",
+  "a9997bb08a43d001": "陶土色",
+  "b4aa4d960921b38f": "藍色",
+  "5d220a4c7b5d1a4f": "玫瑰紅",
+  "31cfe4736458e615": "粉色",
+  "9f9352ade7c93626": "米色",
+  "8824f988cf6bbeea": "灰色",
+  "403d50148eb18ebb": "純白色",
   "46d479d1b152442f": ["已儲存 ", ["server"]],
   "d4a54e392cc7b9aa": ["Added ", ["server"]],
+  "44a7a2290f9043dc": "MCP 伺服器傳輸方式",
   "f59c4eab59b5c8dd": "Add an MCP server",
   "d3262164682ff1f5": ["修改 ", ["server"]],
+  "232b8d7cca5f09c2": "本機技能庫",
   "b16239c427c8831a": ["Add ", ["server"], " to Bud Code"],
   "0dfaadd6d09bd62f": "How Bud Code reaches it",
   "b9c4c7d3dfe7987e": "Client registration",
@@ -21060,6 +21622,7 @@
   "e1d50de018f8bae6": ["Bud Code doesn't keep these settings: ", ["settings"], "."],
   "be21b2f58d2e4c60": "Header name",
   "1894118c5ac15892": "Variable name",
+  "b7c1ef7fc9b33755": "已儲存（留空則保持不變）",
   "3bcdb4aa83c99ebf": "值",
   "1e0d899464ed8550": "較少",
   "191733cdbbea0571": "更多",
@@ -21080,6 +21643,9 @@
   "d554e04adcb77853": "Every agent gets it from Bud Code. The agent's own config stays as it is.",
   "c6441dec648218e1": "Every agent in this environment gets it.",
   "dc634d8a4725cea7": "URL",
+  "62c6fff87f8a6306": "請輸入有效的 http:// 或 https:// 網址。",
+  "b397d13a2c82a856": "請輸入要執行的指令。",
+  "6c3e4dd0114bc890": "參數（每行一個）",
   "4b38d6d240fa28ea": "Arguments, one per line",
   "25dd9bfc957e5d4f": "Working directory (optional)",
   "6447d18e36447191": "請求標頭清單",
@@ -21106,6 +21672,11 @@
   "7cdd2d273988c65d": "Token endpoint, if not on the issuer's address",
   "ef9d2fa913e924e7": "這個 MCP 伺服器已不存在。",
   "27b44316eab62b46": "新增伺服器",
+  "62d108a1c0910cf0": "應用",
+  "7405031194d1b43f": "市集分區",
+  "06377d244d314669": "市集分頁",
+  "82c483650fa853ff": "市集導覽路徑",
+  "cd8174d063da0b41": "我的應用",
   "f96425e0d311b3b9": "Bud Code already has a server with this name.",
   "d5ae1220fef464ca": "Use lowercase letters, digits, - and _, starting with a letter.",
   "b8f689eb90bde889": "Enter the command that starts the server.",
@@ -21148,6 +21719,18 @@
   "111dbc8f88feacff": "No languages match.",
   "003aa9115365f752": "Sort by",
   "736406a96ddadcd8": "Downloaded only",
+  "40553e0018aa66fd": "背景模糊",
+  "304e268327be9b6c": "選單和對話方塊背後的模糊效果。在沒有 GPU 的電腦上預設關閉。",
+  "b7969693ae8f8a81": "將背景模糊重設為預設",
+  "41d4dd54e974575d": "動態智慧體面孔",
+  "3fce3d6b56c9cf2c": "智慧體面孔會眨眼和移動。在沒有 GPU 的電腦上預設靜止。",
+  "8d178e25ba553b69": "將動態智慧體頭像重設為預設",
+  "1631e084d313255c": "圖示動畫",
+  "9ad0ff9fe969d850": "將指標移到控制元件上時，圖示會彈跳。",
+  "b20d28a802314694": "將圖示動畫重設為預設",
+  "ecec19874ad3bb05": "啟動動畫",
+  "5957b7a5841149d7": "在開啟應用程式時顯示智慧體動畫。",
+  "17dd35f62da8d4af": "將啟動動畫重設為預設",
   "27daeef16231458f": [
     "We do not recommend managing multiple ",
     {
@@ -21166,6 +21749,8 @@
   "cc9498be5d5e5998": ["Mute notifications for ", ["name"]],
   "54a82345015dbaf0": "需要我時",
   "e54e96fe09f3a402": "無",
+  "004998fb548896ff": "無法更新本機指令碼設定",
+  "e7a565dcc6808745": "無法更新電子郵件傳送設定",
   "56320d3431c96afc": ["Notification level for ", ["name"]],
   "7e66a854bde78599": ["Notification level for #", ["name"]],
   "131cc8dbe14f9b8c": "當討論串完成、失敗或需要輸入與核准時發出系統警示。僅在 Bud Code 開啟時套用於此裝置。",
@@ -21212,6 +21797,10 @@
   "c6c5d4d9214568ac": "Mute for 8 hours",
   "f54a1300c4780f0f": "Mute for 24 hours",
   "3fd690f644807846": "Mute until I turn it back on",
+  "efb2ece42898dde4": "控制此機器人在本裝置上的提醒以及同步的伺服器規則。",
+  "32560365324b026a": "所有設定",
+  "aa844c75e656b988": "開啟新聊天室",
+  "812672c3739aef39": "允許此機器人主動發起新對話。",
   "77c97fd67862ca35": "Device only",
   "cfc5229aceb4e1f2": [
     "Bots (",
@@ -21243,12 +21832,16 @@
   "0d3dfcb5e0e981bd": ["Browser Profile ID for ", ["agent"]],
   "3891163d124f6889": "Inherit default",
   "129eae2fe2ea00ab": "Shared browser",
+  "7e45fabb328a29bd": "機器人專屬瀏覽器",
+  "46219ed6d3795469": "無法更新瀏覽器設定檔",
+  "c76fb5e98d2151d4": "無法建立瀏覽器設定檔",
+  "7beb5e5837880212": "無法指派瀏覽器設定檔",
   "361b12c86763367f": "Dedicated per bot",
   "1420e0a953c6100a": ["Voice ID for ", ["agent"]],
   "93bacf67546b4962": ["Accent Color for ", ["agent"]],
   "c2de29724180032c": "e.g. #3b82f6",
   "531487e8f5f34a22": "僅提及",
-  "1eab148610f26116": ["Bot: ", ["name"]],
+  "1eab148610f26116": ["智慧體：", ["name"]],
   "a0fdf833d952be3a": ["Channel: #", ["name"]],
   "38669ce949ca7827": "e.g. Concise, pragmatic teammate who leads with answers before details…",
   "2660f9d6fe63b548": "e.g. Never share credentials in public channels. Confirm before modifying production data…",
@@ -21284,12 +21877,34 @@
   "09211ec5391ee8d5": "詳情",
   "6d49999f19231b80": "恢復原狀",
   "ae2344366d3b541c": "Computer Use",
+  "5e80827b659abcdb": "當主機啟用時，允許此機器人檢視並控制桌面應用程式。",
+  "e7bb201c6dd648e8": "本機指令碼",
+  "48d2a70bf39ac858": "允許此主機上的本機指令碼觸發此機器人的例行任務。",
   "9e2be427e443b069": "Inherit",
   "c23c1f8ee3808edb": "允許",
+  "d35aba5e1328bd55": "匯入內容",
+  "5d53037c916691d0": "未匯入",
+  "f19937a4fa51f45a": "已完成匯入",
+  "0a54850b655d0c94": "No bots were imported.",
+  "ba31ed400302448d": [
+    "已匯入 · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e369759097bf15e9": [
+    "已更新 · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "fe9252b55f5d641d": "New Chat",
   "b23aea4e2a403d43": "External Messaging",
   "dc380fc9779d9865": "Runtime overrides (browser profile, voice, accent color)",
   "32ef652de613dbd4": "瀏覽器設定檔",
+  "2769ade1e5eccf30": "新建",
   "a029a1864986ae8e": "Voice ID",
   "84c93e13e41e7a10": "Accent Color",
   "fbd844e0c46ff146": "Save overrides",
@@ -21348,6 +21963,63 @@
   "40032ea0f4d4d61b": "Override default alert level and sound for individual bots or channels.",
   "945fe8a1bbe2c2ee": "No notification exceptions configured.",
   "c0beddfa1f2c9a0b": "頻道",
+  "e49886f521295c3e": "已複製命令",
+  "fbd4b848052429f4": "已複製技能",
+  "500f64e177ce42ad": "如何匯入設定檔",
+  "9a7f3035fb88b4e7": "如何新增匯出智慧體",
+  "af97e34ec8d4b469": "從 Hermes Agent 遷移你的助手",
+  "ebe2d51138f9a0ea": "從 Grok Bot 移轉你的機器人",
+  "fd8640ee962f6623": "每個 Hermes 設定檔都會成為一個機器人。Hermes 中的匯出技能會將它們打包成一個 .zip 檔案。",
+  "e291cef4a691ecd8": "每個 Hermes 設定檔都會成為一個機器人。讀取伺服器上的設定檔，或使用 Hermes 中的匯出技能打包成一個 .zip 檔案。",
+  "3b8bb832248dba54": "每個 Hermes 設定檔都會成為一個機器人。讀取此電腦上的設定檔，或使用 Hermes 中的匯出技能打包成一個 .zip 檔案。",
+  "2d7c47a5f3b46e60": "Grok Bot 中的匯出助手會把名稱、指令、頭像、技能、自動化任務、記憶，以及你選擇包含的檔案，打包成一個 .zip 檔案。",
+  "1a6c202ac593d83d": "把匯出智慧體新增到 Grok Bot",
+  "1799164d078bf2ca": "在 Hermes 中新增匯出技能",
+  "68f7b300706a8194": "讀取 Hermes 所在資料夾",
+  "2442377f089b8348": "讀取伺服器",
+  "e172a401eaf3dcfc": "從這台電腦讀取",
+  "40feb0dcaa2093af": "透過命令安裝",
+  "ecf56d546da36033": "安裝助手",
+  "91fd946025beb84c": "自行設定",
+  "bc84a5fc0d3f4d1c": [
+    "僅讀取 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "，不會對其進行任何修改。"
+  ],
+  "5af0a5c08989112e": "在任何內容發生變化之前，你會先看到每個設定檔的每一項。MCP 伺服器也會一併匯入，但處於關閉狀態。",
+  "96b696b4f4531c1d": "Grok Bot 智慧體 · 帶有匯出技能",
+  "f75fd4520e20ebb3": "開啟匯出智慧體",
+  "d5fe76049368a1dd": "從它的 Grok Bot 頁面安裝現成的助手。匯出時不會包含它。",
+  "aec6e39b62a1aa16": [
+    "在 Hermes 聊天中輸入它。在終端機中以相同名稱執行 ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "hermes skills install"
+    },
+    "。Hermes 會在安裝前掃描該技能。"
+  ],
+  "46bb1f14ab21aee5": "已複製技能",
+  "44de4be6c7353c5a": "儲存檔案…",
+  "a1109ef1a7d74293": [
+    "將其儲存為 ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "~/.hermes/skills/openbot-export/SKILL.md"
+    },
+    "。Hermes 會在下次聊天中找到它，匯出時會略過該檔案。"
+  ],
+  "4fc78ea1c449d5ca": "把這項技能新增到 Grok Bot 中的新助手，僅用於匯出。匯出時不會包含它。",
+  "bb8b2420fee32be9": "給它發這條訊息",
+  "f29fa51f5b212f14": "它會先問你要匯出哪些設定檔，再把 .zip 檔案存到「下載」資料夾。金鑰和 MCP 伺服器仍留在 Hermes 裡。",
+  "1c44e052ecfb8364": "它會詢問是否包含工作區檔案，然後把 .zip 檔案儲存到「下載」。",
+  "b24b8d5f3bce5f25": "選取 .zip 檔案",
+  "c80a9c0fcf65d721": "選取匯出檔案",
+  "8c2bd2852fa79fc1": "在任何內容發生變化之前，你會先看到其中的助手。",
   "5932e39f562fbbdf": "Scope",
   "81d16002bf8ec8ae": "聲音",
   "551606d5ad0445bf": "需要我處理",
@@ -21801,7 +22473,11 @@
   "a64cd4ce499fb678": "已開啟",
   "7f39495e52b98d11": "開始輸入以搜尋頻道、訊息、機器人私訊、任務討論串、檔案、附件與例行排程。",
   "870561906726e7b1": "無存取權限",
-  "68caf3ac51881d9a": "Use",
+  "94a3a635768de8d4": "可使用",
+  "78e6beeda329e87b": "擁有管理權限",
+  "e0a1448b65f5be85": ["可存取 ", ["name"], " 的機器人"],
+  "eb1d69a88a5ee915": "沒有助手",
+  "68caf3ac51881d9a": "使用",
   "559b9c2584333c37": "檢視",
   "86a99c2fdac34df7": "管理設定",
   "5c695edfd5abe2bf": "Updated plan continuation limit",
@@ -21874,7 +22550,7 @@
   "66b2c4027022fc83": "Add server rule",
   "25ef90f182112194": "No third-party MCP servers configured yet. Add an MCP server in Tools or enter a server ID above to configure access rules.",
   "7363ef85bdb09031": [
-    "You: ",
+    "你：",
     {
       "i": 1,
       "v": "v"
@@ -21888,6 +22564,39 @@
   "1c8eefd575c16fc5": "Custom roles & member access",
   "dcbc3335a0af62ca": "Add role",
   "ff242f98d28d6a35": "No custom roles configured. Add a role to grant specific members chat or manage access per bot.",
+  "4a553b3c69b4f45e": "自動（最低延遲）",
+  "1ed5e23cc07e76c1": "赫爾辛基 1（歐洲）",
+  "bd42e9a6361127f7": "赫爾辛基 2（歐洲）",
+  "e4cc8a3ce519390c": "聖荷西 1（美西）",
+  "22cf822ffa8b7ddf": "聖荷西 2（美西）",
+  "b6366dea27923e0a": "新加坡（亞太）",
+  "cb7e581627ea9446": "東京（亞太）",
+  "adcd0b3077b2f851": "雪梨（亞太）",
+  "1045d21bce7b7889": "聖保羅（南美）",
+  "c7ae21bdd01ef6e6": "無法複製至剪貼簿。",
+  "7e2a243032dedf04": "中繼區域與隱私權",
+  "101b4f2ff3067c1e": "訊號主區域",
+  "a392cfb8a4107501": "自動為此伺服器挑選最快的鄰近中繼區域。",
+  "7e4efa20db7f0936": ["可連線時透過 ", ["region"], " 路由遠端訊號。"],
+  "dda0917c8ddf4250": "已更新訊號主區域",
+  "f5aa241df73b514f": "訊號主區域",
+  "4ea32fab91afbc3b": [["region"], "（約 ", ["latency"], "ms）"],
+  "6a5bd23fd1007bcd": "遠端聊天內容",
+  "8dc39f35c7aeec34": "允許遠端推播預覽與已連線的配套裝置顯示此伺服器的訊息摘要。",
+  "24c7631e05aa8e27": "已更新遠端聊天內容政策",
+  "fe8d719c32610ae2": ["最新主機版本：", ["version"]],
+  "b45a4383646d63e6": "主機伺服器已是最新版本",
+  "1c756aaa589ef8c9": "伺服器外觀與主機更新",
+  "2bc0baf5570c7eb4": "伺服器圖示形狀與強調色",
+  "a483de9e9f8ce4be": "選擇徽章形狀與強調色，以便在各裝置間區分此伺服器。",
+  "ddbcf56017a44937": ["形狀：", ["shape"]],
+  "315d72a8c4377730": "自動伺服器顏色",
+  "558b3eea11f84f83": ["伺服器色彩 ", ["hex"]],
+  "e2a665aecc3788e0": "主機伺服器版本",
+  "606efff58fae8bdb": ["目前執行 ", ["current"], " · 最新可用：", ["latest"]],
+  "f56c55ca0aaab5fb": ["目前執行主機版本 ", ["current"], "。"],
+  "5341bf27c42e05c3": "主機搶先體驗更新",
+  "3bca15aab75c921c": "在正式發布前接收測試版主機更新。",
   "09b131a81b2a523b": "Couldn’t start signing in with OpenRouter. Try again.",
   "02157f2744ed96c4": "OpenRouter didn’t accept this sign-in. Sign in again.",
   "293d38ac52586556": "Couldn’t reach OpenRouter. Try again.",
@@ -21934,12 +22643,13 @@
   "16acda9e84d8c421": "工作區擴充",
   "0b634021832a38aa": "組織、託管網站、背景程序、NEAR 錢包與 CRM",
   "d0cb6c65debc3353": "Team server invite received",
-  "ca0801059c6c9172": "Joining…",
-  "4ace8f8721cc727e": "Join server",
+  "ca0801059c6c9172": "加入中…",
+  "4ace8f8721cc727e": "確認加入",
   "65fba702ccd60420": "Open connections",
   "79df9df2b2b04211": "Copy invite",
   "64ec5c0f4f5df4c6": "跨機器人共用的加密登入資料、卡片、聯絡人、API 金鑰，以及 1Password、Proton Pass 與 Bitwarden 整合。",
   "b684b05ecfe4e646": "Customers, plans, payments, Stripe sync, and proposals.",
+  "89d40ebc2e64e07e": "無介面伺服器設定",
   "cda0102ecc3523be": "連線環境以管理工作區原則、組織與擴充。",
   "1ecf552066a9867c": ["Send ", ["signal"]],
   "7048eb1a797cac72": [
@@ -22157,6 +22867,99 @@
   "dee7577532a78229": "Change account",
   "8be9d7f3874364ef": "Retry sign-in",
   "54696ff0d5fe1b8e": "接入",
+  "b8a943b0468f12ef": "設定步驟",
+  "2d1ec44aaee93205": "遠端連線必須使用 https://（僅 localhost 允許 http://）。",
+  "4f9b821422ab9391": "請輸入有效的 http:// 或 https:// MCP 網址。",
+  "44c7d679ab67cc04": "T3 Code 位置",
+  "ceda5f23c0d570c3": "可存取 T3 Code 的機器人",
+  "911cc4352c3c1f1d": "無法連線至 T3 Code",
+  "c4a13bdb64a0cb5a": "已新增 T3 Code MCP 伺服器",
+  "e20721c8b10d8617": "無法儲存機器人存取權限",
+  "2e5be5b94f620c5a": "連線 T3 Code",
+  "8c7387cb15510f92": "選擇 T3 Code 的執行位置，以便機器人透過 MCP 連線。",
+  "0be7f1ad388358d6": [
+    "已開啟：",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2be83c704095d235": "此電腦",
+  "cd212c9950bba81d": "已找到",
+  "bcc18c1ad41bba99": "搜尋中…",
+  "5d4127f1dc5dca98": "未執行",
+  "865ef7b434208096": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · v",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "0392e6af1a846811": [
+    "在 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 上啟用 MCP 伺服器，或在下方輸入遠端網址。"
+  ],
+  "1d17cc22f30f124e": "尚未偵測到本機 MCP 端點。你可以在下方輸入網址。",
+  "26246914727c7903": "其他電腦或自訂網址",
+  "680f1afdd4e0de05": "透過 HTTPS 或本機連接埠連線至遠端 T3 Code MCP 伺服器。",
+  "26a17fa2c9e7fce9": "MCP 伺服器位址",
+  "f4bf2999dcb7c9ab": "為 T3 Code 選擇機器人",
+  "b04921abe432d72c": "選擇允許使用 T3 Code MCP 連線的機器人。",
+  "258042da4bd9924d": "允許所有機器人",
+  "9c001df5a3880858": "目前沒有可用的機器人。",
+  "cd70b4964941876c": "已更新 X 機器人",
+  "37674d83971d0b09": "已新增 X 機器人",
+  "47ea1142c711900d": "安裝 Chrome 擴充功能",
+  "9307ce5854f5e8f9": "新增 X 助手",
+  "99c5d713c4007914": "X 已就緒",
+  "dd163d4d5dbaaf03": "在 Chrome 中安裝 OpenBot 擴充功能並登入，讓你在 X 上的回覆送達伺服器。",
+  "916bc16fd2187a56": "此機器人會接收你在 X 上回覆的貼文，並在 OpenBot 中處理。",
+  "7e4ecc2eede22536": "在 X 上回覆任何貼文並標記 @openbot_，即可直接傳送給你的機器人。",
+  "ec015eed4b735f1f": "未設定",
+  "2407ab86be4728da": "在 X 上回覆貼文，即可直接傳送給你的 OpenBot 助理。",
+  "bd3c7544462d8f9e": "你的 X 機器人",
+  "ec15ab8d0187e29e": "你從 X 傳送的貼文會交給此機器人。",
+  "682120668092bfe6": "瀏覽器擴充功能",
+  "5573d05437b8a55a": "使用 Chrome 擴充功能擷取 X 上的貼文與討論串。",
+  "aae8f993235b8373": "OpenBot Chrome 擴充功能",
+  "eaca2fd1ed09fc7a": "直接在 X 頁面內支援 @openbot_ 回覆擷取。",
+  "92a7d0e2858f2fd6": "取得擴充功能",
+  "c7ea9f2de09ae99b": "工作方式",
+  "994a45784f7537c5": "在 X 上回復。",
+  "16cdd629667e45d6": [
+    "在回覆框中提及 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "，說明想研究、摘要或儲存的內容。"
+  ],
+  "166b1fc9ae860d6e": "擴充功能擷取上下文。",
+  "49e21f201ffa16c9": "Chrome 擴充功能會將討論串、連結文章與媒體私密傳送至你的伺服器，不會公開發文。",
+  "7fd321c0478b88be": "你的機器人開始處理。",
+  "922000bc033d4a79": "隨時在 OpenBot 中檢視回覆並繼續追問。",
+  "5097fdc4275cdf52": "自動化",
+  "52ee190cc093eee9": "網站",
+  "4885ada44471e568": "1. 擴充功能",
+  "d6db772d040044ce": "2. 機器人",
+  "2539063e87d703bf": "在 Chrome 線上應用程式商店開啟 OpenBot 擴充功能。",
+  "c990266be986f1ba": "點擊「加到 Chrome」以安裝。",
+  "73a928d98882ebb4": "登入以將擴充功能連線至此伺服器。",
+  "ede52b5449e4b45b": "正在載入 X 機器人詳細資訊…",
+  "eab02cf00c3a5f97": "接收你從 X 擷取的貼文",
+  "82dd4cd7bb188f29": "在 OpenBot 中執行任務並回覆",
+  "eecb9a0622a4773d": "絕不會代你在 X 上發文",
+  "71073da7b3ccb3fb": "你的 X 機器人已安裝完成，準備好接收貼文。",
+  "844d0b58acce190d": "新增中…",
+  "99231380acfad1a2": "加入助手",
   "71aecae4e088c882": [
     "Sign out of ",
     ["provider"],
@@ -22427,9 +23230,39 @@
   "2aa206bd0360e04e": [["name"], " setup"],
   "adee23dfba3ea5b5": "Device that runs this provider.",
   "1d487dc5b3bc2704": ["開啟 ", ["name"]],
+  "3f307590332875aa": ["Could not update ", ["server"]],
+  "f754f62994cbda62": ["無法登出 ", ["server"]],
   "c5dc359ae97ce1e9": "Setup unavailable",
   "a7480b33edca5a5a": "Provider setup is read-only.",
   "4a5322248e3eb6a1": "必須更新",
+  "742743159f056d6c": [
+    ["app"],
+    " ",
+    ["current"],
+    " 低於最低版本需求（",
+    ["required"],
+    "）。請更新後繼續。"
+  ],
+  "7d6d29edc9fb9549": [
+    "需要更新版本的 ",
+    ["app"],
+    " 才能正常連線至你的伺服器（目前版本：",
+    ["current"],
+    "）。"
+  ],
+  "57000395a1af2b93": "正在下載新版本…",
+  "653413eecc2eb829": "正在檢查更新…",
+  "f95d848d6edec4ef": "馬上更新",
+  "70d6222eaf5bc3ab": "下載最新版本",
+  "377f8b2ee2bb23e8": "仍要繼續",
+  "427f186f56920c35": "返回工作區",
+  "d3526c5e0fdd52c7": [
+    "已安裝版本：",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "fb86ececef091faa": ["Update this environment to manage ", ["name"], "."],
   "4737b0dad5c901c7": ["Checking ", ["name"], "."],
   "194825587b4774fd": ["Downloading ", ["downloaded"], " MB of ", ["total"], " MB."],
@@ -22703,6 +23536,42 @@
   "c57bb09ec3a0b5ae": "This computer's remote code",
   "78ac76c1165fb94c": "Share this code for guest or unattended remote desktop access. Prefers P2P direct connections and falls back to the default relay automatically.",
   "1c1ddbbd4567f2ab": "已關閉",
+  "58bd53673434bd5b": "應用",
+  "031871d1b2924f2a": "為你的機器人連線頻道、外掛、保險庫與自訂 MCP 伺服器。",
+  "ae7aa1eda7eb08c3": "新增自訂伺服器",
+  "ac89cc2c48e3d51a": "沒有符合搜尋條件的應用程式。",
+  "272cd9735483f823": "檢視全部",
+  "3762695b38044bfa": "此分類中沒有符合條件的應用程式。",
+  "e498c734e8592a43": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 已暫停"
+  ],
+  "ba3e51cf011bd7ec": "在下方重新啟用此外掛，即可為機器人恢復其工具。",
+  "752419dfcabfdebf": "連通性",
+  "8b5260ba0a26656c": "已啟用外掛",
+  "fa8fa1f2bfa108a3": [
+    "已同步的 MCP 伺服器：",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "719fac6fbc2fa9d0": "控制此外掛在此環境中是否啟用。",
+  "a7b106dd27cd785f": "詳細資訊",
+  "05fee01450a2c460": "識別碼",
+  "dc16c1065c393e5e": "危險區域",
+  "deff816b4936a43a": [
+    "斷開 ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "c872fbe8ce5d50eb": "從此環境移除此外掛及其同步的 MCP 伺服器項目。",
+  "09582b59613930ce": "開發方",
   "3f3a4340b4b764c5": [
     "P2P direct endpoints: ",
     {
@@ -23316,8 +24185,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " day"],
-        "other": [["count"], " days"]
+        "other": [["count"], " 天"]
       }
     ]
   ],
@@ -23327,11 +24195,14 @@
       "count",
       "plural",
       {
-        "one": [["count"], " item"],
-        "other": [["count"], " items"]
+        "other": [["count"], " 項"]
       }
     ]
   ],
+  "df4c83a92ad9a213": ["對 ", ["name"], " 怎麼處理"],
+  "31d8b68d0984aee3": "未匯入",
+  "938c1ea90f4add27": "有些項目沒有遷移",
+  "fac6e716c31a1b9d": ["MEMORY.md 與 USER.md → 記憶（", ["count"], "）"],
   "d75009ff8e9d41d5": "自定義數量",
   "636bd8a40cf879c5": "Inherits",
   "3c99f6570374198e": "預設",
@@ -23471,6 +24342,7 @@
   "921adb918d97c345": ["This will reset: ", ["settings"], "."],
   "ca14743711c0ef6a": "Couldn’t restore theme settings",
   "6fe6f36c8f891637": "Days of inactivity before auto-settle",
+  "607a90951fa3dc59": "結束並重新開啟應用程式以套用顯示卡設定。",
   "6274c9c302ffafc6": "Sidebar",
   "d3fcfd3978110b84": "Reset project grouping to default",
   "dc07aa37cbf0c321": "Project grouping",
@@ -23495,11 +24367,24 @@
   "81ddba61661881e7": "插電時防止系統進入睡眠，讓排程任務與背景服務保持運作。",
   "ba823fca2a2ee8df": "使用電池時保持喚醒",
   "2f0daa3189c6436e": "使用電池供電時也防止系統進入睡眠。",
+  "4d88ccc52480485d": "應用的行為",
+  "56849ab40b88d81a": "啟動時回到上次的工作區",
+  "8f12f7ab119116eb": "開啟你上次會話中的工作區和任務。",
+  "a366b789c4aeb6a1": "將「還原上次工作區」重設為預設",
+  "ed05c74aed48aa84": "加快連線伺服器的速度",
+  "e05db4273e2004ae": "在啟動之間保持已加入伺服器的連線，讓應用程式啟動更快。",
+  "1795d0c7977a5184": "將「快速連線至伺服器」重設為預設",
+  "7ffbcee8388f36de": "使用顯示卡",
+  "f352b2cb8bac1b68": "如果靈動島或智慧體停靠欄出現黑點，請關閉此項。關閉後動畫會不那麼流暢。",
+  "773f0c76ede449cf": "將顯示卡設定重設為預設",
+  "ecd547300ae54f58": "需要重新啟動",
+  "66b2db4315c1abdf": "此選項將在重新啟動後生效。",
   "726cc5ad31195d82": "偏好外部瀏覽器",
   "a8c269b8489843f9": "選擇要使用哪個瀏覽器開啟聊天與工具中的外部連結。",
   "7c45c7d692f6f483": ["系統預設 (", ["name"], ")"],
   "d1b864976b6ffaf9": "Choose app…",
   "369c141785c57023": "macOS 毛玻璃半透明視窗",
+  "51676ac1be29a19b": "聊天外觀",
   "057a25e6f46a5f31": "在 macOS 上使用原生半透明毛玻璃視窗效果。",
   "ab93267f19dd5bad": "macOS 自動化權限",
   "5b5c77519ea1d8e5": "為此桌面應用程式授予 macOS 自動化 (TCC) 存取權限，以整合原生 Apple 應用程式。",
@@ -23538,6 +24423,106 @@
   ],
   "37efd4f10442a105": "Reset follow-up behavior to default",
   "a30cf22729b62ba6": "排隊",
+  "b447d6cc43e835b5": "開啟",
+  "d729844e237106a5": "智慧體預設值與計畫卡",
+  "c8e4c9954c0b6243": "預設允許本機指令碼與自動化",
+  "4c2fe547e7369113": "除非另有覆寫，否則允許機器人排程例行任務並執行本機自動化指令碼。",
+  "888f844515435e2a": "預設允許本機指令碼與自動化",
+  "70842fbe2b47228e": "已更新預設自動化政策",
+  "8f2c216a90f024d4": "預設允許機器人發起新聊天",
+  "419a8d719ad25886": "當後續追蹤或例行任務觸發時，允許機器人主動發起新對話。",
+  "0259af1b5e1541e9": "已更新預設新聊天政策",
+  "bdc51ba2fa3d0310": "預設啟用快速確認計畫卡",
+  "c312e828d6cddf73": "在執行較長輪次前，先顯示簡短確認與計畫卡。",
+  "ce50fecfbde79d9a": "已更新預設計畫卡政策",
+  "9e20cbbef9229258": "當機器人忙碌時",
+  "3a1157d00510aba9": "選擇後續訊息預設是要引導進行中的輪次，還是留在佇列中等待。",
+  "c0d68465e30c0675": "已更新預設忙碌訊息行為",
+  "f9452704333e89e5": "引導進行中輪次",
+  "ecacac2db638abb8": "計畫卡自動啟動延遲（秒）",
+  "7cc4878e68cd9c0b": "計畫卡自動開始執行前的秒數（最少 5 秒，留空表示手動開始）。",
+  "91249cd9bdb35648": "計畫卡自動啟動延遲秒數",
+  "ecc16c5c021098b0": "每小時自動化執行次數",
+  "51bf0d5d617ba853": "此伺服器每小時允許執行的例行任務與背景自動化上限。",
+  "603658be80a447b3": "Git 提交共同作者標記",
+  "09736d62f61e02d6": "預設在機器人建立的 Git 提交中加入 Co-authored-by 署名。",
+  "9041bb61ae8f1c68": "已更新預設 Git 共同作者設定",
+  "c36bc9914299a537": [["name"], " 的計畫卡"],
+  "7a4e14b944921390": "已更新瀏覽器與電腦共用政策",
+  "1af79f727b4c3309": "瀏覽器與電腦共用",
+  "cc02b404cfce0242": "共用瀏覽器與電腦存取權限",
+  "cece6f67b4698f87": "啟用後，獲授權的遠端成員可連線至託管瀏覽器設定檔與桌面工作階段。",
+  "47c96656621b7a11": "共用瀏覽器與電腦存取權限",
+  "70f6d3619260d72f": "已更新 Claude 壓縮視窗",
+  "85dd3ab05ff88ec4": ["已更新 ", ["provider"], " 的壓縮大小"],
+  "191f384040fa9d8d": "提供者壓縮與模型可見性",
+  "4757d78080d52afa": "Claude 壓縮視窗",
+  "0e98d8c5a86e04be": "Claude 對話自動壓縮上下文前的目標 Token 預算。",
+  "3bbf6fef1176f524": [["provider"], " 的上下文壓縮大小"],
+  "1f0c0fc4dc317815": "模型可見性",
+  "b1e8c802e647ef2a": "隱藏、收藏或調整此伺服器提供給機器人與成員的模型順序。",
+  "8b4c3bed75c12016": "每個機器人在封存舊條目前，可於此伺服器保留的最大活躍記憶數量。",
+  "ad107b0bdffb38a0": "控制機器人是否能消耗點數產生圖片與影片、設定核准門檻，並選擇預設媒體模型。",
+  "b630e40a222cad6c": "點數",
+  "1fa1d60f98f7f542": "新舊機器人的伺服器全域預設值，以及個別機器人的自動化、新聊天、快速確認計畫卡與忙碌訊息路由覆寫設定。",
+  "906fd210330b2814": "個別機器人覆寫與計畫卡",
+  "ec39b5a155143422": "計畫卡",
+  "dc4d11b8fba4590f": "允許遠端瀏覽器工作階段與電腦操控橋接器與已連線用戶端共用此伺服器已驗證的瀏覽器設定檔。",
+  "fd34c6b9621c0462": "設定此伺服器上 Claude 的自動壓縮視窗、各提供者的上下文壓縮門檻與可見模型。",
+  "6dca696b12676fba": "各提供者上下文壓縮大小",
+  "d364a3cd5a994ee4": "管理模型",
+  "f3fcf01b6e9e8820": "已更新伺服器通知觸發條件",
+  "c3e6c40a6dde8b27": "已更新離開延遲",
+  "54fe76d29350c2b1": "已新增通知規則例外",
+  "23ba7d16d4a4b041": "已移除通知規則例外",
+  "8af4bdeb8bcd8712": ["伺服器推播與離開規則（", ["label"], "）"],
+  "7ef55df584a692ac": "伺服器推播與離開規則",
+  "f349e9c6fe7dd53d": "僅在離開時傳送手機通知",
+  "b68de2215e469a0a": "當你正在使用此電腦時，暫停傳送行動裝置推播通知。",
+  "290de3d7132b53c4": "已更新手機離開通知政策",
+  "81c324fb5eba39be": "離開延遲（秒）",
+  "d98340dce9fd41e3": "桌面無操作幾秒後將通知轉送至手機（0–600 秒）。",
+  "e179ddbb766f3080": "離開延遲秒數",
+  "a359c2556c75de28": "伺服器端「僅我的智慧體」篩選",
+  "e0a2f0d9b644e295": "在伺服器端過濾隱藏機器人或其他團隊成員機器人的推播通知。",
+  "280f9f6cbfa9106c": "已更新伺服器智慧體篩選",
+  "b535efe0dd72ff0c": "例外範圍",
+  "a05f5d52c557e8e0": "機器人或頻道 ID",
+  "9f2645451e27d86b": "例外目標 ID",
+  "eb14ed9ac8ae75bb": "例外層級",
+  "e585a0757f95673f": ["移除 ", ["id"], " 的例外"],
+  "427b6cb99edcea32": ["要移除 ", ["count"], " 個所選執行環境嗎？日後需要時可重新下載。"],
+  "6e2cf70e9798b8d5": "已移除所選執行環境",
+  "407b04d8655e6a4d": "要清除此伺服器上的 OpenBot 快取檔案嗎？",
+  "c76d58e6bb6edfd0": "要清除此伺服器上儲存的 OpenBot 記錄檔嗎？",
+  "61e47b09629f447b": ["已釋放 ", ["size"], "（", ["count"], " 個項目）"],
+  "f3512ee1e47de927": "OpenBot 執行環境與儲存空間清理",
+  "e5adc1fd87168fd3": "清除 OpenBot 快取與記錄",
+  "6a600ee8fde0dce9": "移除暫時的 OpenBot 快取或診斷記錄檔以釋放磁碟空間。",
+  "b2bae5bd260f39f1": "與伺服器同步的通知傳遞規則，用於控制桌面閒置/離開時的手機抑制與各範圍例外。",
+  "0e16e497280d59f2": "已啟用的通知觸發條件",
+  "004d1fb6997c31c8": "範圍例外",
+  "4640f81e1013337d": "檢視並解除安裝已下載的輔助執行環境（Sunshine/Moonlight、電腦操控驅動程式、保險庫 CLI、語音模型），或清除 OpenBot 快取與記錄。",
+  "751d4ad72dca1c39": "正在掃描已安裝的執行環境…",
+  "235729774b886232": "執行環境儲存空間資料無法使用。",
+  "c0876ba5ce3252fc": "目前沒有已安裝的可移除執行環境。",
+  "cd59e90af4359e08": [
+    "可移除執行環境總空間：",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f1c593e66e0c0cb9": [
+    "Remove selected (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bb9abd4c01b78dfc": "Clear caches",
+  "12913ecc784097f5": "清除記錄",
   "e8b66ff2206124b3": "引導",
   "1559fec0d1a30de3": "Subagents and side chats",
   "0b70e2dcdd9de738": [
@@ -23629,6 +24614,8 @@
     ["organization"],
     ". Some settings and features follow its policy."
   ],
+  "4a57c3b732461003": "更新內容",
+  "ea44f813ef3c5a0f": "檢視近期版本的新功能、改進與修正。",
   "f21837892a7c1322": "See your agents, import projects, and set up your phone.",
   "4caaafb5bd6e5556": "Legal",
   "d68d8b376473e14c": "How we handle your data, including the pseudonymous product usage data Bud Code collects.",
@@ -23651,6 +24638,7 @@
   "9457b2f11ee6604c": "關閉主視窗時讓應用程式保持在系統匣中運作，確保排程與背景服務維持連線。",
   "9f0f669edb709b56": "When off, the Dock icon hides after you close the main window and the app stays accessible from the menu bar.",
   "ed5c31aaea80d8b1": "Turn on Keep running in background first so the app remains reachable from the menu bar when hidden from the Dock.",
+  "fc3b139deccaff66": "重新啟動以套用",
   "3c6389b97a0c96f7": "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.",
   "72c7fda6ae301e6d": "System default follows your browser or OS language.",
   "b9ebecdb8db71466": "System default follows your browser or OS clock preference.",
@@ -23664,6 +24652,7 @@
   "5fe5a45199fa9c07": "No text generation providers available.",
   "0603d3757f881750": "Export or restore a complete instance archive including workspaces, bots, memories, routines, channels, and workflows.",
   "99ceba64591c9257": "View diagnostics",
+  "619949cc0cc335f3": "檢視版本說明",
   "66647e8c8123a51f": "View policy",
   "6d59e1e516e53d17": "View licenses",
   "717fd012104018c8": "已歸檔",
@@ -23997,6 +24986,44 @@
       }
     ]
   ],
+  "dc322d9225f2c343": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 項內建技能"]
+      }
+    ]
+  ],
+  "aaa84340009afc20": ["MCP 伺服器：", ["name"]],
+  "6d235a54baacd036": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["共 ", ["count"], " 個自動化任務"]
+      }
+    ]
+  ],
+  "7342f987919e71d4": ["終端後端 ", ["name"]],
+  "4c862d614efc890e": ["投遞到 ", ["names"]],
+  "3f53f75f7c35248d": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["共 ", ["count"], " 個金鑰"]
+      }
+    ]
+  ],
+  "2490cf2d3c7ec5e9": "你的智慧體現在在哪裡？",
+  "214780274c87bcf1": "T3 Code 會把它們複製到這台電腦上。在任何內容發生變化之前，你會先看到每一項。",
+  "0cbc1816bf0865d6": "T3 Code 會把它們複製到該伺服器。在改動任何內容之前，你可以先看到每個項目。",
+  "9c260d2ca612c770": "無法開啟該匯出檔案",
+  "9147026c31b4000f": "Could not read the ZIP file.",
+  "8c6e2a79e5559865": "讀取這台電腦上的 Hermes 資料夾，或從 Hermes 匯出一個 .zip 檔案。",
+  "4524a40b1a7a1fd4": "讀取伺服器上的 Hermes 資料夾，或從 Hermes 匯出 .zip 檔案。",
+  "f16fbca906d0b48f": "在雲端。那裡的匯出助手會生成一個 .zip 檔案。",
   "cf91ddb16aa0afcb": "關閉儲存庫預覽",
   "6604f117073fcc46": "Close preview",
   "86dc16acb720018f": "Installed Agent Skills",
@@ -24872,6 +25899,8 @@
   "cb48e98d00817f82": "Writes thread titles, commit messages, and other short text without starting a coding agent. Your API key is stored on this environment.",
   "cb36fd455e309749": "Service",
   "88f5cba93a760f4f": "API 金鑰（可選）",
+  "6c66df3e3a5301a8": "你沒有權限在此環境變更機器人記憶。",
+  "ffb6c0bdedff4fbc": "僅伺服器管理員可變更記憶來源設定。",
   "ffbf921b3789f430": "e.g. My local model",
   "bae6d4da2ef6cb25": [
     [
@@ -24957,6 +25986,10 @@
   "01ae7bfcc27aa6eb": "Update text",
   "d724ac4919368a30": "Update background",
   "3c8d7447f0ca2b4e": [["label"], " hue"],
+  "899e14262b23f0c3": "十六進位制顏色",
+  "876efd0837df9f33": "你的聊天顏色",
+  "d0b199454a67ea51": "無",
+  "825dae551b4667a3": "預設",
   "d4e97aac7756bb9e": [["label"], " picker hex value"],
   "62f9b4da00c123a0": [["label"], " picker RGB value"],
   "654059c6cbe0581c": ["Choose ", ["label"], " color"],
@@ -25226,10 +26259,13 @@
   "87fb3f6be3f8e816": ["Revoke approval for ", ["tool"]],
   "50c4ca8304c74866": ["Couldn't remove ", ["server"]],
   "e63d54d19bfab6c5": ["已移除 ", ["server"]],
+  "3e93242e22a2d838": ["開啟 ", ["server"]],
   "257850db51c42476": ["Remove ", ["server"], " from Bud Code"],
   "68175de4e6df4d1d": ["要移除 ", ["server"], " 嗎？"],
   "f0636125267e255b": ["Couldn't sign out of ", ["server"]],
   "7f29049c25857579": ["Signed out of ", ["server"]],
+  "ccb03b048c4e324d": ["要移除自訂 MCP 伺服器「", ["name"], "」嗎？"],
+  "c633cf185ad03b0c": ["移除 ", ["server"], " 失敗"],
   "3945df5ce3096fc9": ["Sign out of ", ["server"]],
   "ca1bdac0c5379462": ["Check ", ["server"], " again"],
   "2354a8fa6832f30f": ["Turn ", ["server"], " back on for agents in T3 Code"],
@@ -25363,6 +26399,16 @@
   "d0c48c036ea14b08": [["name"], " · Disabled"],
   "c792e744936dbe1b": "Add HTTP source",
   "4032a03ee5301037": "The saved connection and its credentials are removed from this environment.",
+  "737e62481be13763": "聽寫",
+  "188a880762ac568d": "語音聽寫模型",
+  "1e4894569ffee27b": "語音回覆",
+  "9de1eaf33206a32b": "語音朗讀模型",
+  "5805b688b07ecae2": "API 金鑰太長。",
+  "92f5da9e47fea7d6": "API 金鑰包含不支援的字元。",
+  "7e98a2d23d508c9d": "無法儲存語音伺服器。",
+  "d6b1dae1b921a3de": "編輯語音伺服器",
+  "a96df8a644933e4a": "設定語音伺服器",
+  "51f42d96cf6107be": "相容 OpenAI 的 /v1/audio",
   "d4d5c3f7ad6081dc": "自動",
   "48127190ce8060ad": "Tap to toggle, hold to talk",
   "cd68c58680f1bf16": "按住",
@@ -25492,6 +26538,20 @@
   "c893707203cb6aee": "Connect an environment first.",
   "adbdddea9a7ee3ec": "Unload now",
   "a4f43ec3d6dbdef6": "自動",
+  "cb7e37cc5c7f83de": "檢查新版本",
+  "a34c94e249c1b700": "更新狀態",
+  "6b8705ddb7cffed7": "透過電子郵件、一次性連結或永久連結邀請團隊成員，並管理伺服器成員資格。",
+  "ff6f252e625fa48d": [
+    "有效邀請（",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "）"
+  ],
+  "83d5f21bd2e8f44a": "管理者",
+  "f4f038071e366144": "普通成員",
+  "5d2c70074f5fc32a": "Permanent",
   "790951b4fc82052f": "Test model",
   "a3eda37e8d337ebb": "Say a sentence. Cleanup is skipped, so you see exactly what the model heard.",
   "08af79b31299d04c": [
@@ -25517,6 +26577,32 @@
   "625f25278bc683ba": "Chosen environment (unavailable)",
   "c613b9c5d54f3c91": "Refresh microphones",
   "e69e34d4f44d4136": "Built-in",
+  "a93dcb3e819b9736": "新建",
+  "c150c7d43e7a2c22": "最佳化",
+  "238b3c3b062e3481": "修復",
+  "3973ef6c22af33e8": ["已從 ", ["from"], " 升級到 ", ["to"]],
+  "df0efc81cb7bcfa1": [["version"], " 版"],
+  "4c94cd0739aae2ea": "隱藏修復",
+  "965a7944cda053d2": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["檢視 ", ["count"], " 項修復"]
+      }
+    ]
+  ],
+  "b7512c5af4c4a731": [["appName"], " 新功能"],
+  "e23c6fffde19b9be": "正在載入發行說明…",
+  "a50f793f7f0dc2d9": "正在載入發行說明…",
+  "7f6e22a4e75e588d": "無法載入發行說明",
+  "07af7ebff88060a4": "請確認你已聯網，然後重試。完整更新日誌中也能看到所有更改。",
+  "2f35c558761d21fd": "此版本沒有新功能",
+  "bd6f4fd2fdfe9cbd": "此版本沒有可在這裡顯示的說明。完整更新日誌會列出所有更改。",
+  "8cc1aa6e898a2d5f": "更新後請這樣做",
+  "23b3d46f40f448b0": "完整更新記錄",
+  "a28dff6e4d10f8e1": "知道了",
+  "e10159c59091cf91": "無法開啟變更記錄。",
   "cddc988a3dec56bf": "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
   "16c4d5f3c37666d0": "Reset new worktrees start from remote to default",
   "d013fecdabd3c75f": "Start new worktrees from remote by default",
@@ -25661,6 +26747,9 @@
   "fa954aafa69c450c": "Device management",
   "e3c934558953f8ae": "Sharing & access",
   "74f1d3921fdf22c1": "遠端操控",
+  "f1109abd4e491e3e": "關於與更新",
+  "fb23b9bc50431cac": "機器人與智慧體預設值",
+  "905458ffaa0299c7": "成員與存取權限",
   "75c14eed8cd5bfcf": "External channels",
   "389b394a961353c9": "工作區與原則",
   "bc8eac5a8919c85d": "Maintenance",
@@ -25804,6 +26893,36 @@
   "85f5f7c3376675f8": "Welcome page",
   "52cc0414cbdbfbcf": "onboarding setup first run getting started agents import projects",
   "c3bdc69d53bbc007": "隱私政策",
+  "917b0e656842bbfc": "條款",
+  "a4e873893e89cdd4": "從 Bitwarden 或 Vaultwarden 同步保險庫項目",
+  "53dd7d9ceea89e98": "將你的 Bitwarden 帳號或自託管伺服器連線至機器人保險庫。",
+  "d47389ee15afdfba": "透過 Proton Pass CLI 連線 Proton Pass 保險庫",
+  "8c48c2488a3482f9": "登入 Proton Pass 以授予須經核准的憑證存取權。",
+  "f1922c4bc06bdf19": "為機器人連線本機或遠端 T3 Code MCP 伺服器",
+  "a292fea37c519921": "透過 MCP 連線 T3 Code，讓機器人檢視對話、工作區與程式任務。",
+  "aa0bc4e0ab96c801": "在 X 上回覆貼文，直接傳送給你的機器人",
+  "509af3f601734fef": "OpenBot 外掛",
+  "3378458f159e7356": "自訂 MCP 伺服器",
+  "d4fd34a7dc28ad2b": "搜尋應用",
+  "bb3bd70e2855c53b": "搜尋應用程式、連接器、外掛或 MCP 伺服器…",
+  "44e00ea6bb6adace": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 個應用程式"],
+        "other": [["count"], " 個應用程式"]
+      }
+    ]
+  ],
+  "b5aefc0a7d965d05": ["在 ", ["category"], " 中搜尋"],
+  "0525538e2407fb9b": ["在 ", ["category"], " 中搜尋…"],
+  "8e6c8c07eba842cb": ["無法安裝 ", ["name"]],
+  "558f3f297f08986b": ["已安裝 ", ["name"]],
+  "7b45a2e8d7b88565": ["Could not update ", ["name"]],
+  "665374c3f0471574": ["要中斷連線並解除安裝「", ["name"], "」嗎？"],
+  "71637b31a51ffb16": ["無法解除安裝 ", ["name"]],
+  "975a580b4d6921c7": ["已中斷連線 ", ["name"]],
   "0c46d104588a93ed": "telemetry analytics usage data tracking legal opt out",
   "4a235d1b7925d25e": "OTel OTLP telemetry export endpoints logs traces metrics Grafana",
   "ed563ada609c0b4a": "logs traces processes resource history failures spans cpu memory",
@@ -25999,7 +27118,32 @@
   "0117ca4a07efce04": ["Permanently delete archived thread \"", ["title"], "\"?"],
   "e13ea8395bb1d9bf": "Archived thread deleted",
   "621505fe805d8890": "Enable automatic idle thread archiving",
-  "c5e6226412162d60": "All bots",
+  "c5e6226412162d60": "所有助手",
+  "796fa3f933adc7af": [["checked"], " / ", ["total"]],
+  "cdf30de73dd3c08d": ["為 ", ["name"], " 選擇機器人（", ["summary"], "）"],
+  "55bd41604ea6abc2": [["level"], " · 所有人"],
+  "fddb38726d4a7320": ["無法更新 ", ["name"], " 的存取權限"],
+  "ba2fe1e8735b0320": ["已更新 ", ["name"], " 的存取權限"],
+  "4c1efb17e489771c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["伺服器上有 ", ["count"], " 個機器人"],
+        "other": ["伺服器上有 ", ["count"], " 個機器人"]
+      }
+    ]
+  ],
+  "002a45dddb89f00b": [["name"], " 上所有人的存取層級"],
+  "4c5bef0ba6244ff7": [["name"], " 上 ", ["role"], " 的存取層級"],
+  "04a0fca1e4402540": [
+    "選擇哪些機器人可以存取 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "。"
+  ],
   "b54bfe30bba802bf": "Search archived threads…",
   "fbdd5859298feefc": "Delete archived thread",
   "fa28b78990470234": "Loading archived bot threads…",
@@ -26110,9 +27254,15 @@
   "fee72a0973e7164c": "Selected text",
   "315c1cd5a5312b2d": ["Delete page \"", ["title"], "\"?"],
   "b0f839b37eec60be": "儀表板頁面",
+  "8f78d558e29294dc": "按計劃重新整理",
+  "b7b54fdb1669d84b": "右鍵點擊分頁以檢視選項",
   "9a5225a72baf4935": ["重新命名", ["title"]],
   "745a829daeee1ca3": ["關閉分頁 ", ["title"]],
-  "f05bf134c30acc58": "開啟已關閉的頁面分頁",
+  "1409ee70e577d437": "按計劃重新整理",
+  "5cd8bf7293ce509b": "關閉其餘分頁",
+  "23dda091ad96fb92": "關閉左邊的分頁",
+  "123051a00e03b44e": "關閉右邊的分頁",
+  "7ba9c68bba9e2ae0": "開啟頁面",
   "4c037b4efa3b0bf3": "Weekly operations summary",
   "f0b5958d5b6fa03d": "# Overview\n\nWrite markdown, stats, chart, columns, or [Action](action:run) links…",
   "53a617d7a8542a23": "Change page icon",
@@ -26122,8 +27272,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " source"],
-        "other": [["count"], " sources"]
+        "other": [["count"], " 個來源"]
       }
     ]
   ],
@@ -26144,24 +27293,23 @@
   "f2b4af56025672c8": "儀表板",
   "9afe670e16c30a6b": "卡片",
   "cd84184a1165282b": "小元件",
-  "afcd3ff0d57176e6": "頁面導航",
   "e9464143dbf2e21b": "Ask a bot to add a number, note or chart to your dashboard.",
   "8c03264a9d947a8f": "Ask bot to update",
   "8d568f4242df9777": "Hover a data point for values",
-  "9de7ee5b419cbe00": "Loading pages…",
   "a94e0019ee9c818d": "No saved pages yet",
   "5cbdb21665058a34": "New page",
   "ca5329d3b79435a3": "Page title",
   "5e0c0354a6c8b204": "擁有者",
   "0d1ca354f5317076": "Markdown or blocks body",
   "8ce8f334ce16f8ac": "Create page",
-  "e56ee4d9dc16641e": "No dashboard pages saved yet. Create one here or ask an agent to build a page.",
   "66ab6f6679ccdc63": "Rename page",
   "ac3a4a6b15321cb9": "主要",
   "81f4dd9973774d67": "密碼",
   "4ed402eef07a4b77": "公開",
   "daafcd8343c662a4": "Outdated",
+  "14d410b8b9a578d0": "全螢幕",
   "bf78a8ec935d8566": "Pop out",
+  "538de05575356ad8": "結束全螢幕",
   "56165ac6a361e78b": "複製公開連結",
   "02796ab51893bbc7": "Pin note",
   "c5fc8c7c595b7726": "Set as main",
@@ -26290,6 +27438,7 @@
   "54be9df644880079": "Default coding workspace",
   "bd85257fcd185558": ["Send email without asking for ", ["_gt_1"]],
   "a4898ebd2d090722": "無法更改郵件設定。請重試。",
+  "dd7ff9e2d4d5ecbe": "信箱連線方式",
   "5a61d2e3049f88ed": "電子郵件地址",
   "a1f68cc0174a4a56": "Display name (optional)",
   "cadce9fa9f0080aa": "Username (defaults to email address)",
@@ -26328,7 +27477,10 @@
   "91a9a9ac4ad4d609": "所有收件箱",
   "bc4f01ff3b6d1be9": "Compose",
   "ac57aac2e368ef70": "Set default",
-  "13b4ff4d2fd913ee": "No mailboxes connected yet. Add an IMAP/SMTP account to begin syncing.",
+  "75e8d0b6085fa1bd": "尚未連線任何信箱。請透過 IMAP/SMTP 連線，或使用 Gmail / Outlook OAuth 登入以開始同步。",
+  "7af218e4df116e67": "連線 IMAP / SMTP",
+  "b4353628a44f31b9": "連線 Gmail（OAuth）",
+  "9e4ec58f6423eda0": "連線 Outlook（OAuth）",
   "34ef403e58538506": "未讀",
   "cc8b314963696d13": "已加星標",
   "e96af97b63efd960": "草稿",
@@ -26395,12 +27547,22 @@
   "683639505fdfc7d9": "Save signature card",
   "34dbeee120d26b59": "Save signature",
   "cc7175001a80be17": "Clear default",
+  "c5af37613cb482dd": "OAuth 信箱連線",
+  "9f2803b0dc4b40dc": "使用 OAuth 而非應用程式密碼連線 Gmail 或 Microsoft Outlook。",
+  "4d8428fd99fff41d": "設定 Gmail OAuth",
+  "5a425a9a8d4f9251": "設定 Outlook OAuth",
   "47ba8971f7d9f446": "無需詢問即可傳送郵件",
+  "69e7a2eb4da54d9d": "允許此機器人在傳送電子郵件前無須先徵求確認。",
   "6760636287fc008f": "代理無需確認卡片即可從你的帳戶傳送郵件。每封已傳送的郵件都會顯示在聊天中。",
   "afe2b4798ae03503": "Auto-send",
   "9f6c438503c4d07a": "先詢問",
   "6604988b5471a520": "Connect email mailbox",
+  "4cfefb4902608476": "IMAP / SMTP",
+  "91d50f2d62008be7": "Gmail (OAuth)",
+  "5949da4ce9143b07": "Outlook (OAuth)",
   "ccb2b3cce1f8bd12": "Detect",
+  "5d867d41a08dc45c": "繼續使用 Gmail OAuth",
+  "179122da63a66f9c": "繼續使用 Outlook OAuth",
   "043f6ac7deadcb6f": [
     "IMAP ",
     {
@@ -26961,7 +28123,7 @@
     }
   ],
   "10e0383df951cc76": "Choose the model that this channel's orchestrator bot will use to triage messages and reply.",
-  "16ffdfec60df751d": "Create bot",
+  "16ffdfec60df751d": "新建助手",
   "0760a433942200f5": "Disable Socket Mode (clear App-Level Token)",
   "9bcf31befa20ea79": "WhatsApp failure notices",
   "4c6c5fbe4c49a2a2": "Send failure notices in private groups",
@@ -27016,6 +28178,20 @@
   "fd8e04bfa3df7bd7": ["Downloaded first 1 MB of ", ["name"]],
   "de05a45a9c730bf8": "Could not refresh storage usage",
   "59d000953095d6dc": "Could not update starred status",
+  "2c7bb3b81c6bb189": ["無法上傳 ", ["name"]],
+  "44ab01268049805e": [["name"], " 為空，無法作為二進位附件上傳。"],
+  "50ee531ac2ef7061": "上傳二進位檔案需要附件上傳權限。",
+  "c93f5b2ac59e8e1f": [
+    "已上傳 ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 個檔案"],
+        "other": [["count"], " 個檔案"]
+      }
+    ]
+  ],
   "78eb600eb4d153a7": "Could not preview file",
   "42f0a9e4d9778497": "Could not load library files.",
   "8c4b656f4b276ee9": "truncated",
@@ -27063,6 +28239,7 @@
   "533b27f5ab2096d2": "電子表格",
   "481c4287ed5320ed": "昨日",
   "6df1ea6bc820ea5f": "較早",
+  "e060449e3b5e39cc": "上傳檔案至檔案庫",
   "112e982023432264": "檔案庫分類",
   "98aa6e7833e2835c": ["選擇 ", ["name"]],
   "22fc2b67b12c6618": "Unstar file",
@@ -27234,6 +28411,7 @@
   "f37660dfd4c451ec": "Move folder to",
   "2c0d725bdf1939b7": "頂層",
   "052cfecdebf6081d": "新建資料夾",
+  "b0f1e8b56f2b870c": "Uploading…",
   "3cfc045e1f3f9e3c": "取消全選",
   "bbfcc1d161e9b2ad": "選擇",
   "6780df75f1caf63b": "最近的在前",
@@ -27453,6 +28631,33 @@
   ],
   "e7b10c52259cdfc4": "更新權限範圍",
   "1bfe948a82225c1f": "機器人存取權限",
+  "b08c4b896853d07c": [
+    "可存取 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 的機器人"
+  ],
+  "3aafec38a77dfa7c": "成員與角色權限",
+  "4edb542f7a9a946d": "所有人",
+  "266f04f25c2362a1": "將 Slack 工作區與頻道連線至你的機器人",
+  "b10172c172eaf202": "直接透過 OpenBot 機器人接收並回覆 Slack 訊息、討論串與提及。",
+  "72c6b7436463f88a": "網站",
+  "2cf755970c0267be": "將你的機器人帶入 Discord 伺服器與頻道",
+  "84f328dbca74ca4b": "連線 Discord 機器人權杖，支援角色權限控管與即時閘道上線狀態。",
+  "f17af1dfd5552a60": "在 Telegram 聊天與群組中與你的機器人對話",
+  "8390dde2052429a8": "配對 Telegram 機器人，將私訊、群組與媒體轉發至 OpenBot 頻道。",
+  "c3dc8c0f18e0957c": "將 WhatsApp 個人或雲端帳號連結至機器人",
+  "80c2f3f81b18e781": "透過 QR 碼或 Cloud API 配對 WhatsApp，支援寄件者允許清單與群組回覆規則。",
+  "9e3b84cd13dc118a": "授予機器人儲存庫存取、PR 審查與 Webhook 權限",
+  "1be3781de07d8764": "連線一個或多個 GitHub 帳號，並依機器人設定儲存庫存取範圍。",
+  "46250f7d75d8dc13": "連線 Gmail、日曆、雲端硬碟、文件、試算表與簡報",
+  "18c54ba39f0dce20": "授權 Google Workspace 帳號，支援依機器人設定讀寫權限與每日呼叫配額。",
+  "e9f839a69ca74f0b": "連線 Microsoft Outlook 郵件與日曆帳號",
+  "8eb2f491662bf5ff": "授權 Microsoft 365 Outlook 郵件與日曆帳號，並依機器人控管存取權限。",
+  "7f4475798315c689": "安全讀取 1Password 保險庫中的憑證",
+  "d4c1dbdf40196d81": "連線 1Password 桌面應用程式或服務帳號權杖，讓機器人安全請求登入憑證。",
   "84e0299b155118c1": "選擇哪些機器人可以使用 Outlook Mail 與行事曆工具。",
   "29c28a0dbbf00b39": "Scopes:",
   "278a1c5f2de39b05": "Sign in with Microsoft",
@@ -27469,15 +28674,23 @@
   "a8a2d6cd5485eebf": ["目標時區：", ["zone"]],
   "79d8fe39ada83a7b": ["主機預設時區已更新為 ", ["zone"]],
   "54f1e63ee65d8240": "新的例行排程將使用此時區。現有的例行排程在編輯前會保留原本儲存的時區。",
+  "df1cdb1c1bf20fbe": ["已暫停 ", ["name"]],
+  "c754e9c08844a9c0": ["已繼續 ", ["name"]],
+  "f768879a8e292bfc": ["啟動於 ", ["name"]],
+  "54cc409f4767ddae": ["要刪除 ", ["name"], " 嗎？"],
   "583ddc63309da4f1": ["已重試 ", ["name"]],
   "07e3da7b290727f2": "關閉時區通知",
   "4f9bd5c5135b2365": ["於 ", ["time"], " 新增例行排程"],
+  "68cec01b30ee0122": ["Resume ", ["name"]],
+  "ef5432c7c42df973": ["Run ", ["name"], " now"],
+  "f1a74db9ebcd245f": [["name"], " 的執行記錄"],
   "5d1d588012e70b8d": "工作流",
   "a7aaeef8672299a3": "Update the host to edit this workflow.",
   "96d185e086a70faf": "請輸入例行排程名稱。",
   "40fc073912ab957b": "頻率",
   "24efd29064579bb4": "請輸入指令。",
   "18c2c6838119073d": "更多排程選項…",
+  "bdd5e74d1c1fa1b8": "新增 Webhook 例行任務…",
   "11da7928c6e56743": [
     "您的本機時區為 ",
     {
@@ -27540,30 +28753,49 @@
     " 新增"
   ],
   "e88e2fd92a3824a0": "快速建立…",
-  "91b129027a2704a4": ["您有 ", ["count"], " 項尚未儲存的試算表編輯。確定要捨棄未儲存的變更嗎？"],
+  "092d0612b37ffb5c": "所有例行任務",
+  "9b66515ddddf784a": "無法停止例行任務執行。",
+  "af01723ac7794c46": "已停止例行任務執行",
+  "c4e0b8c824c40e23": ["已暫停 ", ["routine"]],
+  "6fdea76e5fb6ae72": ["已繼續 ", ["routine"]],
+  "b6724bd3fad12263": ["已刪除 ", ["routine"]],
+  "74eb2352c774de7a": "例行任務詳細資訊",
+  "e6a7480f5377184e": "關閉例行任務抽屜",
+  "11543311f0186164": "例行任務分區",
+  "e8020e194fef6c8c": "Webhook",
+  "00af33a0a074afb5": "指令碼",
+  "94490c7706243363": "Scheduled",
+  "95a84e85f00fa031": "自動化任務",
+  "96700c2f903d4a1d": "正在載入例行任務…",
+  "7f28cd662cd0a0ff": "找不到此例行任務，可能已被刪除。",
   "1d302469ce479ad6": "Could not open spreadsheet.",
+  "8fb67ba91c94f196": "無法載入工作表",
+  "c03b34f6b2650258": "工作表名稱不得為空。",
+  "3cd49acca5e17358": "工作表名稱不得包含 [ ] : * ? / 或 \\。",
+  "bfc7a3a208fe81de": "工作表名稱不得超過 31 個字元。",
+  "f55a4eeaddbb8e9e": "已存在相同名稱的工作表。",
+  "cb8e8f2c7994aa9d": "無效的工作表名稱",
+  "bdb9534f60706ab6": ["要刪除工作表「", ["sheet"], "」嗎？"],
+  "7448eacae8d2e404": "無法讀取 CSV 檔案",
+  "3b301700387f63c2": ["已開啟 CSV「", ["name"], "」（", ["rows"], " 列）"],
+  "70708554990c650b": ["已從「", ["name"], "」匯入 ", ["rows"], " 列"],
+  "cdf62dca2d4ef7a9": ["已匯出「", ["name"], "」"],
+  "af1a40c7df1b6091": "無法匯出 CSV",
   "4f438540520bd78e": ["Saved ", ["count"], " cells"],
-  "8b60f1dc28e59f05": "已插入列",
-  "2ab9e853399d3328": "無法插入列",
+  "7bf47028b4a094a1": "已儲存試算表版面與工作表",
   "9684579376a345a9": "Could not save spreadsheet edits",
-  "71cd25cd69292119": ["Delete row ", ["row"], " from \"", ["sheet"], "\"?"],
-  "84556f49b19d4eb4": "Row deleted",
-  "a29e79c9b6603496": "Could not delete row",
-  "a7fa4633e9d804a2": ["已插入欄 ", ["col"]],
-  "8e5b87abe506e20e": "無法插入欄",
-  "4e04e6132aaa6ccd": ["確定要從「", ["sheet"], "」刪除欄 ", ["col"], " 嗎？"],
-  "49f42a95fc8220e5": ["已刪除欄 ", ["col"]],
-  "512d362a442e3fe1": "無法刪除欄",
   "0595d8fe13735b45": ["已複製 ", ["range"]],
-  "5f35ba1b9cea221a": "Bot workspace",
+  "5f35ba1b9cea221a": "智慧體工作區",
   "ded19836e94fd193": "Relative path to .xlsx file (e.g. reports/budget.xlsx)",
   "a66015eaebd1c004": "Spreadsheet view mode",
   "8a417426ab26d6c9": ["Formula or value for cell ", ["cell"]],
   "98e9769cfa79ae03": "Enter value or formula (=SUM(A1:A5))",
   "1b09847cba6ce80f": "全選儲存格",
   "7dd8a49fade4bb4d": ["選取欄 ", ["col"]],
+  "2dec1fcdd5548edb": ["排序欄 ", ["col"]],
   "8686243f33e714e3": ["在 ", ["col"], " 欄前插入欄"],
   "2b8e1a70c32d1f22": ["刪除欄 ", ["col"]],
+  "28882cb03e8da328": ["篩選欄 ", ["col"]],
   "ac3d848d99c712f3": ["選取列 ", ["row"]],
   "4dca34c5ee5dd509": ["Cell ", ["cell"]],
   "b5a7a2b996ae35c9": ["Delete row ", ["row"]],
@@ -27577,8 +28809,7 @@
     " 項尚未儲存的試算表編輯。確定要捨棄未儲存的變更並關閉嗎？"
   ],
   "9a782225e88ecace": "Shared files",
-  "6b352672101e3ba5": "Bot workspace",
-  "4b2265bc2be466a0": "Enter the relative path to an .xlsx workbook in shared storage or a bot workspace, or open one directly from the File Library.",
+  "6b352672101e3ba5": "智慧體工作區",
   "558136dcdc383184": [
     {
       "i": 1,
@@ -27591,11 +28822,47 @@
     },
     " cols"
   ],
+  "c3f2a0422c3afefc": "填滿色彩",
+  "433f9014c03e2f72": "文字色彩",
+  "75de28ff1386fdf5": "取消合併",
+  "6b76aed521a09798": "Merge",
+  "14d11b72be4e1d50": [
+    "凍結（",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 列 · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " 欄）"
+  ],
+  "48c9b874facfdb13": "凍結",
+  "486f25201c73282e": "凍結窗格",
+  "191725c7811105f4": "頂端列",
+  "bcd102b1b5481787": "首欄",
+  "853b70d549a02594": "凍結至目前儲存格",
+  "fee0cc904b6144d1": "取消凍結",
+  "3d44352cb254ddb3": "凍結列數",
+  "92912a5c370a32c4": "凍結欄數",
+  "b65e98ea8040aebb": "遞增排序（A–Z）",
+  "8da825cfb48a034c": "遞減排序（Z–A）",
+  "17e9b6e387ece36a": [
+    "篩選（",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "）"
+  ],
+  "09e409a914e00842": "過濾",
   "de0698240cf48a86": "Styled",
-  "01447c9fa5d431e8": "Grid",
+  "01447c9fa5d431e8": "網格",
   "3ffb44e31ade0d2e": "Add row",
-  "d4d700558808e357": "在上方插入列",
-  "86fe59227d57a969": "插入欄",
+  "69db5852a148fcd3": "上方插入列",
+  "2c29815a3a46936e": "新增欄",
   "b6ecff23c089ee9c": [
     "Save (",
     {
@@ -27611,7 +28878,21 @@
       "v": "v"
     }
   ],
+  "89adae05ee198968": "沒有符合目前欄篩選條件的列。",
   "9bcffb2a3b848f8c": "This sheet is empty. Click Add row to insert data.",
+  "8496edb9ecf9a900": [
+    "顯示 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " 列（已篩選）"
+  ],
   "787dc5ce9aafb6a5": [
     "第 ",
     {
@@ -27643,8 +28924,8 @@
     },
     "）"
   ],
-  "d94a5663cab43db9": "Spreadsheet Editor (XLSX)",
-  "f34468e637bed199": "View and edit Excel workbooks stored in shared files or bot workspaces with inline cell editing and formula support.",
+  "20d9684067055335": "試算表編輯器",
+  "abe8e5cffee93c12": "檢視並編輯 Excel（.xlsx）與 CSV 活頁簿，支援公式、復原/重做、工作表分頁、排序、篩選、凍結窗格與合併儲存格。",
   "734d4da3db369068": ["將「", ["title"], "」從 ", ["name"], " 重新指派"],
   "b55b338e12e3b06b": "關閉任務通知",
   "6269cdf2f73dbccf": "Could not dispatch task",
@@ -27719,6 +29000,53 @@
   "a0c580de55281718": "已儲存到保險庫",
   "230b1a58ea1aef96": ["Delete \"", ["name"], "\" from the Vault?"],
   "f93da03652b8fe10": "Copied to clipboard",
+  "92f2ec56bb613722": "請輸入有效的電子郵件地址",
+  "374334152f070def": "已建立並複製永久邀請連結",
+  "d8fb0a4aea4671b9": "已建立並複製邀請連結",
+  "402b739e7001ebab": "已撤銷邀請",
+  "c26081ae6d694a65": ["要從此伺服器移除 ", ["name"], " 嗎？"],
+  "b615da90682c3316": "請提供 OIDC 簽發者網址、用戶端 ID 與至少一個已驗證網域。",
+  "7773c014ba2a8144": "已儲存企業登入（SSO）",
+  "4565a141dd49cc40": "要撤銷 SCIM 佈建權杖嗎？目錄同步將會停止。",
+  "f8ecdd0f57c3c7d1": "已撤銷 SCIM 權杖",
+  "0f1126222c858eba": "請輸入有效的收件者電子郵件地址",
+  "dca6e8a606b58389": ["已向 ", ["email"], " 發起所有權移轉"],
+  "7eb4d6e74e48851d": "團隊成員與邀請",
+  "f4e0b4af53629b9b": "一次性連結",
+  "b05ec3ffe29fb41e": "Permanent",
+  "56833628c204cc6b": "邀請電子郵件地址",
+  "873fabe243b5d413": "邀請角色",
+  "6223687254485fab": "複製邀請連結",
+  "8e6f11c583cbd3b1": "切換邀請 QR 碼預覽",
+  "96b26088220df188": "撤銷邀請",
+  "fd93c376d5b2f5e6": "搜尋成員…",
+  "bceb283e5f665bcf": "查詢成員",
+  "f946ffb8f72e96f0": "企業登入（SSO / SCIM）",
+  "5e971e4c17412e78": ["OIDC 簽發者 ", ["issuer"], " · 網域：", ["domains"]],
+  "311428252a9bddfb": "連線 OIDC 身分提供者（Okta、Entra ID、Google Workspace）並透過 SCIM 佈建成員。",
+  "93ab8ab8c20a1f1d": "啟用企業登入",
+  "0ff08697e2b86ab1": "伺服器所有權移轉",
+  "cba215d6b8834d91": ["待移轉給 ", ["email"], "。"],
+  "a5c5b35f2acfb4a3": "透過電子郵件將此伺服器的完整擁有者權限移轉給另一位成員。",
+  "40790fe66f082875": "已取消擁有權移轉",
+  "020840ee0556b6a5": "簽發者網址（Issuer URL）",
+  "355420556bea2dd8": "用戶端編號",
+  "1a548c149b925284": "用戶端密鑰",
+  "308045ea4b2f6104": "PKCE 公開用戶端選填",
+  "ad36fd42ea758561": "已驗證網域",
+  "6f0a4ce850902455": "example.com, acme.io",
+  "319d7ed8644ce364": "已移除企業登入",
+  "4a90c08266cfb3da": "簽發者網址必須以 https:// 開頭",
+  "05449fe27723c70b": "新擁有者電子郵件",
+  "c0935109c48bc896": "選擇遠端連線偏好的訊號主中繼區域，並控制是否向遠端用戶端共用聊天預覽。",
+  "6e61a9cb8265f715": [
+    "自訂 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 在伺服器切換器中的顯示方式，並管理主機伺服器版本更新。"
+  ],
   "0ef2fd4b4731ad36": "確定要中斷連結 Bitwarden 嗎？機器人將無法再從 Bitwarden 讀取登入資料。",
   "4fe8b5dae1a911c3": "確定要中斷連結 1Password 嗎？機器人將無法再從 1Password 讀取登入資料。",
   "7472e0c1c0ab5fb5": "確定要中斷連結 Proton Pass 嗎？機器人將無法再從 Proton Pass 讀取登入資料。",
@@ -27815,6 +29143,14 @@
   "5d6e0b3a7da4c163": "Secret storage is currently unavailable on this host.",
   "c6dea12ee4a7b765": "重置 Vault",
   "016662fc1161a692": "Import CSV",
+  "a62400975ac25613": "請輸入共用儲存空間或機器人工作區中 .xlsx 活頁簿的相對路徑、匯入本機 .csv 檔案，或直接從檔案庫開啟。",
+  "db94fc46c7b6b8f5": [
+    "已合併 ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "2a26534610b7d58f": "Add item",
   "b9fc11d2d51b0bc3": "No Vault items match your search.",
   "703f6389e5fd49d1": "No items saved in the Vault yet.",
@@ -27848,6 +29184,79 @@
   "5ef6a0a3f2f7a150": "登入中…",
   "a7cbd06085091ed5": "Install Proton Pass CLI",
   "c86cbdf8889a91b9": "Configure",
+  "972489a78833429c": "設定 SSO",
+  "1650ae526c28b865": [
+    "SCIM: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "425bf954315d8a38": "尚未建立 SCIM 佈建權杖",
+  "5a22e1b22f92d356": "產生 SCIM 權杖",
+  "981e539af33e0368": "取消轉讓",
+  "a3f13753e2c86a6f": "轉讓所有權",
+  "4023bcce14abba65": "企業登入（OIDC / SSO）",
+  "3b1e8e51feef5710": "設定組織的 OpenID Connect 提供者，讓團隊成員以企業憑證登入。",
+  "dfd26b276924e4e5": "OIDC 探索格式驗證通過",
+  "66329c67d616e34d": "測試設定",
+  "1b0a9ca5f4afb8a9": "移轉伺服器所有權",
+  "8b4cbe40dca8655f": [
+    "請輸入應成為 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 新擁有者的團隊成員電子郵件地址。"
+  ],
+  "20e60fb63a45307d": [
+    "確認將 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 的完整所有權移轉給 ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "。在對方接受前，你仍將保留管理員身分。"
+  ],
+  "9417972fccc839ec": "接收者將收到確認請求。在對方接受前，你隨時可以取消移轉。",
+  "18c63c73fe2dd824": "檢視移轉資訊",
+  "db4cf425eabb3ba4": "確認移轉",
+  "229a5c366e79fcfe": "已更新智慧體記憶上限",
+  "6990b275dd9f8ad8": "記憶上限",
+  "f94f8f7098551858": "每個助手的記憶數",
+  "885e623169114add": "適用於此環境執行的所有機器人。",
+  "c82b6f7e3171b04b": "已更新媒體核准點數門檻",
+  "fabd84568a6c835a": "已更新預設圖片模型",
+  "4b7eebe08dc35fc6": "已更新預設影片模型",
+  "8b30763870894747": "已更新點數提示偏好設定",
+  "53073e332e0b2e34": "媒體產生與點數政策",
+  "3b0187d2ef839778": "允許機器人消耗點數產生媒體",
+  "ca345aa88fffa5d2": "關閉時，媒體工具會暫停並顯示「點數暫停」卡片，直到重新啟用。",
+  "2aeb4c2d99927f6d": "已更新機器人媒體點數權限",
+  "e62527f85f8deedb": "超出以下金額時要求核准",
+  "3997efa7acb44825": "費用超過此點數的媒體請求會暫停並等待明確核准（設為 0 每次都詢問）。",
+  "97979f8aa5bf3052": "媒體核准點數門檻",
+  "0c09abe035e60ea4": "點數受阻時詢問",
+  "2699715f9315cde4": "當餘額或政策阻止媒體產生時，在聊天中顯示互動式點數暫停提示。",
+  "b7d455f4c4391fae": "已更新點數受阻提示政策",
+  "b5b07b0abaaaa97c": "靜音個人點數提示",
+  "9d7b2a911836d29d": "工作區餘額不足時，停止詢問是否使用你的個人點數。",
+  "93100f37b0d7e981": "預設圖片模型",
+  "c9d00ae5a375451b": "機器人產生圖片時優先使用的選用模型識別碼（留空則自動選擇）。",
+  "0ae5b2d610b113df": "預設影片模型",
+  "a10f1680e4fe92ea": "機器人產生影片時優先使用的選用模型識別碼（留空則自動選擇）。",
+  "815ea002a43b24a1": "已更新機器人預設覆寫",
+  "55392314b1d44ce8": "已更新計畫卡設定",
+  "fcce0b4533e7cd18": "已更新自動化速率限制",
+  "8f789e06c5b2a092": "已停用自動計畫啟動延遲",
+  "b09ab35ca74bacff": "已更新計畫啟動延遲",
+  "8ad8c48457758233": "新聊天",
+  "c5a6b397f1168f1b": "計畫卡",
+  "75dfaf3c1af6baea": "忙碌模式",
   "e29d7f41bc660a57": "Open Proton Pass sign-in page",
   "ef05a5951ce6a667": "Sign in with browser",
   "e5a2ea618c0c214d": "使用金鑰連線",
@@ -27904,8 +29313,9 @@
   "667183ee37f59122": "記憶體警報",
   "e522c13f5b85693a": "CPU 警報",
   "3acec40f17c49540": ["已切換到 ", ["environment"]],
-  "ba4071720a160b77": ["已停止 ", ["count"], " 個執行中的助手"],
-  "9949fa749ef51141": "已向所有作用中的助手傳送停止訊號",
+  "d7376d13e91f0a89": "要停止所有執行中的機器人並啟用電腦操控緊急停止嗎？",
+  "0c8acc827221b4e4": ["已停止 ", ["count"], " 個執行中的機器人"],
+  "048d94bf9ba6130f": "已為所有機器人啟用緊急停止",
   "32696f67bdc7779a": [
     "Safe Mode active (",
     {
@@ -27935,10 +29345,75 @@
   "b7531c77d08dfbee": "開啟",
   "49d29fd5095c1bc6": "Download PNG",
   "3f6a1f9946cdd3ae": "Shared tables",
+  "25913bd80613af2f": "此主機上各機器人皆可存取的共用 SQLite 資料表。",
+  "c576031ee4b85f00": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 用量（過去 30 天）"
+  ],
+  "87c9243094b21a37": "此機器人過去 30 天的 Token 與費用明細。",
+  "4a3db86e10214da1": "開啟完整用量",
+  "99ca9ad4dfb3a8d5": [
+    "要刪除與 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 的聊天記錄嗎？"
+  ],
+  "123fd3e3cd4a0d25": [
+    "這會永久移除與 ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " 的 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個私訊討論串。記憶、職責、技能與例行任務不受影響。"
+  ],
+  "8d01ed931a4c5812": "正在刪除…",
   "0a3d479e381400cc": "Inspect and manage shared SQLite tables accessible across bots.",
   "219965578bafc372": "Routine calendar feed (iCal)",
   "556140fc3fc60033": "Subscribe to scheduled bot routines from any external calendar app.",
   "f1eefe2fa1402662": "Browse public bots and skills or paste a marketplace link to import.",
+  "49e5de322e230fbf": ["磁碟超過 ", ["level"]],
+  "64ed9934cf93bf51": ["記憶體超過 ", ["level"]],
+  "f1a468d8dbcfd789": ["CPU 超過 ", ["level"]],
+  "2f447d671c8634c9": [["server"], " · 剩餘 ", ["free"]],
+  "01552aa237b81b0b": [["server"], " · 使用率 ", ["percent"]],
+  "4151d621b18f8812": [["server"], " 的機器使用情況"],
+  "bc3fe77f9122bf9f": ["已用 ", ["percent"]],
+  "e207bd19734bace1": "隱藏，直到下次警報",
+  "15d3f346f83b8ee4": ["這台電腦已使用 ", ["used"], "，共 ", ["total"], "。助手可能無法儲存檔案。"],
+  "34b2d3ca78587d85": ["這台電腦已使用 ", ["used"], "，共 ", ["total"], "。"],
+  "d13eb4772a45f0e2": [
+    ["server"],
+    " 已用 ",
+    ["used"],
+    "，共 ",
+    ["total"],
+    "。智慧體可能無法儲存檔案。"
+  ],
+  "fa73dee64e42c50f": [["server"], " 已用 ", ["used"], "，共 ", ["total"], "。"],
+  "14af558669b66ec1": "這台電腦的已用儲存空間",
+  "20081a3065ca5ba7": [["server"], " 上已佔用的儲存空間"],
+  "dd482cd888729abc": "隱藏，儲存空間滿時再顯示",
+  "84653ac5cf7ec620": [
+    "警報將傳送給 ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "69f1343d9155f907": "騰出空間",
+  "61e1f62a3bf8ac7f": "檢視詳情",
+  "b2193ab4b6f55e7d": "儲存空間用盡",
+  "882b9f63c262a81f": "儲存空間快滿了",
   "58a6074a492b7179": "Sidebar section",
   "38dce5b19f7f44d8": [
     [
@@ -27956,7 +29431,7 @@
   "c0ac5ef8d30a335d": "複製資料夾",
   "224dd9c6e37cf825": "從資料夾中移出",
   "b7e516bfb83821e4": "移到",
-  "eaef8a7f01b66d15": "Search bots and channels",
+  "eaef8a7f01b66d15": "搜尋智慧體和頻道",
   "103ecde4e54ad917": "Workspace tools",
   "6f74cd89b8480edb": "全部標為已讀",
   "d25565e18b6b9000": ["篩選聊天，已設定 ", ["count"], " 項"],
@@ -27969,15 +29444,15 @@
   "cf416bf2aeaff8cd": "Bot hidden",
   "fee015d3941961f4": "複製 ID 失敗",
   "00b9eb5bde360a7a": "New message",
-  "0fa863f605dc23f5": "Unmute bot",
-  "0b9aacb6d0c159d8": "Mute bot",
+  "0fa863f605dc23f5": "取消靜音",
+  "0b9aacb6d0c159d8": "靜音助手",
   "8474d6f0b6f612d6": "Edit bot…",
   "94735a5edc768378": "Memories…",
-  "2825025fd378b479": "Duplicate bot",
+  "2825025fd378b479": "複製智慧體",
   "80a0b60f682fc160": "發布代理…",
-  "18cbbfcdac8c0c40": "Bot settings",
+  "18cbbfcdac8c0c40": "助手的設定",
   "275d98708c83be5d": "Show bot",
-  "e8e635a8bb70ba95": "Hide bot",
+  "e8e635a8bb70ba95": "隱藏智慧體",
   "f6de0286167d68d8": "Remove bot",
   "9fbc0e717ef0abeb": [["status"], " · ", ["preview"]],
   "992909497e0fbd71": ["工作中 · ", ["preview"]],
@@ -27985,8 +29460,14 @@
   "973e98349b22b93c": ["New message to ", ["bot"]],
   "3dbdbf12048dbc7e": ["Threads with ", ["bot"]],
   "db54c53b467c8bd7": "刪除討論串",
-  "3ab057fc9835eb56": "Wrapped recap",
   "899f5de4cbe4c1d4": "Dismiss Wrapped recap",
+  "3e63d3c383e19139": "關閉 Chrome 擴充功能公告",
+  "0545c4bddb9ba714": "關閉手機應用公告",
+  "07fbb857b1c8660a": "不再顯示社群邀請",
+  "ccd380fdcbe4bc4a": "在 X 上關注 OpenBot 官方帳號",
+  "ea08c8f8e4c3d310": "年度回顧摘要",
+  "2a3f3f43377b87db": "在 Chrome 中使用你的智慧體",
+  "dbcab84b6a1cf848": "你的助手，隨身攜帶",
   "859ff35fb0e11546": "程式碼",
   "8a97ac04d5f46969": "Needs attention:",
   "2e0c24176dd3442d": "Unread:",
@@ -27996,6 +29477,17 @@
   "e8d09d1e747d55da": "Routine feed",
   "96ae26dffde814b2": "Spreadsheet editor",
   "effdcd633af15789": "電子電子郵件",
+  "0f5aae52f562d7f0": "一次性",
+  "74fdaa3e235ce730": "在手機上分享或開啟：",
+  "f48fd420b58dd4cf": [
+    "成員（",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "）"
+  ],
+  "c01c00acdc821ea6": "尚無其他團隊成員。請在上方建立邀請，或在下方新增組織成員。",
   "d078c1ffc2f0e313": "聯結器",
   "1b483159a62f8f71": "市場",
   "e43aa62f3c78bf22": "年度回顧摘要",
@@ -28007,14 +29499,15 @@
   "19d61932d5e157ac": "手動排序",
   "d27f13e1e62caffb": "未分配",
   "3fe9728594a7340c": "清除篩選",
-  "6056316fed180230": "New bot",
+  "4e77ec44c1a4d5b0": "上傳檔案",
+  "6056316fed180230": "新建助手",
   "8fb5017717209ee2": "所有",
   "6f5bcbe51f542bad": "沒有符合這些篩選條件的聊天",
   "ce936ec60399cefa": "Empty folder. Right-click a bot or channel to move it here.",
-  "8e537622505ef7e5": "Loading bots…",
+  "8e537622505ef7e5": "正在載入助手…",
   "9e46faca8bef556f": "No bots yet. Start with Boss A to oversee projects and build your engineering team.",
   "64fc9d7a31ec5527": "Quick setup",
-  "c3cb3fe916f6fec5": "No bots yet.",
+  "c3cb3fe916f6fec5": "還沒有助手。",
   "baa7f4c5029d2c34": "已隱去",
   "e3597def13beb66a": "選取所有適用項目",
   "3177fc09703a1674": [
@@ -28223,6 +29716,10 @@
   ],
   "4fd8cc1421cb4c38": "快取的附件與產生的媒體。移除可釋放磁碟空間。",
   "51d0afc86ccc5438": "正在清除…",
+  "0365af5b04d642c0": ["返回 ", ["name"], "（", ["shortcut"], "）"],
+  "a047d24148f1d8c0": ["返回（", ["shortcut"], "）"],
+  "7cd9df5fc5de11c3": ["前往 ", ["name"], "（", ["shortcut"], "）"],
+  "5aea77818c603c73": ["前進（", ["shortcut"], "）"],
   "c49a17fe2c9e1346": "Dismiss notice",
   "4845d80ee1fe19a3": "Until it clears",
   "8ecce321b138f497": "1 小時",
@@ -28230,14 +29727,14 @@
   "bbf9067036735a80": "Direct messaging is read-only on this connection",
   "199b4dc383f2e58a": "Could not open direct conversation.",
   "9322350663ff1535": "人員",
-  "b700919b0b439148": "Online",
+  "b700919b0b439148": "線上",
   "41cdef95ef07d7ac": "人員",
   "49db64f9a5b15360": [
     {
       "i": 1,
       "v": "v"
     },
-    " unread"
+    " 條未讀"
   ],
   "7737f15cc36390b8": ", needs you",
   "47b0ec14afc8d78e": ", failed",
@@ -28821,6 +30318,8 @@
   "d55a46360c077cf5": "Improve the step names and make each step's instructions clearer and more specific.",
   "216dd4a78eb3c730": "AI Workflow Builder",
   "9ba35cb4d1b1a37b": "Start new builder chat",
+  "ae8484c3a0880e7e": "展開 AI 建構器",
+  "2ae1d1dc35095677": "收合 AI 建構器",
   "4677744520e45b53": "Close AI Builder",
   "f6e917b8c62fe11f": "Builder bot",
   "d9b857b09327f9b7": "建置器模型",
@@ -28929,6 +30428,23 @@
   "beb5e887d05e6b3a": "重做",
   "c3a9b8a88131be6c": "Add step",
   "6848686ec40ee487": "暫停",
+  "4fbd3406ce57b057": "執行記錄",
+  "21da57def6398aae": [
+    "時區：",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "fec1ff103f4522c5": "改由外部 Webhook 而非排程觸發此例行任務。",
+  "9dc1ff9f7792baaa": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 的 Webhook 例行任務"
+  ],
+  "d4ec3395d6dc7e7f": "你有未儲存的試算表變更。要捨棄未儲存的變更嗎？",
   "7876dcb395743d84": "Another device saved this workflow. Your edits are still here.",
   "5c8d416d82487b3b": "Discard and reload",
   "e2124751d3f1f96d": "Save a copy",
@@ -29186,6 +30702,17 @@
   "d2e1ba04b2408000": "Empty workflow",
   "e00d619207ec324c": "No earlier versions.",
   "4fc630d6b2bf647f": "恢復",
+  "abbb8ba4298fefa3": "請填寫有效的電子郵件地址。",
+  "f4858af857e31f14": ["驗證碼已寄送至 ", ["email"]],
+  "38bf53c99182d1fc": "請輸入寄送至你電子郵件的驗證碼。",
+  "7fc2fe915454e47f": "無法向此主機驗證登入碼。請使用下方的配對連結直接連線。",
+  "68fded665c213557": "貼上伺服器配對網址或權杖。",
+  "8a5195aa551ce5ed": "無法使用該配對連結連線。",
+  "bba9df40dee70dcf": "伺服器已連線",
+  "0c3bf29f736aa270": "設定你的伺服器",
+  "efba97dfb1a62ebd": ["登入或貼上配對連結，讓無介面 ", ["app"], " 主機上線。"],
+  "6427684492941e44": "帳號電子郵件",
+  "f2a4e269d15022b8": "配對網址或權杖",
   "1c7e81a56117bf82": "Enable bot memory",
   "9ff4edd8a895c339": "Turn off to disable persistent memory retrieval and updates for this bot.",
   "56e240f256d2201d": "Memory backend",
@@ -29211,14 +30738,18 @@
   "ebfca999bd7b7081": "您總是早早展開一天，在忙碌開始前就完成交付。",
   "85a21f13ea5fa679": "週末正是您將絕佳點子化為現實的黃金時光。",
   "cc4a127270e69445": "每天穩定持續的投入，讓您的工作區不斷向前邁進。",
-  "116c62eb6b5d6676": "OpenBot Wrapped",
+  "116c62eb6b5d6676": "OpenBot 年度回顧",
   "6d2537bcb225589c": "對話設定",
   "9064e4d7d19a2d66": "活躍天數",
   "48030b6fcc6c490d": "最長連續天數",
   "891e8f277ee11d1c": "尖峰時段",
   "c2e3e73f430f87a3": "Est. usage",
   "b4accda257d16fd1": "最常用機器人",
-  "a6d33cb1253afcc8": "Top model",
+  "a6d33cb1253afcc8": "最常用的模型",
+  "e374127df8fd6db9": ["OpenBot 年度回顧 ", ["year"]],
+  "40a2709515e6f09e": ["共 ", ["count"], " 條訊息"],
+  "6ff372b582851245": [["count"], " 次對話"],
+  "e8fe41d48d83eab9": [["count"], " 個活躍日"],
   "8587ab7595f005a8": ["OpenBot Wrapped: ", ["label"]],
   "20d2559c5d779ea6": [["count"], " archived"],
   "1de679e75b97f2ff": [["user"], " sent"],
@@ -29533,6 +31064,24 @@
   "4e3651869ea68676": "Setup progress",
   "e7bc1ae8c3cc7ad1": [["step"], ", step ", ["number"], ", ", ["summary"]],
   "714f828e9d55616b": [["step"], ", step ", ["number"]],
+  "70b656b3b6cea864": "迎新媒體點數",
+  "02dbca91dbc8ce1a": "10 GB（已包含）",
+  "409f7a01ef256874": "50 GB（+$5/月）",
+  "7a1bf61b1b5cbb4b": "200 GB（+$15/月）",
+  "8215f2cfaca08a3c": "1 TB（+$45/月）",
+  "903c8c5e94720394": "無法複製推薦連結。",
+  "a0b94b2a9f4269f9": "已複製推薦連結",
+  "fdcb18ef71319b53": "請輸入有效的點數兌換碼",
+  "ba00ae8ccf927d91": ["已兌換代碼 ", ["code"]],
+  "70ca715826c6e47b": ["已將 ", ["bonus"], " 點數加入你的餘額"],
+  "483abc1f7c47dfbf": "請輸入不超過可用餘額的有效點數數量。",
+  "03fcf0b6e6f0edd9": ["已移到 ", ["target"]],
+  "e09b21c9becfc7c9": ["已將 ", ["amount"], " 點數轉移至 ", ["target"]],
+  "1b92f984840392a7": ["點數包（", ["priceUsd"], "）"],
+  "169fe3d6941b8f13": ["已新增 ", ["credits"], " 點數"],
+  "f134813ce8e25f82": "專業方案",
+  "377013ccb02250c9": "自託管 / 免費",
+  "f2e9260f8d37bfb9": "點數、帳單與推薦邀請",
   "4c18143fb0643be5": "Usage breakdown by bot",
   "d71dfd39c4894827": [["input"], " in · ", ["cached"], " cached · ", ["output"], " out"],
   "dedb54fed1258966": ["開啟與 ", ["name"], " 的聊天"],
@@ -29692,6 +31241,60 @@
   "a75691e26c466bd2": "Last active",
   "a72ce29bf02f9771": "Open bot chat",
   "76ad7789499ae759": "Models:",
+  "c777dcec7fc957e8": [["tokens"], " token"],
+  "555b6cd70adc9a09": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 封郵件"]
+      }
+    ]
+  ],
+  "7b8cd686db0b862c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["formatted"], " 天"],
+        "other": [["formatted"], " 天"]
+      }
+    ]
+  ],
+  "6e8e8a35842ad242": [["start"], " – ", ["end"]],
+  "bf26dd9fcca004e5": "尚無",
+  "b13afd77cbcf9c39": "活躍視窗",
+  "da7e0c81e73ed94c": "最活躍的一天",
+  "a41c418d590a3712": "已記錄",
+  "47c3211de472dcf2": "目前連續天數",
+  "41f39ea5091cdbf1": ["自 ", ["date"], " 起"],
+  "6f7f409df98362da": [["server"], " 上的活動"],
+  "d83d4e67768f4a4b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["活躍於 ", ["formatted"], " 天"],
+        "other": ["活躍於 ", ["formatted"], " 天"]
+      }
+    ]
+  ],
+  "8ba27e5609e2ef19": "尚無活動記錄。",
+  "9a14ac1bd6ebe50b": [
+    ["tokens"],
+    " tokens，涵蓋 ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["formatted"], " 個活躍日"],
+        "other": [["formatted"], " 個活躍日"]
+      }
+    ]
+  ],
+  "67d83fbffef4f5c9": "最常用提供者",
+  "86dd3fcd45b01f75": "預估 API 費用",
+  "aba3f673b73d9a9a": "天",
   "8d802467f2a7f93b": "Show agent usage?",
   "6d5f3b2a31488b88": "Bud Code reads these from each agent, system-wide. Pick which agents to allow.",
   "d0eb90f0a42166b7": "Don't allow",
@@ -29837,6 +31440,12 @@
   "d57eef71f53204b9": "花費",
   "794c799ae95f95cd": "Unpriced",
   "f22f04439026c7a9": "詞元",
+  "c12a105db8caea5f": ["與", ["name"], "開始新聊天？"],
+  "b861671d28555bec": "這會開啟一段不含先前對話上下文的新私訊討論串。",
+  "c1ad26694f1ab89a": "無法刪除全部聊天記錄",
+  "b5a85fae8c809566": [["failed"], " 個討論串無法刪除。"],
+  "71da11e2ab14e927": "已刪除聊天記錄",
+  "6d874061d4eacd50": "聊天顏色",
   "ccc3d1ee721610e0": "Per 1M tokens",
   "d2ab31a194e6bdba": "Cache hit",
   "b8edb943bfbbf168": [["share"], " of cost"],
@@ -29982,6 +31591,17 @@
   "e3b21669ee91d865": "Mixed cells keep each environment’s rate until you edit them.",
   "c85fc464592e4a64": ["Not saved · ", ["error"]],
   "a88a5f313dac798f": "已存入",
+  "8282c908dfca19da": "用途",
+  "ed1cd91651f74685": ["語音聽寫 · ", ["model"]],
+  "63b82d1a2ec22e54": ["語音朗讀 · ", ["model"], " · ", ["voice"]],
+  "abaa1398e8fb960b": "語音伺服器",
+  "9680cee27a2607c4": "相容 OpenAI 的伺服器",
+  "8206c759ad06f3fc": "無法移除語音伺服器。",
+  "e4a8b685380453a1": "聽寫",
+  "3f40e185b52ff16a": "此伺服器上沒有",
+  "e6ab100ae90cf205": "語音回覆",
+  "a5d2e8fbe9bac047": "API 金鑰（可選）",
+  "2c37d76583ec72be": "用途",
   "842d1da3568f931c": ["Changes apply to ", ["destination"]],
   "e9c2ea712df2dc1c": "Discard pending changes",
   "a96c8598ac960564": "不儲存",
@@ -30004,6 +31624,37 @@
   "c11edf3b18611877": "Hourly cost by provider",
   "b29c533ced7a7884": "Daily processed tokens by provider",
   "5785fd3d7b2b3e8d": "Daily cost by provider",
+  "fc60a2ba1b83faf0": "API 金鑰 / 依用量計費",
+  "a2f580d9c9a0ef4d": [["plan"], "（", ["price"], "/月）"],
+  "291191079217b978": [["provider"], " 的方案"],
+  "0c0e525b1db1dd43": ["已儲存 ", ["amount"]],
+  "5744a9eade79f072": ["+", ["amount"]],
+  "d51063886062dbf4": [["amount"], " API"],
+  "1c2d1570b9d6b35a": [["amount"], " 計劃"],
+  "8607e3aea492da87": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 天回本"],
+        "other": [["count"], " 天回本"]
+      }
+    ]
+  ],
+  "feea0ee71d70ae58": ["依此速度約 ", ["amount"], "/年"],
+  "d36b56dc3f48fe0a": [["value"], "×"],
+  "b8304a05cec17831": [["date"], "（第 ", ["day"], " 天）"],
+  "b33dcd64f6071b43": "你的計劃",
+  "36bfb0aff86a293d": "訂閱省下金額",
+  "b17a8606895ff27c": "收合訂閱省下金額",
+  "6681907a30051ec1": "按供應商統計的節省",
+  "c86e02dfac8d205b": "API 價格",
+  "be66bda048ee641f": "你的計劃",
+  "b20b1fa645a42f79": "未計數",
+  "da7f8dbecb8c6499": "每美元價值",
+  "a889876674e2203e": "已回本",
+  "216cb13e51775c2c": "尚未同步",
+  "1a82b47b7e70c318": "每日",
   "5012753505e77a68": "Input",
   "28b61d66af6934a2": "Cache read",
   "8a51da6d48b38844": "Cache write",
@@ -30105,8 +31756,7 @@
       "count",
       "plural",
       {
-        "one": [["count"], " run"],
-        "other": [["count"], " runs"]
+        "other": ["執行 ", ["count"], " 次"]
       }
     ]
   ],
@@ -30138,6 +31788,7 @@
     ]
   ],
   "ca238566fb4e2e4a": "Keyboard shortcuts",
+  "4a60df0711ad793f": "瀏覽器與電腦操控",
   "cae5c3205c01d062": [
     {
       "t": "span",
@@ -30514,6 +32165,7 @@
   "1c6a57e5fccac7b9": "Return to static preview",
   "cfd49409d5a9f3ed": "Run scripts",
   "b6aaf8aa5df366ac": "Copy HTML",
+  "96ff087c38752749": "對比表格",
   "7dbae68b427a5fcf": ["此媒體步驟需要消耗 ", ["cost"], " 點數（餘額：", ["balance"], "）。"],
   "816f62b126840ff2": [
     "產生 ",
@@ -30550,6 +32202,37 @@
   "a31ad1c97c5275d5": "已上線",
   "7791768e3ca19b03": "Workspace page",
   "920ceec895b32142": "受密碼保護",
+  "e9c459bcc72b626c": "登入 OpenBot 後才能刪除它。",
+  "1f4d69ba17ba6eb9": "OpenBot 無法刪除此報告。它是在支援刪除之前傳送的，或是用另一個帳戶傳送的。",
+  "f3b9d2facd38894a": "OpenBot 現在無法刪除報告。請稍後重試。",
+  "969ffa8b184a8937": "嘗試次數過多。請等待一分鐘後重試。",
+  "c397f1d2eb5dca1e": "OpenBot 在聊天中找不到此報告。",
+  "1f2056ced1fd4503": "OpenBot 無法刪除此報告。它已移到 GitHub 上的其他位置。請讓 OpenBot 團隊刪除它。",
+  "bcbaccb8c1c0c2a7": "OpenBot 無法刪除它。請檢查網路連線，然後重試。",
+  "97d543eb02c7fc1f": "報告已刪除",
+  "e5bfac8931cf7ad4": "感謝你的意見回饋",
+  "871c4f5beff29513": ["在 GitHub 上開啟 issue #", ["number"]],
+  "2d1f33ef84f8599f": "已刪除",
+  "771cfdfc7886358e": "已傳送",
+  "4a923340cbec4303": "你的報告已不在 GitHub 上。如需傳送修正後的報告，請讓助手傳送。",
+  "d4b4042b8d9a8f3a": "OpenBot 團隊會閱讀並妥善處理。",
+  "7d6d9154f99058d8": "請求已放入訊息框。補充完整後再發送。",
+  "c9d486d9b89a371d": "要從 GitHub 刪除此報告嗎？所有人都將看不到它，且無法撤銷。",
+  "be3a82583ff1cbfb": "保留",
+  "235f25266f14adb6": "正在刪除…",
+  "1587ba29f97e95cb": "刪除",
+  "e6d090ffe777a48d": "傳送修正後的報告",
+  "05c3606cf1b23fbf": "助手會刪除此報告，並在去掉你選擇的部分後重新發送。",
+  "e6545f994f6756b0": "刪除",
+  "f998576d40993983": "從 GitHub 上刪除。此操作無法撤銷。",
+  "bc20547485b3cc0a": "修改或刪除",
+  "164e23be58406034": [
+    "#",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "42f440b943e4ec3b": "Open link",
   "761a0f01f2b4b61f": "Google Apps limit raised",
   "99213abfcd15dbf7": ["Please try the ", ["app"], " step again."],
@@ -30584,10 +32267,27 @@
   "d5ae94a651668b35": "請在已配對的手機上批准此健康資料讀取請求。",
   "b4ce3214acae6e5b": "請在已配對的手機上批准儲存這些健康紀錄。",
   "cbb3127d8fbef0b2": "拒絕儲存",
-  "325abd032d42a753": "下載圖片",
-  "8fd79206763e297b": "展開圖片",
-  "004e51dea80cc7ac": "圖片預覽無法使用。",
-  "f0cf54229c552155": "影片播放無法使用。",
+  "823ee1dcea2ab140": "圖片生成中",
+  "a5a64f6d13c76f75": "圖片生成被中斷",
+  "7daa258796dc0d58": "圖片生成未成功",
+  "98d988fd6f364db5": "已生成的圖片",
+  "204aac404a13a517": "圖片生成被中斷了。",
+  "f95f20628c56dfe4": "圖片生成沒有完成。",
+  "27a6729740a3a6e5": "無法預覽生成的圖片。",
+  "d35e2b5ea1ece01f": "生成圖片",
+  "6ea8e240c1b3c013": "下載已生成的圖片",
+  "63c9141d035d6fd4": "預覽已生成的圖片",
+  "1006d3cafcc6f9ed": "正在產生圖片…",
+  "03e9d356e44e86dd": "正在生成影片",
+  "00378067a12fe59d": "影片生成已中斷",
+  "aeaf2fdb92dc5f51": "影片生成失敗",
+  "a421c795b380bfda": "已生成的影片",
+  "94205e03a5e7afae": "此影片未能載入。",
+  "204d504a0ecc10de": "影片生成已中斷。",
+  "eb06f0c50bfa84b2": "影片生成未完成。",
+  "fda25ea505d370e2": "生成的影片不可用。",
+  "92654d6560a7aa03": "影片生成",
+  "c6ee8d65397d9644": "正在產生影片…",
   "433876f69972c531": "暫停影片",
   "0660ba15427a6993": "調整影片進度",
   "86fd51626c947328": "暫停音訊",
@@ -30595,8 +32295,14 @@
   "1edcb506141c1f4d": "音訊播放位置",
   "60170ec8d73e9796": "播放速度",
   "309dc949a123c75c": "下載音訊",
-  "815c53000109a761": "正在產生圖片…",
-  "17c9259f75a106df": "正在產生影片…",
+  "df985ea1cf8313b7": [
+    "“",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”"
+  ],
   "ed5a1a77cea865d1": "套用指令編輯失敗。",
   "6be976bb3a2cb87d": "拒絕指令編輯失敗。",
   "f0001e85b3e5c484": "復原指令編輯失敗。",
@@ -30632,6 +32338,18 @@
   "ca2354c4cab62389": "已完成登入。點擊「繼續」以恢復執行。",
   "da18db3566a583fd": "MCP 登入",
   "4f40598caa97ab7b": "需要登入",
+  "6b7ea88043274d64": "自訂 MCP 伺服器",
+  "3766e16fba431170": "伺服器",
+  "e506c578bd99e403": "帳號授權",
+  "fe3356cba74efb6c": "已登入此 MCP 伺服器。",
+  "5ab2d8910f73e461": "登入以授權機器人向此伺服器提出請求。",
+  "a32fc6c5a36b6a95": "刪除伺服器",
+  "6d849ced60fc34a2": "從此環境刪除此自訂 MCP 伺服器設定。",
+  "080fcd39edd9e99c": "此應用程式已無法使用。",
+  "1db549b6414dbfab": "新增自訂 MCP 伺服器",
+  "628bcdc42a428476": "已存在相同名稱的伺服器。",
+  "20083fe34542e21b": "請輸入有效的伺服器名稱。",
+  "e4c938ffecbcc0f9": "傳輸型別",
   "cc34f5c70e242e0e": "開啟 MCP 設定",
   "57be8bdae2abbbff": "已繼續",
   "221a3f0da8df1d56": "Image generation approval",
@@ -30645,7 +32363,7 @@
   "594d3241c4247f16": "Media model",
   "0b1af444ea9c171f": "Choose model…",
   "4e7e60c5a95f4842": ["Media settings: ", ["value"]],
-  "5f57f3ac58f21b31": "Mode",
+  "5f57f3ac58f21b31": "模式",
   "aa3157c9e84e34ba": "Transparent background",
   "54faa96386bef1fd": "Batch takes",
   "85852bd4b2665f53": "Estimate cost",
@@ -30678,7 +32396,7 @@
   ],
   "3ee9f5e88e327989": "Credits unavailable",
   "de4700b6798897ea": "Reference inputs",
-  "6af3b30604820829": "Models",
+  "6af3b30604820829": "可用模型",
   "84170b19fab51ab0": "Custom dimensions (px)",
   "473eeef1e20fe572": "Transparent background",
   "4db0ebc1049b5ce5": [
@@ -30702,7 +32420,7 @@
     },
     ")"
   ],
-  "9d09a11ff4697af5": "Expand",
+  "9d09a11ff4697af5": "展開",
   "5b41f9020954dc84": [
     "您的個人餘額尚有 ",
     {
@@ -30750,10 +32468,12 @@
       "v": "v"
     }
   ],
+  "5d460f49ee0e1608": "正在載入上下文狀態…",
   "4d64a5dbcca933dd": "Click Status to inspect token usage, or compact/reset the bot context directly.",
   "501a0179e7fe4420": "重設上下文",
   "ef36df80ec50cd4b": "Compact on cache expiry",
   "9f5da2750052fbb5": "Automatically compact idle context before prompt cache expires.",
+  "a6e4b5c28e4548b9": "僅伺服器管理員可變更快取到期壓縮設定。",
   "08b73ad10d22eff9": "Idle delay",
   "0f1fde4286d47966": "已將內容複製到剪貼簿",
   "b264558544efdbd9": "已將引用複製到剪貼簿",
@@ -30762,8 +32482,15 @@
   "de01173b5fbd01e1": "此連線不支援保存庫私密憑證提交。",
   "24e057cf2d36b5f4": "無法取消瀏覽器憑證要求。",
   "957c609a0e8c6d28": "無法要求接管瀏覽器。",
+  "7a800112d8a5f4f5": ["請從 GitHub 刪除我的報告 #", ["number"], "，並去掉以下內容後重新發送："],
+  "659218d772746d95": ["請從 GitHub 刪除我的報告 #", ["number"], "。"],
+  "5f6f8fe09ee31941": "無法開始編輯排隊訊息",
+  "d1661ae2922b284b": "一個或多個附件上傳失敗",
   "bac4c58bb0bb6b5d": "Queued message updated",
+  "b1d8ff924ddaaab5": "無法儲存排隊訊息",
+  "602861d6f8f75238": "無法重新排序排隊訊息",
   "2175b2119debf0bd": "Promoted queued message to independent task",
+  "8ac62cc5688092a0": "無法置頂排隊訊息",
   "01ad9c4cd320612b": "Queued message steered into active turn",
   "78d649311bd1c4e2": "Active turn could not be steered; message remains queued",
   "47d771b2b2f2a850": "Steer request sent",
@@ -30772,20 +32499,27 @@
   "4154f5c8bf043bb9": "Bot queue",
   "80f451f8438d6000": "Refresh queued messages",
   "3149bfc3f25265fe": "(attachment only)",
+  "be10b4525ea3e427": "停止頻道任務",
+  "b97263636ec3d4fc": "取消頻道任務",
   "99a4ccbc084128e9": "Move queued message up",
   "7ecc73db24514296": "Move queued message down",
   "34298c59831792b4": "Steer active turn with queued message",
   "0f9ee33c83dbc5da": "Steer now",
+  "25f9bbb57978814c": "立即傳送排隊訊息",
+  "30acc752519ca54c": "立即傳送",
   "5ef904d60435bedd": "Promote queued message to task",
   "a74fb74aeb55c19c": "Promote to task",
   "7566f56ca0c89f26": "Cancel queued message",
   "0f7d8be53e7854c4": "Edit queued message text",
+  "df03e26adefc14f2": ["還原 ", ["name"]],
   "75ec802a4eef0f25": "佇列訊息",
   "03497d60e5b1f708": ["Queued messages for ", ["name"]],
   "bc6034679238026b": "Loading queued messages…",
   "77fd46110d35df5b": "No queued messages waiting for this bot.",
   "0b5ad49aaf551d78": "正在引導",
+  "409bf13de61113aa": "頻道任務",
   "4daf5c5d03e6ca77": "正在編輯",
+  "031a7344b99484b4": "在頻道中管理",
   "7499a3bd8f987e23": "佇列訊息",
   "ebc635784082ede9": [
     "Edit, reorder, steer, promote to task, or cancel pending messages for",
@@ -30834,6 +32568,10 @@
   ],
   "df0b13d74a5eae90": "Enable",
   "f34d9206af99183a": "試執行",
+  "747301ba3c16bf0a": "等待回答",
+  "85bcde9c8064deac": "等待接管",
+  "beeafdc8aeca7fba": "檢視核准請求",
+  "c4e2772a4a34efa4": "回答問題",
   "d4eea7a3345d8ea0": "Signing secret copied",
   "7d5a3bdd91018e7c": "Rotating signing secret…",
   "93a3bc79837106d3": "Signing secret rotated",
@@ -30874,7 +32612,16 @@
   "9432f92ed640435e": "請開啟與此機器人的私訊以變更其設定。",
   "cea1bffd30798e65": "點數與使用量",
   "ec862d197fafa23c": "點數",
+  "c1ef1dcfb2ded18f": "帳單與方案",
+  "d34f185bea5c0549": "推薦邀請",
+  "65464166a02f1e4d": "推薦連結",
+  "b1e916b190f3231e": "點數兌換碼",
+  "522e516ddad74a08": "OPENBOT-XXXX",
+  "d4d2f97413f16c3f": "目標工作區",
+  "5ec21d92deb15f90": "數量（點數）",
   "2eb846cf56bffaac": "瀏覽器設定檔",
+  "1c03b3df0ecaf417": "設定檔名稱（例如 Work Chrome）",
+  "d40eefe30ef2d29a": "已複製工作目錄",
   "571cf889a9587cc1": "Routines & schedule",
   "d35254d57d471af6": "整合服務",
   "0010f5e691c73936": "訪問範圍",
@@ -30883,18 +32630,42 @@
   "b26c0e60fa55793f": "MCP 存取",
   "492f53d063cb49c7": "市場",
   "9c170b740c6ee6ef": "General settings",
+  "abc2cf86c5130b64": "應用的設定",
   "ea36b60391c49b60": "排序聊天",
   "a9fd435ed58d6d9d": "顯示智慧體的步驟",
+  "96d7b4b7d55f064e": "在此裝置和瀏覽器上，預設展開每個回合的思考、工具步驟和記憶更改。",
+  "ee8ce4781ad30636": "將「顯示智慧體步驟」重設為預設",
   "ef2622db13ab1881": "緊湊的訊息操作",
+  "bfcc6deec1c1525c": "在訊息旁顯示「回應」「回覆」和「更多」，並在訊息之間顯示時間。關閉後，所有操作和時間都顯示在每條訊息下方。",
+  "a1414cf08d21a897": "將「精簡訊息操作」重設為預設",
   "cf9622cb51968556": "外部連結",
   "9dfb6337fb570499": "介面縮放",
+  "288105cf27bcda05": "應用程式中文字與控制項的顯示大小。",
+  "d81c8ec49c73a730": "將介面大小重設為預設",
   "abea42ca6f9bf083": "聊天顏色",
+  "c338de7ef3e5eda7": "預設聊天配色",
+  "40edec8f2611363b": ["女聲 ", ["number"]],
+  "8af823fb4019c7d9": ["男聲 ", ["number"]],
+  "11ca147c32d60cdb": "即時語音",
+  "0737f5fb1d1aea45": "朗讀語音",
   "a981396751482efb": "氣泡樣式",
   "d18b8eb91943588e": "聊天背景",
+  "70439044a2a75ffa": "每個主題保留各自的顏色。讓文字難以閱讀的顏色會變深或變淺。",
+  "32f784c9139a3601": "將聊天背景重設為預設",
+  "f4f5900b50199f31": "背景",
+  "0e961d30d93f74a1": "在此裝置上顯示在整個視窗後面的場景、圖片、GIF 或影片。讓智慧體制作一個場景，然後在它的回覆上選擇「用作背景」。",
+  "3376b310adda5eb8": "將聊天背景圖重設為預設",
   "ebf587a5b3692bf7": "聊天室背景",
   "ba89fe908f7cfad3": "Remove chat backdrop",
-  "59aaed387d8ad385": "Chat backdrop",
+  "59aaed387d8ad385": "聊天室背景",
   "dc5d34c45083597f": "徽標顏色",
+  "2519c4b6ca64bd62": "會用在 Dock、工作列和靈動島裡。",
+  "054b9865391ea790": "將標誌配色重設為預設",
+  "c37ec2fc75a37d52": "為你傳送的訊息氣泡著色。",
+  "952c8156d5947112": "將聊天配色重設為預設",
+  "b77bf58c8d55a9a2": "你的氣泡",
+  "12b0dd6e1a67f9b4": "在與助手的聊天中，你的氣泡使用助手的顏色。只有你能看到。",
+  "05866ebce8bce7a2": "將氣泡樣式重設為預設",
   "2bf7fd37978de5c8": "後續追蹤與主動提醒",
   "b5f25dbb12b54eb0": "桌面通知提醒",
   "f4ab08d742d40cc8": "通知預覽",
@@ -30937,6 +32708,33 @@
     }
   ],
   "cd565aa46a4a8d00": "技能建議",
+  "bd56c376a5c96fcc": ["複製貼文並開啟 ", ["name"]],
+  "02f3e2eed0bbe538": ["在 ", ["name"], " 發帖"],
+  "0e003779a88d170d": ["在 ", ["name"], " 上發帖"],
+  "7b0ceaa5197b476f": ["我們已為你複製了一條貼文。貼上到 ", ["name"], " 即可。"],
+  "739eb63c4e1af28b": [["name"], " 已開啟，並附上了 OpenBot 連結。"],
+  "4f7099f8b73943ee": [["name"], " 已開啟，並附上了第一條貼文。改成你自己的話吧。"],
+  "7e758b83f9f18643": [["name"], " 已開啟。寫幾句關於 OpenBot 的話吧。"],
+  "24235fb67b2d3586": ["加入 ", ["handle"]],
+  "028fa43661e7f156": ["關注 ", ["handle"]],
+  "3524eca518147767": ["在 ", ["name"], " 上關注 OpenBot"],
+  "c3dcb1b04bc5acc7": "在以下平台發帖介紹 OpenBot",
+  "f7971c430264b303": [
+    "我的 AI 智慧體現在藉助 OpenBot 在我自己的電腦上工作。我的聊天和檔案都留在我身邊。試試看：",
+    ["site"]
+  ],
+  "4efa78eafcb7f57d": "我如何使用 OpenBot",
+  "f6734bc6662ac68e": "謝謝！",
+  "8d28f66c9063569e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 上見！"
+  ],
+  "64e1dca328693efe": "我們的新訊息會最先發布在那裡。",
+  "3e99b8ccb7582d3e": "喜歡 OpenBot 嗎？",
+  "19b678c94de9e264": "發一條貼文告訴朋友吧。這比任何廣告都更能幫到我們。",
   "570e61ec807b9444": "模型",
   "ee8f0b386a3ac6b4": "工具",
   "a624e1b6e83571d6": "詞元",
@@ -31023,14 +32821,16 @@
   "ca484df60f14fa3b": "移除備註",
   "57c086e442054d04": "Return browser to dock",
   "19f76aafac4d9919": "Open browser tabs",
-  "d3525873a1d4f72a": "New tab",
+  "d3525873a1d4f72a": "新分頁",
   "437b7ec16dbdbd42": "Open new browser tab",
   "404441ee835dacf1": "Could not steer queued message",
+  "01d9eed340d8094d": "無法立即傳送排隊訊息",
   "4fb2612d7b539d95": "無法繼續佇列",
   "b6bbcde681231d80": "無法更新佇列訊息",
   "1f14011de2815e3b": "無法重新排序佇列訊息",
   "92699b55e50576be": "Could not cancel queued message",
   "e31031886241e03f": [["name"], " 正在執行"],
+  "3f2b7367bf0ef6f2": [["names"], "和 ", ["last"], " 正在工作"],
   "39e8bb1bf7ff46c5": "Working on browser task",
   "7433f0deb7fc82fc": "Queued instructions",
   "fa131f4cea53d02f": "編輯佇列指令",
@@ -31045,6 +32845,11 @@
   "795f6b613f378165": "刪除",
   "85f074970b9cc514": [["name"], " has a question"],
   "b68dc15c45b968f1": [["name"], " needs approval"],
+  "2e7740093ab8f162": "登入視窗載入失敗。",
+  "7f81a37639ea9994": "遠端伺服器",
+  "b5b33d6d38761e8e": ["找不到 ", ["site"], " 的登入工作階段。"],
+  "871c62d3d9490666": ["已將 ", ["site"], " 工作階段傳送至 ", ["server"]],
+  "b341ab77d37483bf": "無法傳送登入工作階段。",
   "b515eb25220c6468": "Dismiss reply",
   "cc059f86f0920d11": "共用",
   "47d5a163840cae41": "Unable to open new tab",
@@ -31052,7 +32857,7 @@
   "eaf7ad77a97794b3": "Could not hand control back to the bot",
   "3aff0055a8eac6e3": "Enter a valid web address",
   "84503ec408468440": "Unable to open address",
-  "2de33d6935738c2d": "Could not stop the bot",
+  "2de33d6935738c2d": "停止助手失敗",
   "b0d1fcf61072bde9": "Live element picker unavailable; enter a selector or anchor text instead.",
   "d53e27badff6d317": "Pinned element note",
   "f29f31fc7e6b2403": ["Focused page for ", ["target"]],
@@ -31079,7 +32884,7 @@
   "a3701804f4e23e1d": "Anchor text or component label",
   "d8f3b79d0c00079d": "提及代理",
   "7a80954cad21c86c": "插入技能",
-  "99584b245039300c": "Switch bot",
+  "99584b245039300c": "切換智慧體",
   "162a26f17ae8e6bc": ["Steer or queue for ", ["name"], "…"],
   "fab38fd4bdaa4094": ["向 ", ["name"], " 詢問此頁面（@agent、/skill）…"],
   "f5b94536ab32c3bc": "Page notes",
@@ -31106,9 +32911,45 @@
   "88d025378c2855d3": "Stop browser teaching",
   "4cf58d36e36b2581": "Teach browser task",
   "517ebc1ad6ccd22d": "Take over browser",
+  "f06dda9cab7e25f7": "開啟例行任務討論串",
+  "5530b3844493dca0": [["finished"], "/", ["total"]],
+  "19f4e1be6931407b": [
+    "正在執行 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個例行任務"
+  ],
+  "2d96125c58f7e5ca": [
+    "正在執行 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個例行任務"
+  ],
+  "b1b1e86ea33d2356": [
+    "已執行 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個例行任務"
+  ],
+  "0cf03c12f0e92368": [
+    "已執行 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個例行任務"
+  ],
+  "7c50e22eae90cb63": "自動化任務設定",
+  "42d6e56b67f80d0f": "停止",
   "9ec5491a7aebd329": "Hand back control",
-  "bc0cfea7e544f6fd": "Window",
-  "81dc96691d5bf8d5": "PiP",
+  "bc0cfea7e544f6fd": "視窗",
+  "81dc96691d5bf8d5": "子母畫面",
   "d495131b0b6d3bb1": "Dock",
   "2c741249ed762bea": "佇列已暫停，直到恢復執行",
   "5fc06d5a0337a21f": [
@@ -31121,7 +32962,11 @@
   ],
   "7b1eb2afdf315b08": "Sign-in required in browser",
   "bd65c3908eec3568": "Browser takeover requested",
+  "db1e100854dc27f7": "在本機登入",
   "c130e85c4bb98568": "Vault approval needed",
+  "715a5bad7160e102": "互動式提示",
+  "46c71762d0dd1ff7": "NEAR 錢包核准",
+  "13ab50c7b2964ecb": "行動裝置請求",
   "74a70575448e22cd": "回答",
   "2c463d7891ccc297": "已答覆",
   "c45458479459e3f9": "聊天",
@@ -31131,6 +32976,21 @@
   "41c05bb6526d8619": "Teaching",
   "d0336569c0f2b480": "Takeover",
   "b34dbaf6dcca8cba": "交還控制權",
+  "a44fe8685c3f3e97": "登入失敗，請再試一次。",
+  "546b1055a7f3b5f7": "使用者名稱或密碼不被接受。",
+  "cd3361cdece794c5": ["登入到 ", ["site"]],
+  "27308426924453cb": "此網站需要 HTTP 驗證。",
+  "a66743c1b1c0e666": [
+    "請在本機瀏覽器視窗中登入 ",
+    ["site"],
+    "，然後點擊「完成」將工作階段傳送至 ",
+    ["server"],
+    "。"
+  ],
+  "fe5fe0e17a88dcc0": ["傳送到 ", ["server"], " 中…"],
+  "4889ebc384261ca7": "請在已開啟的瀏覽器視窗中完成登入，然後返回此處點擊「完成」。",
+  "0eca230e01d3cd80": "登入視窗已關閉。如果已完成登入請點擊「完成」，或重新開啟以繼續。",
+  "8c188270a5c0fa73": "重新開啟視窗",
   "5ef4970d3b7e1f6d": "Could not register this computer.",
   "834f6141f1ab1c3a": "Denied by user",
   "142e2135963e0286": "Approval timed out",
@@ -31147,11 +33007,14 @@
   "1635665daf496377": "List directory",
   "8870a254171396c3": "Inspect tools",
   "ceb1427f019ed230": "Computer Use",
+  "b5e2e848067d78b3": "無法更新電腦操控權限",
   "d2546a89cda8f55a": "本機指令碼",
+  "24e6ca7a00676088": "無需詢問即可傳送郵件",
   "6e5a9f37b20607ca": "資料夾",
   "a5b718ef586fe151": "忙碌訊息",
   "a959d634705a5dc5": "新聊天",
   "4652187e1159f460": "開啟新聊天室",
+  "d49dbd5fbb0e56dc": "無法更新發起新聊天權限",
   "810bc2f325160b28": "快速確認回覆",
   "d733b039f02a5134": "內建記憶",
   "c78a68710c497e31": "Capture a screenshot of this display.",
@@ -31187,6 +33050,19 @@
   "2a9a577d3bbf9803": "Allow all (switch to Full)",
   "65947ad9a6cae20d": "Allow once",
   "7daf0f24aa9efd8f": ["Emergency Stop activated for ", ["name"]],
+  "64a01de218f02541": "隱私權與安全性 › 輔助使用",
+  "6a7499df26abf7ee": "隱私權與安全性 › 螢幕與系統音訊錄製",
+  "68f5c5c384acf3a3": "無法開啟「系統設定」。",
+  "f2f5a3485584dd8d": "無法在 Finder 中顯示應用程式。",
+  "88f45bea9fd5cd70": "無法開始拖曳應用程式。",
+  "3d5a5aa2b4771c21": "開啟系統設定",
+  "de86c4f8a7fc06b1": ["將 ", ["name"], " 拖入「系統設定」，或點擊在 Finder 中顯示"],
+  "87abcc010f5da5fe": ["已啟用 ", ["permission"]],
+  "0a274cbce00cc0e6": ["開啟 ", ["permission"]],
+  "9958034db8991538": ["請在「系統設定」中開啟 ", ["name"], "。"],
+  "24a064281da5cb7f": ["隨時按下 ", ["shortcut"], " 擷取螢幕並詢問機器人。"],
+  "18542fe69e79ef4a": ["如果 ", ["name"], " 仍無法擷取螢幕，請結束並重新開啟。"],
+  "cf6255365cd6b088": "如果清單中找不到它，請將上方的應用程式卡片拖入清單中。",
   "00598dd3e4c12cb1": "無法使用備援模型繼續。",
   "911b77a46c079035": ["已切換到 ", ["model"]],
   "aba31fc53c6720b5": "Choose a model for this bot in Settings.",
@@ -31309,10 +33185,22 @@
     },
     " annotations"
   ],
+  "efcb9fa02506638a": "詢問螢幕內容",
+  "ac86bf1231abc733": "將快速鍵重設為預設",
+  "7816cedf54970834": [["shortcut"], " 已被其他應用程式使用。"],
+  "6856da51a46db3d6": "詢問螢幕內容",
+  "c9a6f6be1606d461": "隨時使用此全域快速鍵擷取部分螢幕並詢問機器人。",
+  "946d8345015296c9": "請按下快速鍵組合…",
+  "e3a874fdd4974f3d": "點擊快速鍵以錄製不同的按鍵組合。",
+  "fa718ba93c8813cb": "開始選取",
   "b10c32722fb81062": ["Slide ", ["number"]],
+  "12ef1b779a6101c7": "靜音回顧音效",
+  "1de36f130c4a6b35": "取消靜音回顧音效",
   "6062f8264b130e55": "暫停回顧",
   "9b6e369e15bd4986": "播放回顧",
   "3aa3c54ca2dbdbe7": "關閉回顧",
+  "aee6c2a58d110edd": "全年活動日曆熱力圖",
+  "56d863b206033480": [["date"], "：", ["count"], " 個事件"],
   "8b339f5a3c1583a8": "42-day activity calendar heatmap",
   "f335d234026a740b": [["date"], ": ", ["count"], " messages"],
   "59265b6d803ac9f1": [["date"], ": ", ["count"], " conversations"],
@@ -31348,9 +33236,19 @@
   ],
   "c84ea6c149d1c962": "24-hour activity distribution",
   "2606dbf21e54ebdf": [["hour"], ": ", ["count"], " events"],
+  "b51075e72f109587": "上午",
+  "e125cd2b9868d72d": "下午",
+  "ff8bd7efcfde6c43": "傍晚",
+  "15baddd1da44ce4b": "夜間",
   "9ff731691cdd0dcd": [["count"], " 個工作區"],
   "56a3e6d694022790": "年度回顧摘要",
   "652dd26131a8f36c": "View recap",
+  "495e2433afa84f49": "在 Chrome 中使用你的智慧體",
+  "d9108afb3685dede": "新增到 Chrome",
+  "5891ea71742a50ae": "你的助手，隨身攜帶",
+  "4f7b832280f1f861": "搬把椅子，坐下聊聊。",
+  "925631e21076f4c9": "AI 的未來裡有你的一席之地。歡迎在 Discord 和 X 上加入社群。",
+  "d0fce2503472a6f1": "加入 Discord 社群",
   "253c793efb8d9502": "工作區亮點",
   "5cbcde5782c228ed": "Syncing full history…",
   "7ed9b4ec58025b83": "Local snapshot",
@@ -31400,6 +33298,14 @@
   "39d8d12b8fc6218e": "動能與連續紀錄",
   "ff31b8b586635648": "活躍天數",
   "eee0e51fbb8ceff7": "最長連續天數",
+  "fef7ed65c3c63ff0": [
+    "全年活動（",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "）"
+  ],
   "be28d6d5d1a288d5": "Last 42 days activity",
   "9b23ea32db40ee68": [
     "Peak: ",
@@ -31478,6 +33384,14 @@
     "% weekend"
   ],
   "ec5896027826a0c4": "您的實作風格檔案",
+  "08a050cf9a6c47d5": "慶祝",
+  "357e94ab80c5601a": [
+    "OpenBot 年度回顧 ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "c8c95697eec9d03d": [
     {
       "i": 1,
@@ -31489,9 +33403,35 @@
       "v": "v"
     }
   ],
+  "9a0292070f4feb35": "在分享卡片上顯示機器人名稱",
   "b438bb1f5bcee614": "下載卡片 (PNG)",
+  "e05538a6ab398a41": "分享貼文",
   "8dd9d6a52f3dd876": "重放",
   "aa39c8d4b0caedfb": "上一頁",
+  "afe567dd25f21120": "OpenBot 年度回顧",
+  "4bb711b65f76e539": "重溫你的常用機器人、連續活躍天數、例行任務與日常節奏。",
+  "271ad7f38034964b": "觀看回顧",
+  "1115e17c9f5a9aaf": "工作表名稱",
+  "d58de375af2d571d": "確認重新命名",
+  "3e3abcf63304a6aa": ["重新命名工作表 ", ["sheet"]],
+  "129c8e1863a74c51": ["刪除工作表 ", ["sheet"]],
+  "75f47b3ce4bc2ae4": "新增工作表",
+  "6863ec3c19e544d8": "復原（Cmd/Ctrl+Z）",
+  "ba4746bbc753285c": "重做（Shift+Cmd/Ctrl+Z 或 Ctrl+Y）",
+  "f04700434c174637": "粗體",
+  "e385758f0b6eff93": "斜體",
+  "a6513a124bdb069d": "靠左對齊",
+  "e46157f89322f5c4": "置中對齊",
+  "987d9531ec03187e": "靠右對齊",
+  "998f838ce51fadc6": "儲存格色彩",
+  "79d2a8b686e9370f": ["填滿 ", ["color"]],
+  "0d85fc85a4decd4b": ["文字 ", ["color"]],
+  "b355758170a0de64": "減少凍結列數",
+  "01707cfc67e5f757": "增加凍結列數",
+  "4d4b074ab4f452bb": "減少凍結欄數",
+  "e0f03384be0dbe79": "增加凍結欄數",
+  "54c90782d701e76e": ["依欄 ", ["col"], " 遞增排序"],
+  "8f6985cca3db820d": ["依欄 ", ["col"], " 遞減排序"],
   "d27c0abf15356201": "This browser cannot draw slides.",
   "687612b219717474": "Preview limited to presentations with 1 to 500 slides.",
   "4a1d5f1d22d4ecb4": "Speaker notes",
@@ -31690,6 +33630,16 @@
   "21fde84faccede7e": "未確認",
   "480bd56b3aa6340e": "NEAR 付款",
   "550a4c597ccbd395": "交易",
+  "aa77e8eec60fc278": "正在等待回覆",
+  "f65fdb0e60d0dffe": "關閉等待回覆提示",
+  "e03a0757632f5300": "回覆已完成",
+  "9d892d8b20bb7879": [
+    "Waiting for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "8e74033dcd0ecea5": [
     "Late ",
     {
@@ -31742,7 +33692,20 @@
   "2f4ef70d15027bb0": "備註",
   "89cc2f3e127dd62a": "Activity timeline",
   "6e978f9ce3bc7ce7": "活動記錄載入中…",
-  "a7403abe6217ec70": "No activity recorded yet.",
+  "9dab23908f67072b": "無法載入活動摘要。",
+  "cdba9cbc224385eb": "洞察",
+  "c35b3c7186deeb45": "最常用提供者",
+  "e33d29764623062b": "最常用的模型",
+  "402f5fd9afd66334": "最忙的一天",
+  "3074e431fe794be0": "預估 API 費用",
+  "d8cfe553dba268ef": "模型佔比",
+  "cc30e8a3a1a9c02d": "已複製活動圖片",
+  "21f66813e5e99349": "無法複製活動圖片。",
+  "8bb1283f79c21c28": "活動摘要預覽",
+  "18bd73dde2d98b34": "分享活動",
+  "af18b951a88efc1a": "無法產生活動圖片。",
+  "b9d102d07073f33c": "正在產生預覽…",
+  "a7403abe6217ec70": "尚無活動記錄。",
   "7d4cd2b81afaae97": [
     "suggested by ",
     {
@@ -31751,6 +33714,10 @@
     }
   ],
   "137201e9be09ae16": "Load older activity",
+  "3c12430d056028c3": "行內編輯",
+  "bf687166132ca8ad": ["變更 ", ["name"], " 的狀態"],
+  "3b5040ead2b7fcdd": ["變更 ", ["name"], " 的付款方式"],
+  "ac41754e6cfc962c": ["變更 ", ["name"], " 的負責機器人"],
   "bc363b5f45a88cb9": "Company / Name",
   "508a53de9cc155a4": "Contact Name",
   "0cc89bd870d41d44": "Contact Email",
@@ -32029,6 +33996,10 @@
   "65466f47eea4b6d2": "Last Paid",
   "e99415bce01b1962": "Created",
   "4d31e9e61a25c97c": ["Exported ", ["count"], " customers to ", ["file"]],
+  "7775d20679220be9": "潛在客戶",
+  "67a3ce4fde4e03a4": "本週",
+  "a1cbe1805b3a4080": "合計",
+  "ef1fe8ed83c7d0f6": "每月",
   "1d9431e5869fe2a9": "Overdue",
   "5c9de1cbb38bc0e1": "上次付款",
   "f520f5ea39ef52d4": "Due within 7 days",
@@ -32039,6 +34010,20 @@
   "d6aea0c65ecc78f6": "All statuses",
   "2a2714241a93ff0b": "All tags",
   "63768719d95eedbc": "All owners",
+  "ac901fe0b5ca8561": "客戶版面",
+  "fa24ee75de14f92c": "試算表檢視",
+  "05719f4e836e96b8": "表格檢視",
+  "ddf519b1617f70cc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["已選取 ", ["count"], " 位客戶"],
+        "other": ["已選取 ", ["count"], " 位客戶"]
+      }
+    ]
+  ],
+  "2e478de6d8125dfc": "客戶",
   "f8aab37fbd7e2fe7": [["field"], " 已對機器人隱藏（點擊解鎖）"],
   "7599c963e03f6267": ["將 ", ["field"], " 標記為對機器人私密"],
   "c70089611a6e67f8": ["調整 ", ["column"], " 欄寬"],
@@ -32070,8 +34055,14 @@
   "43ead4a81a93e1b6": "Due within 7 days",
   "95643690e5ae52ca": "已付清",
   "1cdf1aba78bf4e9f": "從未付款",
+  "7c3d79f0d52a5eac": "Sheet",
+  "ce1c91994281ac47": "Table",
+  "baa83ebc9ffd7909": "重複項目",
   "4eaaeecdc284561e": "欄位篩選條件",
   "8e41daacd72f6c87": "欄位",
+  "133b7fe8d6844758": "合併所選項目",
+  "cf2fe837feddd364": "匯出所選項目",
+  "89d35f96068fbc93": "清除選擇",
   "0196ea4b516cf2a4": "匯出 CSV",
   "5507fdc0d4a7a98e": "Loading customers…",
   "6a2f87289a8d2c02": "No customers yet. Add your first customer or connect Stripe.",
@@ -32253,6 +34244,7 @@
   "bfda81cfa9021a40": "付款日期",
   "158ec76168fe8231": "方式",
   "74a958107a8166e4": "逾期",
+  "9e15a10f4d02cb21": "未偵測到重複客戶。",
   "5024e9f2ff0fc403": "開啟客戶",
   "a603b905ce668eaa": "逾期後已付",
   "1f3ec2ad4f42672a": "Filter proposals by bot, customer, or reason…",
@@ -32337,13 +34329,46 @@
   "140e864d16702083": "Paste a restricted read-only Stripe API key (rk_live_… or rk_test_…) to sync customers, subscriptions, and invoices automatically.",
   "8ed7cd195707dda7": "Create Stripe key",
   "cef03005b5db2359": "Key must start with rk_live_ or rk_test_ followed by alphanumeric characters.",
+  "16e3094713d29785": "已對助手隱藏",
+  "d7ce0d26876f1cd3": [["min"], " – ", ["max"]],
+  "5862e272dbd4e5b5": ["≥ ", ["min"]],
+  "11f64f5ae8d4e0dc": ["≤ ", ["max"]],
+  "64b887aab8adfb55": ["篩選 ", ["column"], " 範圍"],
+  "a362aad61a8d65a2": "任意",
+  "0dd3b3b2f1e38e38": "選擇所有行",
+  "dc34d30374394072": "清除列篩選",
+  "c8f9ffdc56639df1": "最早優先",
+  "75cbac9b8d74194c": "最新優先",
+  "f527408c4ae73dca": "由低到高",
+  "03b813e9961df50d": "由高到低",
+  "6c9c018e17eb4bb3": "A 到 Z",
+  "958a5f6edc4ad700": "Z 到 A",
+  "2adec9231d41e2e0": "不排序",
+  "898d3a63fee874aa": "左移",
+  "8688f074d8bbd153": "右移",
+  "162395b9f970bf26": "隱藏列",
+  "a7b6805419ae633e": "對助手隱藏",
+  "5b32b6f4d465657a": "最小值",
+  "0e647965eb9b506d": "最大",
+  "76fd8d2cbc02419e": "清除範圍",
+  "16708e00d779d894": "行",
+  "142c469f236337e3": [
+    "已隱藏 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 列"
+  ],
+  "b5333283e2ae1666": "顯示所有列",
+  "26e82fa9021bb213": "預設欄順序",
   "ac504acdfb0254fc": "前客戶",
   "c69ca82ad4a29793": "銀行轉帳",
   "7e7671ad878927bf": "加密貨幣",
   "5a0e947928dfc249": "PayPal",
   "81df8dad906a96b2": "現金",
   "8e48e4b65123d7b9": "每季度",
-  "be009230c6be9c6d": "One-time",
+  "be009230c6be9c6d": "一次性",
   "caa7e38ad6c38b4c": "聯絡人",
   "e94cd8ac5f867615": "聯絡人電子郵件",
   "99c0d73e40918773": "帳單電子郵件",
@@ -32353,6 +34378,118 @@
   "8c1e9eab4726fd83": "方案",
   "f321cdcf8976ca5f": "下次到期",
   "0ff824fc7ea177f7": "支付方式",
+  "d0a54843dd6909c7": [
+    "已將 ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 筆重複記錄"],
+        "other": [["count"], " 筆重複記錄"]
+      }
+    ],
+    " 合併至 ",
+    ["name"]
+  ],
+  "e7a72fe9232b8102": ["在合併中包含 ", ["name"]],
+  "d96cbf5766d525f1": ["已付款 ", ["amount"]],
+  "2a0251a95deb0d8a": "無聯絡資訊",
+  "458e357d19874a02": [["value"], " (#", ["number"], ")"],
+  "533f60425a6c6387": "附加重複記錄的備註",
+  "db09ae1dd21abb81": "以重複記錄的備註取代",
+  "55bad4fca5629826": "僅保留主記錄的備註",
+  "3057411a2e41de80": [
+    "將 ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 個手動方案"],
+        "other": [["count"], " 個手動方案"]
+      }
+    ],
+    " 複製到主記錄"
+  ],
+  "f5fbb5e0caaf38b1": [
+    "在主記錄上重建 ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 筆手動付款"],
+        "other": [["count"], " 筆手動付款"]
+      }
+    ]
+  ],
+  "c64b71bc820dbf1c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 筆付款無法移動（已與 Stripe 同步或幣別不同）。"],
+        "other": [["count"], " 筆付款無法移動（已與 Stripe 同步或幣別不同）。"]
+      }
+    ]
+  ],
+  "caf23724d10f3256": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 個方案無法移動（已與 Stripe 同步或幣別不同）。"],
+        "other": [["count"], " 個方案無法移動（已與 Stripe 同步或幣別不同）。"]
+      }
+    ]
+  ],
+  "2361453e47a656aa": [
+    "合併後刪除 ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 筆重複記錄"],
+        "other": [["count"], " 筆重複記錄"]
+      }
+    ]
+  ],
+  "34d5680f0fd8910e": "相同電子郵件",
+  "dbf5f3ace4a7e09c": "相同電話",
+  "9e03b7537e8ef9df": "相同網域",
+  "5f8af2aca13fdb9e": "相似名稱",
+  "b288374dbc800303": "合併重複客戶",
+  "455a4d9458dd9150": "選擇要保留的主客戶、處理欄位差異，並合併標籤、備註、方案與付款記錄。",
+  "0666476fe8711151": [
+    "重複群組 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "add965261880f26c": "比對依據：",
+  "43efbc2e7f3f6348": "選擇主記錄與重複記錄",
+  "8742386d1cdd43de": "主顯示器",
+  "c16d534a8abe8307": "設為主記錄",
+  "d6535fa40d0deae6": "欄位衝突處理",
+  "8c416964859958c1": "附加重複記錄的備註",
+  "87108e69d3115782": "僅保留主記錄的備註",
+  "9a4a153bc60f1ac6": "以重複記錄的備註取代",
+  "a1d1170a7f8ed4f8": [
+    "合併標籤（主記錄共 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個標籤）"
+  ],
+  "4095a4bb7b577b73": "付款記錄將依原始金額、到期日與付款日重新建立。發票號碼與歷史活動記錄仍與原記錄關聯。",
+  "0d3db70fa744b339": "刪除已與 Stripe 同步的重複記錄後，未來同步將忽略該 Stripe 記錄。",
+  "ce0aeaa2e95f8368": "合併中…",
+  "b3da873703f6bed3": "合併客戶",
   "a2537a807d2e91ba": "Owner bot",
   "4db593714737dd86": "The Stripe API key was rejected. Disconnect and reconnect with a valid key.",
   "08c1a5e703cf3084": "This Stripe key is missing required read permissions (Customers, Invoices, Subscriptions, Products, Plans).",
@@ -32398,6 +34535,63 @@
   "cade8779300af255": ["Update tags on ", ["customer"]],
   "25fe7ab1a713a1e7": ["Add plan \"", ["plan"], "\" (", ["price"], ") for ", ["customer"]],
   "f1e1dc74eb233c16": "方案",
+  "35e926f7b7c1f2d3": "席次",
+  "c21add7c0802e695": "已更新方案設定",
+  "881e216df4bfe9d4": ["已將儲存方案更新為 ", ["gb"], " GB"],
+  "e862736b6fdc5ecc": "點數、帳單與推薦邀請",
+  "4df9a7d698a62cfa": "管理媒體產生點數、工作區方案與儲存方案，以及推薦獎勵。",
+  "9b285dad6911560f": "可用餘額",
+  "610fd155ecc739bf": [
+    "包含 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 迎新點數"
+  ],
+  "79e675c6ba4119d9": "兌換代碼",
+  "cc0eeeb3f7be50d6": "轉移點數",
+  "79a64dfef703504e": "點數使用說明",
+  "aceace785ffcecb3": "消費政策",
+  "6a99cc9f64fcd4e8": "儲值",
+  "27da965a9c787afd": "近期點數活動",
+  "53775a0661bc3e63": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個席次"
+  ],
+  "abe032aefbada704": "自備訂閱的本機託管完全免費。升級可獲得託管團隊授權與更大雲端儲存空間。",
+  "6ebba8b2750122da": "更改方案",
+  "039d0c8da5f0a487": [
+    "託管儲存方案：",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " GB"
+  ],
+  "0bb08b93fd70470d": "涵蓋託管網站、共用媒體附件與同步的工作流資產。",
+  "39a2e73d885ffbaf": "變更儲存方案",
+  "c2ab9fb3ad647fac": "邀請團隊成員並賺取點數",
+  "945e26a81536d81b": "分享你的推薦連結。當有人註冊並設定伺服器後，雙方皆可獲得 250 點獎勵媒體點數。",
+  "8fb37ea5420a1869": [
+    "已賺取：",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 點數"
+  ],
+  "3a9700ca1ac91d88": "複製推薦連結",
+  "23013b1d57cc7a4f": "一般程式設計智慧體輪次使用你自己的提供者訂閱或 API 金鑰。點數僅用於託管圖片/影片產生與計量加值媒體工具。",
+  "b4a77bb085de775d": "伺服器管理員可在「工作區與政策」中停用機器人點數消費，或要求超過門檻時逐筆核准。",
+  "b91176262e619dcf": "當媒體步驟超出門檻或餘額時，機器人會暫停並顯示互動式核准或「點數暫停」卡片。",
+  "f7b3bb2a99443d54": "兌換點數代碼",
+  "c4eb681aa81e6d3e": "輸入優惠碼或推薦碼，將點數加入你的餘額。",
+  "4f5f53d79111bb8e": "將點數從個人餘額轉移至共用伺服器工作區。",
+  "3f0215be34281843": "儲存方案",
   "ecdab55df73d210e": ["Update plan \"", ["plan"], "\" for ", ["customer"]],
   "a0d4df0c596130a0": ["End plan \"", ["plan"], "\" on ", ["date"]],
   "006caf2ea4717c22": ["Record paid ", ["amount"], " for ", ["customer"]],
