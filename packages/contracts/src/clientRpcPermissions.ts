@@ -372,6 +372,7 @@ export function clientRpcRequiredScopes(
       input._tag === "builderSend" ||
       input._tag === "builderRuntime" ||
       input._tag === "builderReset" ||
+      input._tag === "builderStop" ||
       input._tag === "rotate" ||
       input._tag === "githubCatalog" ||
       input._tag === "githubOptions"

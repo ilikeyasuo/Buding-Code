@@ -532,19 +532,23 @@ const make = Effect.gen(function* () {
       if (bot === undefined) return Effect.void;
       if (change.type == "deleted") {
         bots.forget(bot.id);
-        return Effect.sync(() => {
-          for (const deliveryId of channels.mailbox.queuedDeliveryIds(bot.id)) {
-            channels.mailbox.cancelNow(bot.id, deliveryId);
-          }
-          channels.botMemories.actions.clear(bot.id);
-          channels.agentTasks.deleteForAgent(bot.id);
-          for (const routine of channels.agentRoutines.listRecords(bot.id)) {
-            channels.agentRoutines.delete(bot.id, routine.id);
-          }
-          channels.service.removeDeletedMembers(
-            new Set([...bots.all(), ...bots.removed()].map((candidate) => candidate.id)),
-          );
-        }).pipe(
+        return Effect.forEach(
+          channels.agentRoutines.listRecords(bot.id),
+          (routine) => channels.agentRoutines.deleteRoutine(bot.id, routine.id),
+          { discard: true },
+        ).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              for (const deliveryId of channels.mailbox.queuedDeliveryIds(bot.id)) {
+                channels.mailbox.cancelNow(bot.id, deliveryId);
+              }
+              channels.botMemories.actions.clear(bot.id);
+              channels.agentTasks.deleteForAgent(bot.id);
+              channels.service.removeDeletedMembers(
+                new Set([...bots.all(), ...bots.removed()].map((candidate) => candidate.id)),
+              );
+            }),
+          ),
           Effect.andThen(
             loadNotifications.pipe(
               Effect.andThen(
@@ -1122,7 +1126,7 @@ const make = Effect.gen(function* () {
     channels.botMemories.actions.clear(id);
     channels.agentTasks.deleteForAgent(id);
     for (const routine of channels.agentRoutines.listRecords(id)) {
-      channels.agentRoutines.delete(id, routine.id);
+      yield* channels.agentRoutines.deleteRoutine(id, routine.id);
     }
     bots.forget(id);
     yield* loadNotifications.pipe(

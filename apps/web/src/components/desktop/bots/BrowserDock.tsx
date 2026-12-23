@@ -1823,6 +1823,7 @@ export function BrowserDock({
         ? gt`Private`
         : (targetBot?.name ?? rawProfileId ?? gt`Shared`);
     return {
+      environmentId: ref?.environmentId ?? null,
       tabId: context.tabId,
       botId: targetBot?.id ?? null,
       botName: targetBot?.name ?? null,
@@ -1963,13 +1964,26 @@ export function BrowserDock({
   const targetBotName = targetBot?.name ?? null;
   const hasTakeover = context.takeover != null;
 
+  const activeRef = targetThreadRef ?? context.threadRef;
+  const activeEnvironmentId = activeRef?.environmentId ?? null;
+  const activeSnapshot = activeRef ? readThreadPreviewState(activeRef).snapshot : null;
+  const activeRawProfileId = activeSnapshot?.profileId ?? null;
+  const activeProfileId = activeRawProfileId ?? (targetBotId ? `bot-${targetBotId}` : "shared");
+  const activeProfileName =
+    activeRawProfileId === INCOGNITO_BROWSER_PROFILE_ID
+      ? gt`Private`
+      : (targetBotName ?? activeRawProfileId ?? gt`Shared`);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep Electron OpenBot PiP and detached browser windows synchronized with active browser session state.
   useEffect(() => {
     if (!browserWindowSupported || (!pipActive && !detachedWindowActive)) return;
     void updateBrowserWindowSession({
+      environmentId: activeEnvironmentId,
       tabId: context.tabId,
       botId: targetBotId,
       botName: targetBotName,
+      profileId: activeProfileId,
+      profileName: activeProfileName,
       url: context.url,
       title: context.title,
       controller: context.controller,
@@ -1980,6 +1994,7 @@ export function BrowserDock({
     updateBrowserWindowSession,
     pipActive,
     detachedWindowActive,
+    activeEnvironmentId,
     context.tabId,
     context.url,
     context.title,
@@ -1987,6 +2002,8 @@ export function BrowserDock({
     hasTakeover,
     targetBotId,
     targetBotName,
+    activeProfileId,
+    activeProfileName,
   ]);
 
   const handleUrlJump = async () => {

@@ -317,6 +317,7 @@ export const OpenBotWorkflowAction = Schema.Union([
     reasoningEffort: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(64)))),
   }),
   Schema.TaggedStruct("builderReset", { workflowId: Id }),
+  Schema.TaggedStruct("builderStop", { workflowId: Id }),
   Schema.TaggedStruct("setSpot", {
     workflowId: Id,
     nodeId: Schema.NullOr(Id),

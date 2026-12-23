@@ -27,6 +27,7 @@ export interface DeliveryContext {
   taskId?: string;
   senderTaskId?: string;
   senderChannelId?: string;
+  sourceTurnId?: string;
   senderMember?: ConversationMessageSender;
   restartedResult?: true;
   restartedTurnId?: string;
@@ -46,6 +47,7 @@ interface EnqueueInput {
   taskId?: string;
   senderTaskId?: string;
   senderChannelId?: string;
+  sourceTurnId?: string;
   sender: QueueDelivery["sender"];
   recipientAgentIds: string[];
   text: string;
@@ -308,6 +310,7 @@ export class MailboxStore {
               ...(input.continuesWait ? { continuesWait: true as const } : {}),
               ...(input.senderTaskId ? { senderTaskId: input.senderTaskId } : {}),
               ...(input.senderChannelId ? { senderChannelId: input.senderChannelId } : {}),
+              ...(input.sourceTurnId ? { sourceTurnId: input.sourceTurnId } : {}),
             },
             idempotencyKey: input.idempotencyKey ?? null,
             sourcePaths,
@@ -778,18 +781,49 @@ export class MailboxStore {
     }
     const agentId = start.delivery.recipientAgentId;
     const all = this.#rows("");
+    const sourceTurnIdOf = (row: StoredDelivery): string | undefined => {
+      if (row.context.sourceTurnId) return row.context.sourceTurnId;
+      if (!row.idempotencyKey) return undefined;
+      const parts = row.idempotencyKey.split(":");
+      return parts.length >= 3 ? parts.at(-2) : undefined;
+    };
     const deliveriesOf = new Map<string, DeliveryContext[]>();
-    const answersTo = new Map<string, DeliveryContext[]>();
-    const add = <T>(map: Map<string, T[]>, key: string, value: T) => {
+    const answersTo = new Map<string, Map<string, DeliveryContext>>();
+    const updatesByTurn = new Map<string, Map<string, DeliveryContext>>();
+    const updatesByTask = new Map<string, Map<string, DeliveryContext>>();
+    const messageRow = new Map<string, StoredDelivery>();
+    const addList = <T>(map: Map<string, T[]>, key: string, value: T) => {
       const list = map.get(key);
       if (list) list.push(value);
       else map.set(key, [value]);
     };
+    const addByMessage = (
+      map: Map<string, Map<string, DeliveryContext>>,
+      key: string,
+      ctx: DeliveryContext,
+    ) => {
+      let bucket = map.get(key);
+      if (!bucket) {
+        bucket = new Map();
+        map.set(key, bucket);
+      }
+      if (!bucket.has(ctx.delivery.messageId)) bucket.set(ctx.delivery.messageId, ctx);
+    };
     for (const row of all) {
       const ctx = row.context;
-      add(deliveriesOf, ctx.delivery.messageId, ctx);
+      const msgId = ctx.delivery.messageId;
+      if (!messageRow.has(msgId)) messageRow.set(msgId, row);
+      addList(deliveriesOf, msgId, ctx);
       if (ctx.delivery.replyToMessageId) {
-        add(answersTo, ctx.delivery.replyToMessageId, ctx);
+        addByMessage(answersTo, ctx.delivery.replyToMessageId, ctx);
+      }
+      if (ctx.delivery.sender.kind === "agent" && ctx.delivery.expectsReply === false) {
+        const srcTurn = sourceTurnIdOf(row);
+        if (srcTurn) {
+          addByMessage(updatesByTurn, `${ctx.delivery.sender.agentId}:${srcTurn}`, ctx);
+        } else if (ctx.senderTaskId) {
+          addByMessage(updatesByTask, `${ctx.delivery.sender.agentId}:${ctx.senderTaskId}`, ctx);
+        }
       }
     }
     const turns = new Set<string>([
@@ -803,9 +837,8 @@ export class MailboxStore {
     let found = true;
     while (found) {
       found = false;
-      for (const row of all) {
+      for (const [msgId, row] of messageRow) {
         const request = row.context;
-        const msgId = request.delivery.messageId;
         if (
           checked.has(msgId) ||
           request.delivery.sender.kind !== "agent" ||
@@ -814,44 +847,70 @@ export class MailboxStore {
           continue;
         }
         if (request.delivery.expectsReply === false) continue;
-        const matchesTask =
-          request.senderTaskId !== undefined &&
-          taskIds.has(request.senderTaskId) &&
-          request.delivery.createdAt >= start.delivery.createdAt;
-        if (!matchesTask) continue;
+        const srcTurn = sourceTurnIdOf(row);
+        const matchesSource =
+          srcTurn !== undefined
+            ? turns.has(srcTurn)
+            : request.senderTaskId !== undefined &&
+              taskIds.has(request.senderTaskId) &&
+              request.delivery.createdAt >= start.delivery.createdAt;
+        if (!matchesSource) continue;
         checked.add(msgId);
         found = true;
         for (const sent of deliveriesOf.get(msgId) ?? []) {
           if (sent.delivery.recipientAgentId === agentId) continue;
           const teammate = sent.delivery.recipientAgentId;
-          const replies = (answersTo.get(msgId) ?? []).filter(
-            (answer) =>
-              answer.delivery.recipientAgentId === agentId &&
-              answer.delivery.sender.kind === "agent" &&
-              answer.delivery.sender.agentId === teammate,
-          );
+          const teammateTurns = sent.delivery.turnId
+            ? [sent.delivery.turnId, ...(sent.resumeAfterUsageLimit?.previousTurnIds ?? [])]
+            : [];
+          const answerMessageIds = new Set<string>();
+          for (const [answerMsgId, answer] of answersTo.get(msgId) ?? []) {
+            if (answer.delivery.sender.kind === "agent" && answer.delivery.sender.agentId === teammate) {
+              answerMessageIds.add(answerMsgId);
+            }
+          }
+          for (const turnId of teammateTurns) {
+            for (const [updateMsgId] of updatesByTurn.get(`${teammate}:${turnId}`) ?? []) {
+              if (deliveriesOf.get(updateMsgId)?.some((d) => d.delivery.recipientAgentId === agentId)) {
+                answerMessageIds.add(updateMsgId);
+              }
+            }
+          }
+          if (sent.taskId) {
+            for (const [updateMsgId, update] of updatesByTask.get(`${teammate}:${sent.taskId}`) ?? []) {
+              if (
+                update.delivery.createdAt >= sent.delivery.createdAt &&
+                deliveriesOf.get(updateMsgId)?.some((d) => d.delivery.recipientAgentId === agentId)
+              ) {
+                answerMessageIds.add(updateMsgId);
+              }
+            }
+          }
           if (
-            replies.length === 0 &&
+            answerMessageIds.size === 0 &&
             (isActive(sent.delivery.status) || sent.delivery.status === "completed")
           ) {
             waiting = true;
           }
-          for (const answer of replies) {
-            if (isActive(answer.delivery.status)) waiting = true;
-            if (
-              answer.delivery.status !== "completed" ||
-              !answer.delivery.turnId ||
-              turns.has(answer.delivery.turnId)
-            ) {
-              continue;
+          for (const answerMsgId of answerMessageIds) {
+            for (const answer of deliveriesOf.get(answerMsgId) ?? []) {
+              if (answer.delivery.recipientAgentId !== agentId) continue;
+              if (isActive(answer.delivery.status)) waiting = true;
+              if (
+                answer.delivery.status !== "completed" ||
+                !answer.delivery.turnId ||
+                turns.has(answer.delivery.turnId)
+              ) {
+                continue;
+              }
+              if (answer.delivery.steeredAt !== undefined) continue;
+              turns.add(answer.delivery.turnId);
+              if (answer.taskId) taskIds.add(answer.taskId);
+              for (const prev of answer.resumeAfterUsageLimit?.previousTurnIds ?? []) {
+                turns.add(prev);
+              }
+              read.push({ turnId: answer.delivery.turnId, createdAt: answer.delivery.createdAt });
             }
-            if (answer.delivery.steeredAt !== undefined) continue;
-            turns.add(answer.delivery.turnId);
-            if (answer.taskId) taskIds.add(answer.taskId);
-            for (const prev of answer.resumeAfterUsageLimit?.previousTurnIds ?? []) {
-              turns.add(prev);
-            }
-            read.push({ turnId: answer.delivery.turnId, createdAt: answer.delivery.createdAt });
           }
         }
       }

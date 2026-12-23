@@ -8,7 +8,6 @@ import {
   WEBHOOK_DOMAIN_PREFERENCE_FILE,
   WEBHOOK_EVENT_FILES_DIRECTORY,
   WebhookProtocol,
-  channelFailure,
   hostAgentWebhookKeys,
   hostWebhookDomain,
   removeWebhookSecretKey,
@@ -87,10 +86,7 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
         agents.listRuns(agentId, routineId, limit, skipped),
       stateChanged: (id) => changed({ kind: "agent", id }),
       delete: ({ agentId, routineId }) =>
-        Effect.try({
-          try: () => agents.delete(agentId, routineId),
-          catch: channelFailure,
-        }).pipe(
+        agents.deleteRoutine(agentId, routineId).pipe(
           Effect.tap(() => Effect.sync(() => changed({ kind: "agent", id: agentId }))),
           Effect.andThen(removeWebhookSecretKey(agentKeys, agentId, routineId)),
         ),
@@ -342,8 +338,11 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
         );
     }),
     forget: Effect.fn("OpenBot.webhooks.forget")(function* (id: string) {
-      for (const record of agents.listRecords(id))
-        if (record.trigger.kind == "webhook") agents.delete(id, record.id);
+      for (const record of agents.listRecords(id)) {
+        if (record.trigger.kind == "webhook") {
+          yield* agents.deleteRoutine(id, record.id);
+        }
+      }
       yield* keys
         .removeAgent(id)
         .pipe(

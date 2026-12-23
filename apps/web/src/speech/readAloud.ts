@@ -8,6 +8,7 @@ import {
 } from "@t3tools/client-runtime/read-aloud";
 import { spokenWordAt } from "@t3tools/shared/read-aloud";
 import { toastManager } from "../components/ui/toast";
+import { readOpenBotDesktopBridge } from "../openbotDesktopBridge";
 import { readPreparedConnection } from "../state/session";
 import { canCapturePlayback, playbackLevels } from "./playbackLevels";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
@@ -159,6 +160,51 @@ function seekable(audio: HTMLAudioElement, seconds: number) {
 const SELECTION_SPEECH_ID = "openbot:selection-speech";
 let selectionSpeechToastId: string | null = null;
 let selectionSpeechToastEpoch = 0;
+let selectionSpeechWasActive = false;
+let selectionSpeechPopupListenerAttached = false;
+let selectionSpeechPopupTarget:
+  | NonNullable<ReturnType<typeof readOpenBotDesktopBridge>>["selectionSpeech"]
+  | null = null;
+let selectionSpeechPopupDetach: (() => void) | null = null;
+
+function notifySelectionSpeechFinished() {
+  void readOpenBotDesktopBridge()
+    ?.selectionSpeech?.notifyFinished?.()
+    .catch(() => undefined);
+}
+
+export function attachSelectionSpeechPopupBridge(): () => void {
+  const selectionSpeech = readOpenBotDesktopBridge()?.selectionSpeech;
+  if (!selectionSpeech?.onPopupAction) {
+    return () => {};
+  }
+  if (selectionSpeechPopupListenerAttached && selectionSpeechPopupTarget === selectionSpeech) {
+    return selectionSpeechPopupDetach ?? (() => {});
+  }
+  selectionSpeechPopupDetach?.();
+  selectionSpeechPopupTarget = selectionSpeech;
+  selectionSpeechPopupListenerAttached = true;
+  const detach = selectionSpeech.onPopupAction(({ action }) => {
+    if (action !== "stop" && action !== "dismiss") return;
+    const current = readAloudController.getSnapshot();
+    if (current.id === SELECTION_SPEECH_ID) {
+      readAloudController.stop();
+    }
+  });
+  selectionSpeechPopupDetach = () => {
+    detach();
+    if (selectionSpeechPopupTarget === selectionSpeech) {
+      selectionSpeechPopupTarget = null;
+      selectionSpeechPopupListenerAttached = false;
+      selectionSpeechPopupDetach = null;
+    }
+  };
+  return selectionSpeechPopupDetach;
+}
+
+if (typeof window !== "undefined") {
+  attachSelectionSpeechPopupBridge();
+}
 
 function closeSelectionSpeechToast() {
   selectionSpeechToastEpoch += 1;
@@ -177,9 +223,18 @@ readAloudController.subscribe(() => {
       snapshot.status === "paused");
 
   if (!active) {
+    const failedSelectionSpeech =
+      snapshot.id === SELECTION_SPEECH_ID && snapshot.status === "error";
+    if (selectionSpeechWasActive || failedSelectionSpeech) {
+      selectionSpeechWasActive = false;
+      notifySelectionSpeechFinished();
+    }
     closeSelectionSpeechToast();
     return;
   }
+
+  selectionSpeechWasActive = true;
+  attachSelectionSpeechPopupBridge();
 
   if (selectionSpeechToastId !== null) return;
   const epoch = ++selectionSpeechToastEpoch;

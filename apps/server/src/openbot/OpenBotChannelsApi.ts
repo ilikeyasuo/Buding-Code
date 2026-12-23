@@ -1414,6 +1414,7 @@ const make = Effect.gen(function* () {
           case "builderSend":
           case "builderRuntime":
           case "builderReset":
+          case "builderStop":
           case "rotate":
           case "githubCatalog":
           case "githubOptions":

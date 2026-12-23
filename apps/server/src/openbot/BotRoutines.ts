@@ -1,5 +1,5 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Routine hold persistence runs synchronously in constructor/finalizer hooks matching upstream.
-import * as NodeFS from "node:fs";
+// oxlint-disable effecttsgo/node-builtin-import -- Routine hold persistence runs inside BotRoutines class lifecycle outside Effect service layers.
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { MessageId, type OpenBotRoutineCard, type ThreadId } from "@t3tools/contracts";
 import {
@@ -78,15 +78,15 @@ function parseRoutineHold(text: string): RoutineHoldWindow | undefined {
   }
 }
 
-export function writeRoutineHold(filePath: string, window: RoutineHoldWindow): void {
+export async function writeRoutineHold(filePath: string, window: RoutineHoldWindow): Promise<void> {
   let earlier: RoutineHoldWindow | undefined;
   try {
-    earlier = parseRoutineHold(NodeFS.readFileSync(filePath, "utf8"));
+    earlier = parseRoutineHold(await NodeFSP.readFile(filePath, "utf8"));
   } catch {
     earlier = undefined;
   }
   const restart = window.restart === true || earlier?.restart === true;
-  NodeFS.writeFileSync(
+  await NodeFSP.writeFile(
     filePath,
     JSON.stringify({
       version: 1,
@@ -97,14 +97,14 @@ export function writeRoutineHold(filePath: string, window: RoutineHoldWindow): v
   );
 }
 
-export function clearRoutineHold(filePath: string): void {
-  NodeFS.rmSync(filePath, { force: true });
+export async function clearRoutineHold(filePath: string): Promise<void> {
+  await NodeFSP.rm(filePath, { force: true });
 }
 
-export function holdRoutinesOverRestart(filePath: string, now: Date): void {
+export async function holdRoutinesOverRestart(filePath: string, now: Date): Promise<void> {
   let earlier: RoutineHoldWindow | undefined;
   try {
-    earlier = parseRoutineHold(NodeFS.readFileSync(filePath, "utf8"));
+    earlier = parseRoutineHold(await NodeFSP.readFile(filePath, "utf8"));
   } catch {
     earlier = undefined;
   }
@@ -112,18 +112,18 @@ export function holdRoutinesOverRestart(filePath: string, now: Date): void {
     earlier && now.getTime() - earlier.until.getTime() <= ROUTINE_HOLD_RESTART_LIMIT_MS
       ? earlier.since
       : now;
-  writeRoutineHold(filePath, { since, until: now, restart: true });
+  await writeRoutineHold(filePath, { since, until: now, restart: true });
 }
 
-export function takeRoutineHold(filePath: string): RoutineHoldWindow | undefined {
+export async function takeRoutineHold(filePath: string): Promise<RoutineHoldWindow | undefined> {
   let text: string;
   try {
-    text = NodeFS.readFileSync(filePath, "utf8");
+    text = await NodeFSP.readFile(filePath, "utf8");
   } catch {
     return undefined;
   }
   try {
-    clearRoutineHold(filePath);
+    await clearRoutineHold(filePath);
   } catch {
     // Best-effort cleanup of consumed hold marker.
   }
@@ -300,6 +300,10 @@ export class BotRoutines extends AgentRoutineStore {
   readonly #host: Host;
   readonly #checking = new Set<string>();
   readonly #holdFile: string;
+  readonly #holdLoadPromise: Promise<RoutineHoldWindow | undefined>;
+  #preloadedHold: RoutineHoldWindow | undefined;
+  #holdConsumed = false;
+  #holdWriteChain: Promise<void> = Promise.resolve();
   #suspendedSince: Date | null = null;
 
   waitDeliveryEnded(agentId: string, deliveryId: string) {
@@ -328,15 +332,31 @@ export class BotRoutines extends AgentRoutineStore {
   }
 
   takeHold(): RoutineHoldWindow | undefined {
+    this.#holdConsumed = true;
+    const hold = this.#preloadedHold;
+    this.#preloadedHold = undefined;
+    if (hold !== undefined) {
+      this.#holdWriteChain = this.#holdWriteChain.then(() =>
+        clearRoutineHold(this.#holdFile).catch(() => undefined),
+      );
+    }
+    return hold;
+  }
+
+  async takeHoldAsync(): Promise<RoutineHoldWindow | undefined> {
+    await this.#holdLoadPromise;
+    await this.#holdWriteChain;
+    const hold = this.takeHold();
+    await this.#holdWriteChain;
+    if (hold !== undefined) return hold;
     return takeRoutineHold(this.#holdFile);
   }
 
-  holdOverRestart(now = DateTime.toDateUtc(DateTime.nowUnsafe())): void {
-    try {
-      holdRoutinesOverRestart(this.#holdFile, now);
-    } catch {
-      // Best-effort hold marker persistence during shutdown.
-    }
+  holdOverRestart(now = DateTime.toDateUtc(DateTime.nowUnsafe())): Promise<void> {
+    this.#holdWriteChain = this.#holdWriteChain.then(() =>
+      holdRoutinesOverRestart(this.#holdFile, now).catch(() => undefined),
+    );
+    return this.#holdWriteChain;
   }
 
   dispose(): void {
@@ -347,6 +367,21 @@ export class BotRoutines extends AgentRoutineStore {
     super(database);
     this.#host = host;
     this.#holdFile = NodePath.join(database.userDataPath, ROUTINE_HOLD_FILE);
+    this.#holdLoadPromise = NodeFSP.readFile(this.#holdFile, "utf8")
+      .then((text) => {
+        const parsed = parseRoutineHold(text);
+        if (!parsed) return undefined;
+        if (this.#holdConsumed) {
+          this.skipMissed(DateTime.toDateUtc(DateTime.nowUnsafe()), parsed);
+          this.#holdWriteChain = this.#holdWriteChain.then(() =>
+            clearRoutineHold(this.#holdFile).catch(() => undefined),
+          );
+          return undefined;
+        }
+        this.#preloadedHold = parsed;
+        return parsed;
+      })
+      .catch(() => undefined);
     this.startRetry = new RoutineStartRetry((_deliveryId, agentId) => {
       this.#host.schedule(agentId);
     });

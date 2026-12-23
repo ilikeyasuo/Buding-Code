@@ -30,10 +30,14 @@ import {
   type WorkflowGitHubApi,
   type WorkflowsDependencies,
 } from "@t3tools/openbot-vendor";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -184,6 +188,7 @@ export interface BotWorkflowIntegrations {
     readonly agentId?: string | undefined;
     readonly attachmentDraftIds?: readonly string[] | undefined;
     readonly runtime?: WorkflowBuilderRuntime | undefined;
+    readonly signal?: AbortSignal | undefined;
   }) => Effect.Effect<
     { readonly reply: string; readonly graph?: OpenBotWorkflowGraph },
     OpenBotChannelError
@@ -315,6 +320,7 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
 ) {
   const config = yield* ServerConfig;
   const clock = yield* Clock.Clock;
+  const scope = yield* Effect.scope;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const generation = yield* TextGeneration;
@@ -448,6 +454,34 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
   const builderRunning = new Set<string>();
   const builderErrors = new Map<string, string>();
   const builderConflicts = new Set<string>();
+  const builderGenerations = new Map<string, number>();
+  const builderActiveRuns = new Map<
+    string,
+    {
+      readonly generation: number;
+      readonly fiber: Fiber.Fiber<
+        { readonly reply: string; readonly graph?: OpenBotWorkflowGraph },
+        OpenBotChannelError
+      >;
+    }
+  >();
+  const nextBuilderGeneration = (workflowId: string): number => {
+    const next = (builderGenerations.get(workflowId) ?? 0) + 1;
+    builderGenerations.set(workflowId, next);
+    return next;
+  };
+  const currentBuilderGeneration = (workflowId: string): number =>
+    builderGenerations.get(workflowId) ?? 0;
+  const stopBuilderTurn = Effect.fn("OpenBot.stopBuilderTurn")(function* (workflowId: string) {
+    nextBuilderGeneration(workflowId);
+    builderRunning.delete(workflowId);
+    const active = builderActiveRuns.get(workflowId);
+    if (active) {
+      builderActiveRuns.delete(workflowId);
+      yield* Effect.forkIn(Fiber.interrupt(active.fiber).pipe(Effect.ignore), scope);
+      yield* Effect.yieldNow;
+    }
+  });
   interface StoredSpot {
     readonly nodeId: string | null;
     readonly x?: number;
@@ -457,6 +491,23 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
     readonly memberId?: string | null;
   }
   const clientSpots = new Map<string, Map<string, StoredSpot>>();
+  const spotExpiryFibers = new Map<string, Fiber.Fiber<void, never>>();
+
+  const cancelSpotExpiry = Effect.fn("OpenBot.cancelSpotExpiry")(function* (workflowId: string) {
+    const existing = spotExpiryFibers.get(workflowId);
+    if (!existing) return;
+    spotExpiryFibers.delete(workflowId);
+    yield* Fiber.interrupt(existing).pipe(Effect.ignore);
+  });
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      builderActiveRuns.clear();
+      builderRunning.clear();
+      spotExpiryFibers.clear();
+      clientSpots.clear();
+    }),
+  );
 
   const ensureBuilderSession = (
     workflowId: string,
@@ -555,7 +606,7 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
     const map = clientSpots.get(workflowId);
     if (!map) return undefined;
     for (const [clientId, spot] of map) {
-      if (nowMs - spot.updatedAtMs > SPOT_TTL_MS) {
+      if (nowMs - spot.updatedAtMs >= SPOT_TTL_MS) {
         map.delete(clientId);
       }
     }
@@ -565,6 +616,42 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
     }
     return map;
   };
+
+  const scheduleSpotExpiry = Effect.fn("OpenBot.scheduleSpotExpiry")(function* (
+    workflowId: string,
+  ): Effect.fn.Return<void> {
+    yield* cancelSpotExpiry(workflowId);
+    const map = clientSpots.get(workflowId);
+    if (!map || map.size === 0) return;
+    const nowMs = yield* clock.currentTimeMillis;
+    let earliestExpiryMs = Number.POSITIVE_INFINITY;
+    for (const spot of map.values()) {
+      earliestExpiryMs = Math.min(earliestExpiryMs, spot.updatedAtMs + SPOT_TTL_MS);
+    }
+    const delayMs = Math.max(1, earliestExpiryMs - nowMs);
+    let timerFiber: Fiber.Fiber<void, never> | undefined;
+    timerFiber = yield* Effect.sleep(Duration.millis(delayMs)).pipe(
+      Effect.andThen(
+        Effect.gen(function* () {
+          const currentMs = yield* clock.currentTimeMillis;
+          const beforeCount = clientSpots.get(workflowId)?.size ?? 0;
+          pruneSpots(workflowId, currentMs);
+          const afterCount = clientSpots.get(workflowId)?.size ?? 0;
+          if (spotExpiryFibers.get(workflowId) === timerFiber) {
+            spotExpiryFibers.delete(workflowId);
+          }
+          if (afterCount < beforeCount) {
+            changed(workflowId);
+          }
+          if (afterCount > 0) {
+            yield* scheduleSpotExpiry(workflowId);
+          }
+        }),
+      ),
+      Effect.forkIn(scope),
+    );
+    spotExpiryFibers.set(workflowId, timerFiber);
+  });
 
   const spots = (workflowId: string): Readonly<Record<string, string>> => {
     const map = pruneSpots(workflowId);
@@ -969,10 +1056,13 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
           break;
         }
         case "delete":
+          yield* stopBuilderTurn(input.workflowId);
+          yield* cancelSpotExpiry(input.workflowId);
           yield* runtime.remove(input.workflowId).pipe(Effect.mapError(failure));
           stmtBuilderDelete.run(input.workflowId);
           stmtMsgQueueClear.run(input.workflowId);
           builderErrors.delete(input.workflowId);
+          builderConflicts.delete(input.workflowId);
           clientSpots.delete(input.workflowId);
           break;
         case "folder": {
@@ -1325,57 +1415,100 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
             null,
             input.attachmentDraftIds,
           );
+          const generation = nextBuilderGeneration(input.workflowId);
           builderRunning.add(input.workflowId);
           builderErrors.delete(input.workflowId);
           builderConflicts.delete(input.workflowId);
           changed(input.workflowId);
 
-          const turnResult = yield* Effect.ensuring(
-            (integrations?.runBuilderTurn
-              ? integrations.runBuilderTurn({
-                  workflowId: input.workflowId,
-                  threadId: session.threadId,
-                  graph: wfDetail.graph,
-                  messages: priorMessages,
-                  prompt: promptText,
-                  ...(input.agentId ? { agentId: input.agentId } : {}),
-                  ...(input.attachmentDraftIds
-                    ? { attachmentDraftIds: input.attachmentDraftIds }
-                    : {}),
-                  runtime: session.runtime,
-                })
-              : Effect.gen(function* () {
-                  const nextNodeId = `node-${(yield* random.uuidV4()).slice(0, 8)}`;
-                  const nextEdgeId = `edge-${(yield* random.uuidV4()).slice(0, 8)}`;
-                  return buildFallbackBuilderResponse(
-                    wfDetail.graph,
-                    promptText,
-                    nextNodeId,
-                    nextEdgeId,
-                  );
-                })
-            ).pipe(Effect.result),
-            Effect.sync(() => {
-              builderRunning.delete(input.workflowId);
-            }),
+          const turnEffect = Effect.abortSignal.pipe(
+            Effect.flatMap((signal) =>
+              integrations?.runBuilderTurn
+                ? integrations.runBuilderTurn({
+                    workflowId: input.workflowId,
+                    threadId: session.threadId,
+                    graph: wfDetail.graph,
+                    messages: priorMessages,
+                    prompt: promptText,
+                    ...(input.agentId ? { agentId: input.agentId } : {}),
+                    ...(input.attachmentDraftIds
+                      ? { attachmentDraftIds: input.attachmentDraftIds }
+                      : {}),
+                    runtime: session.runtime,
+                    signal,
+                  })
+                : Effect.gen(function* () {
+                    const nextNodeId = `node-${(yield* random.uuidV4()).slice(0, 8)}`;
+                    const nextEdgeId = `edge-${(yield* random.uuidV4()).slice(0, 8)}`;
+                    return buildFallbackBuilderResponse(
+                      wfDetail.graph,
+                      promptText,
+                      nextNodeId,
+                      nextEdgeId,
+                    );
+                  }),
+            ),
+            Effect.scoped,
           );
 
-          if (Result.isFailure(turnResult)) {
-            builderErrors.set(input.workflowId, turnResult.failure.message);
+          const turnFiber = yield* Effect.forkIn(turnEffect, scope);
+          builderActiveRuns.set(input.workflowId, {
+            generation,
+            fiber: turnFiber,
+          });
+
+          const turnExit = yield* Fiber.await(turnFiber).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (builderActiveRuns.get(input.workflowId)?.generation === generation) {
+                  builderActiveRuns.delete(input.workflowId);
+                }
+                if (currentBuilderGeneration(input.workflowId) === generation) {
+                  builderRunning.delete(input.workflowId);
+                }
+              }),
+            ),
+          );
+
+          if (
+            currentBuilderGeneration(input.workflowId) !== generation ||
+            (Exit.isFailure(turnExit) && Cause.hasInterruptsOnly(turnExit.cause))
+          ) {
+            return builderStateFor(input.workflowId);
+          }
+
+          if (Exit.isFailure(turnExit)) {
+            const squashed = Cause.squash(turnExit.cause);
+            const message =
+              squashed instanceof Error
+                ? squashed.message
+                : typeof squashed === "object" &&
+                    squashed !== null &&
+                    "message" in squashed &&
+                    typeof squashed.message === "string"
+                  ? squashed.message
+                  : "Workflow builder turn failed.";
+            builderErrors.set(input.workflowId, message);
             changed(input.workflowId);
             return builderStateFor(input.workflowId);
           }
 
           let appliedRevision: number | null = null;
-          let replyText = turnResult.success.reply;
-          if (turnResult.success.graph) {
+          let replyText = turnExit.value.reply;
+          if (turnExit.value.graph) {
+            if (currentBuilderGeneration(input.workflowId) !== generation) {
+              return builderStateFor(input.workflowId);
+            }
             const parsedSave = yield* parse(() =>
               inputs.parseSaveWorkflowGraph({
                 workflowId: input.workflowId,
                 baseRevision: wfDetail.revision,
-                graph: turnResult.success.graph,
+                graph: turnExit.value.graph,
               }),
             ).pipe(Effect.result);
+            if (currentBuilderGeneration(input.workflowId) !== generation) {
+              return builderStateFor(input.workflowId);
+            }
             if (Result.isFailure(parsedSave)) {
               const message = `Could not apply workflow update: ${parsedSave.failure.message}`;
               builderErrors.set(input.workflowId, message);
@@ -1399,6 +1532,10 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
             }
           }
 
+          if (currentBuilderGeneration(input.workflowId) !== generation) {
+            return builderStateFor(input.workflowId);
+          }
+
           const assistantMsgId = yield* random.uuidV4();
           const assistantNow = DateTime.formatIso(yield* DateTime.now);
           appendBuilderMessage(
@@ -1412,8 +1549,15 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
           changed(input.workflowId);
           return builderStateFor(input.workflowId);
         }
+        case "builderStop": {
+          yield* runtime.get(input.workflowId).pipe(Effect.mapError(failure));
+          yield* stopBuilderTurn(input.workflowId);
+          changed(input.workflowId);
+          return builderStateFor(input.workflowId);
+        }
         case "builderReset": {
           yield* runtime.get(input.workflowId).pipe(Effect.mapError(failure));
+          yield* stopBuilderTurn(input.workflowId);
           stmtBuilderDelete.run(input.workflowId);
           builderErrors.delete(input.workflowId);
           builderConflicts.delete(input.workflowId);
@@ -1441,6 +1585,7 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
               ...(options?.memberId !== undefined ? { memberId: options.memberId } : {}),
             });
           }
+          yield* scheduleSpotExpiry(input.workflowId);
           changed(input.workflowId);
           break;
         }

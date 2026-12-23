@@ -26,6 +26,7 @@ export interface OpenBotBrowserBounds {
 export type OpenBotBrowserControllerRole = "agent" | "human" | "none";
 
 export interface OpenBotBrowserSessionDescriptor {
+  readonly environmentId?: string | null;
   readonly tabId?: string | null;
   readonly botId?: string | null;
   readonly botName?: string | null;
@@ -41,6 +42,7 @@ export interface OpenBotBrowserSessionDescriptor {
 export interface OpenBotBrowserWindowState {
   readonly pipOpen: boolean;
   readonly windowOpen: boolean;
+  readonly environmentId?: string | null;
   readonly tabId: string | null;
   readonly botId: string | null;
   readonly botName: string | null;
@@ -142,10 +144,14 @@ export interface OpenBotDesktopBridge {
   readonly notifications?: OpenBotDesktopNotificationsBridge;
   readonly clientComputer?: {
     readonly approve: (input: {
+      readonly requestId?: string;
       readonly agentName: string;
       readonly serverName: string;
+      readonly serverDisplayName?: string;
+      readonly timeoutMs?: number;
       readonly command: OpenBotClientComputerCommand;
     }) => Promise<"deny" | "allow" | "always">;
+    readonly cancelApproval?: (requestId?: string | null) => Promise<boolean>;
   };
   readonly deepLinks?: {
     readonly setCallbacksReady: (ready: boolean) => Promise<void>;
@@ -165,6 +171,10 @@ export interface OpenBotDesktopBridge {
     readonly setConfig: (
       config: OpenBotSelectionSpeechConfig,
     ) => Promise<OpenBotSelectionSpeechState>;
+    readonly notifyFinished?: () => Promise<void>;
+    readonly onPopupAction?: (
+      listener: (payload: { readonly action: string }) => void,
+    ) => () => void;
     readonly onTrigger: (
       listener: (payload: OpenBotSelectionSpeechTriggerPayload) => void,
     ) => () => void;
@@ -225,6 +235,7 @@ function areBrowserWindowStatesEqual(
   return (
     left.pipOpen === right.pipOpen &&
     left.windowOpen === right.windowOpen &&
+    left.environmentId === right.environmentId &&
     left.tabId === right.tabId &&
     left.botId === right.botId &&
     left.botName === right.botName &&

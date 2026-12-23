@@ -66,6 +66,38 @@ const FALSE_ATOM = Atom.make(false).pipe(Atom.withLabel("client-computer-false")
 
 const inFlightRequests = new Set<string>();
 const completedRequests = new Set<string>();
+const alwaysAllowedAgents = new Set<string>();
+const pendingNativeApprovals = new Map<string, () => void>();
+
+function agentApprovalScopeKey(
+  environmentId: EnvironmentId,
+  pending: Pick<OpenBotClientComputerPendingCommand, "agentId" | "agentName">,
+): string {
+  return `${environmentId}:${pending.agentId || pending.agentName}`;
+}
+
+function cancelNativeApproval(requestId: string): void {
+  const cancel = pendingNativeApprovals.get(requestId);
+  if (cancel) {
+    pendingNativeApprovals.delete(requestId);
+    cancel();
+  }
+  void readOpenBotDesktopBridge()
+    ?.clientComputer?.cancelApproval?.(requestId)
+    .catch(() => {});
+}
+
+function cancelAllNativeApprovals(): void {
+  if (pendingNativeApprovals.size === 0) return;
+  const entries = [...pendingNativeApprovals.entries()];
+  pendingNativeApprovals.clear();
+  for (const [requestId, cancel] of entries) {
+    cancel();
+    void readOpenBotDesktopBridge()
+      ?.clientComputer?.cancelApproval?.(requestId)
+      .catch(() => {});
+  }
+}
 
 interface SupportedComputerToolSpec {
   readonly name: string;
@@ -1289,27 +1321,50 @@ export function ClientComputerBridge() {
       const summary = summarizeClientComputerCommand(pending.command);
       const currentSettings = getClientComputerSettings();
 
+      const agentApprovalKey = agentApprovalScopeKey(envId, pending);
       const needsApproval =
-        pending.command.kind !== "computer_tools" && currentSettings.accessMode === "ask";
+        pending.command.kind !== "computer_tools" &&
+        currentSettings.accessMode === "ask" &&
+        !alwaysAllowedAgents.has(agentApprovalKey);
 
       if (needsApproval) {
-        const nativeApprove = readOpenBotDesktopBridge()?.clientComputer?.approve;
+        const nativeClientComputer = readOpenBotDesktopBridge()?.clientComputer;
+        const nativeApprove = nativeClientComputer?.approve;
         let decision: "allow" | "allow-all" | "deny" | "timeout" | "cancelled";
         if (nativeApprove) {
+          const serverDisplayName =
+            openBotEnvironments.find((env) => env.environmentId === envId)?.label ??
+            selectedTarget?.label ??
+            gt`Connected environment`;
           let timeoutId: number | undefined;
+          let resolveCancelled: (() => void) | undefined;
+          const cancelPromise = new Promise<"cancelled">((resolve) => {
+            resolveCancelled = () => resolve("cancelled");
+          });
+          if (resolveCancelled) {
+            pendingNativeApprovals.set(pending.requestId, resolveCancelled);
+          }
           const nativeResult = await Promise.race([
             nativeApprove({
+              requestId: pending.requestId,
               agentName: pending.agentName,
               serverName: envId,
+              serverDisplayName,
+              timeoutMs: APPROVAL_TIMEOUT_MS,
               command: pending.command,
             }).catch(() => "deny" as const),
             new Promise<"timeout">((resolve) => {
               timeoutId = window.setTimeout(() => resolve("timeout"), APPROVAL_TIMEOUT_MS);
             }),
+            cancelPromise,
           ]);
+          pendingNativeApprovals.delete(pending.requestId);
           if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+          if (nativeResult === "timeout") {
+            void nativeClientComputer.cancelApproval?.(pending.requestId).catch(() => {});
+          }
           if (nativeResult === "always") {
-            setClientComputerSettings({ accessMode: "full" });
+            alwaysAllowedAgents.add(agentApprovalKey);
             decision = "allow";
           } else {
             decision = nativeResult;
@@ -1490,6 +1545,12 @@ export function ClientComputerBridge() {
           });
         }
 
+        for (const cancelledId of res.value.cancelledRequestIds ?? []) {
+          if (pendingNativeApprovals.has(cancelledId)) {
+            cancelNativeApproval(cancelledId);
+          }
+        }
+
         for (const pending of res.value.commands) {
           const key = `${envId}:${pending.requestId}`;
           if (inFlightRequests.has(key) || completedRequests.has(key)) continue;
@@ -1505,6 +1566,8 @@ export function ClientComputerBridge() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Manage client computer presence registration, polling timer, and unload cleanup with the remote environment.
   useEffect(() => {
     if (!settings.enabled) {
+      alwaysAllowedAgents.clear();
+      cancelAllNativeApprovals();
       cancelAllClientComputerApprovals();
       const previous = activeRegistrationRef.current;
       if (previous) {
@@ -1606,6 +1669,7 @@ export function ClientComputerBridge() {
         clearTimeout(timer);
       }
       window.removeEventListener("beforeunload", handleBeforeUnload);
+      cancelAllNativeApprovals();
       cancelAllClientComputerApprovals();
       unregisterPresence(targetEnvironmentId, activeDeviceId);
     };

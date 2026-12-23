@@ -1062,9 +1062,12 @@ export function WorkflowBuilderPanel({
             : entry,
         ),
       );
-      const threadId = serverThreadIdRef.current;
-      if (threadId && canOperate) {
-        await interruptTurn({ environmentId, input: { threadId: threadId as ThreadId } });
+      if (workflowId && act) {
+        const stopped = await act({ _tag: "builderStop", workflowId });
+        if (stopped && stopped._tag === "builderState") {
+          setServerBusy(stopped.running);
+          setServerError(stopped.error);
+        }
       }
       return;
     }

@@ -2,7 +2,9 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import type { OpenBotWorkflowGraph } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
@@ -896,6 +898,174 @@ describe("BotWorkflows (Batch 3 Stream A)", () => {
                 },
               }),
             ).toBe("att-credit-1");
+          }).pipe(Effect.scoped, Effect.provide(workflowDepsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "builderStop interrupts active turn, prevents late graph mutation, and setSpot proactively emits expiry",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-wf-stop-" });
+          const changedIds: Array<string | null> = [];
+
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            channels.bots.upsert(designBot);
+
+            const turnStarted = yield* Deferred.make<void>();
+            const late = {
+              resolve: null as
+                | ((value: { reply: string; graph?: OpenBotWorkflowGraph }) => void)
+                | null,
+            };
+            let interrupted = false;
+
+            const workflows = yield* makeBotWorkflows(
+              channels.database,
+              channels.service,
+              channels.agentRoutines,
+              channels.mailbox,
+              channels.bots,
+              () => idleDeliveryPort,
+              () => Effect.void,
+              (id) => {
+                changedIds.push(id);
+              },
+              () => ({}),
+              {
+                githubApp: () => null,
+                connectionOn: () => false,
+                post: () => Effect.succeed({ posted: true as const }),
+                runBuilderTurn: ({ graph }) =>
+                  Effect.gen(function* () {
+                    yield* Deferred.succeed(turnStarted, undefined);
+                    return yield* Effect.promise(
+                      (signal) =>
+                        new Promise<{ reply: string; graph?: OpenBotWorkflowGraph }>((resolve) => {
+                          signal.addEventListener("abort", () => {
+                            interrupted = true;
+                          });
+                          late.resolve = (value) =>
+                            resolve({
+                              ...value,
+                              graph: {
+                                ...graph,
+                                nodes: [
+                                  ...graph.nodes,
+                                  {
+                                    id: "late-node",
+                                    kind: "output",
+                                    at: { x: 420, y: 120 },
+                                    fields: { target: "notify" },
+                                  },
+                                ],
+                              },
+                            });
+                        }),
+                    );
+                  }),
+              },
+            );
+            const act = workflows.action(channels.webhooks);
+
+            const created = yield* act({
+              _tag: "create",
+              title: "Builder Stop & Spot Timer",
+              graph: {
+                nodes: [
+                  {
+                    id: "trig-1",
+                    kind: "trigger",
+                    at: { x: 0, y: 0 },
+                    fields: { trigger: "manual" },
+                  },
+                ],
+                edges: [],
+                strokes: [],
+              },
+            });
+            expect(created._tag).toBe("created");
+            if (created._tag !== "created") return;
+            const wfId = created.workflowId;
+
+            const sendFiber = yield* Effect.forkChild(
+              act({
+                _tag: "builderSend",
+                workflowId: wfId,
+                text: "Add late output node",
+              }),
+            );
+            yield* Deferred.await(turnStarted);
+
+            const runningState = yield* act({ _tag: "builderOpen", workflowId: wfId });
+            expect(runningState._tag).toBe("builderState");
+            if (runningState._tag === "builderState") {
+              expect(runningState.running).toBe(true);
+            }
+
+            const stoppedState = yield* act({ _tag: "builderStop", workflowId: wfId });
+            expect(stoppedState._tag).toBe("builderState");
+            if (stoppedState._tag === "builderState") {
+              expect(stoppedState.running).toBe(false);
+              expect(stoppedState.messages).toHaveLength(1);
+            }
+            expect(interrupted).toBe(true);
+
+            // Simulate late completion after stop: must NOT mutate saved workflow or append assistant message.
+            late.resolve?.({ reply: "Late reply should be ignored" });
+            yield* Fiber.await(sendFiber);
+
+            const afterLateDetail = yield* workflows.detail(wfId);
+            expect(afterLateDetail.graph.nodes.some((node) => node.id === "late-node")).toBe(false);
+            const afterLateBuilder = yield* act({ _tag: "builderOpen", workflowId: wfId });
+            expect(afterLateBuilder._tag).toBe("builderState");
+            if (afterLateBuilder._tag === "builderState") {
+              expect(afterLateBuilder.running).toBe(false);
+              expect(afterLateBuilder.messages).toHaveLength(1);
+            }
+
+            // Proactive setSpot TTL expiry emits changed(wfId) automatically without polling.
+            yield* act(
+              {
+                _tag: "setSpot",
+                workflowId: wfId,
+                nodeId: "trig-1",
+                clientId: "ghost-peer",
+                x: 100,
+                y: 200,
+              },
+              { memberId: "member-ghost" },
+            );
+            const changesBeforeExpiry = changedIds.filter((id) => id === wfId).length;
+
+            // Refresh at 30s overrides timer so spot is still alive at 45s.
+            yield* TestClock.adjust("30 seconds");
+            yield* act(
+              {
+                _tag: "setSpot",
+                workflowId: wfId,
+                nodeId: "trig-1",
+                clientId: "ghost-peer",
+                x: 140,
+                y: 260,
+              },
+              { memberId: "member-ghost" },
+            );
+            const changesAfterRefresh = changedIds.filter((id) => id === wfId).length;
+            expect(changesAfterRefresh).toBeGreaterThan(changesBeforeExpiry);
+
+            yield* TestClock.adjust("20 seconds");
+            expect(workflows.spotDetails(wfId)).toHaveLength(1);
+
+            // At 30s + 20s + 25s = 45s since refresh, proactive timer prunes and emits changed(wfId).
+            yield* TestClock.adjust("25 seconds");
+            const changesAfterExpiry = changedIds.filter((id) => id === wfId).length;
+            expect(changesAfterExpiry).toBeGreaterThan(changesAfterRefresh);
+            expect(workflows.spotDetails(wfId)).toEqual([]);
           }).pipe(Effect.scoped, Effect.provide(workflowDepsAt(baseDir)));
         }),
       ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
