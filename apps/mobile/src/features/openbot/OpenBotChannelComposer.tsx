@@ -1,15 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import type {
-  AssistantCitation,
-  ChatAttachment,
-  EnvironmentId,
-  OpenBotBot,
-  OpenBotChannel,
-  OpenBotChannelMessage,
-} from "@t3tools/contracts";
-import { ChatAttachmentId, OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH } from "@t3tools/contracts";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotChannel, OpenBotChannelMessage } from "@t3tools/contracts/openbotChannels";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import { OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH } from "@t3tools/contracts/openbotChannels";
 import { leadingAddress } from "@t3tools/shared/chat-tag-references";
 import {
   channelMessageCopyText,
@@ -24,7 +22,7 @@ import {
   serializeOpenBotMentionDraft,
   type OpenBotMentionDraft,
 } from "@t3tools/shared/openbotMentionDraft";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { type ComponentProps, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";

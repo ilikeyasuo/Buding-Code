@@ -1,19 +1,21 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  AuthSettingsWriteScope,
   OPENBOT_ADMIN_POLICY_LIMITS,
-  OPENBOT_MEMORY_REVIEW_INTERVALS,
-  OPENBOT_SKILL_LEARNING_MODES,
-  type EnvironmentId,
   type OpenBotAdminPoliciesAction,
   type OpenBotAgentPolicyOverrides,
-  type OpenBotBot,
-  type OpenBotChannelSummary,
   type OpenBotNotificationMode,
   type OpenBotServerAuditEntry,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotAdminPolicies";
+import type { OpenBotChannelSummary } from "@t3tools/contracts/openbotChannels";
+import {
+  OPENBOT_MEMORY_REVIEW_INTERVALS,
+  OPENBOT_SKILL_LEARNING_MODES,
+} from "@t3tools/contracts/settings";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";

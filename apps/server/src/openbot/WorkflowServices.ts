@@ -1,4 +1,4 @@
-import type { McpServers, ResolvedMcpServer } from "@t3tools/contracts";
+import type { McpServers, ResolvedMcpServer } from "@t3tools/contracts/agentTools";
 import type { MailboxStore, WorkflowsDependencies } from "@t3tools/openbot-vendor";
 import {
   WORKFLOW_MEDIA_MODELS,

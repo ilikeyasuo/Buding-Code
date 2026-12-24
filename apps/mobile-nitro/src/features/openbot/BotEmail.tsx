@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotEmailMessage,
   OpenBotEmailMessageRef,
   OpenBotEmailPictureType,
@@ -10,10 +10,10 @@ import type {
   OpenBotEmailSuggestedReply,
   OpenBotEmailTemplatePicture,
   OpenBotEmailThreadSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotEmail";
 import { T3UIKit } from "app-t3uikit";
 import * as Base64 from "effect/encoding/Base64";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { Image, Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";

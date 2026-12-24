@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Loopback GitHub MCP StreamableHTTP proxy uses node:http and node:crypto timingSafeEqual.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
-import { OpenBotChannelError } from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

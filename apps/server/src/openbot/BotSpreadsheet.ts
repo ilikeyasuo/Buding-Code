@@ -1,5 +1,5 @@
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
-  OpenBotChannelError,
   SPREADSHEET_PREVIEW_LIMITS,
   type OpenBotSpreadsheetAction,
   type OpenBotSpreadsheetDisplayCommand,
@@ -8,7 +8,7 @@ import {
   type OpenBotSpreadsheetResult,
   type OpenBotSpreadsheetSheetInfo,
   type OpenBotSpreadsheetViewport,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotSpreadsheet";
 import { unzipSync, zipSync } from "@t3tools/openbot-vendor";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";

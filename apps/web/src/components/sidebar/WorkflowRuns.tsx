@@ -1,5 +1,5 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotWorkflowConcurrency,
   OpenBotWorkflowConcurrencyMode,
   OpenBotWorkflowDetail,
@@ -7,7 +7,7 @@ import type {
   OpenBotWorkflowResult,
   OpenBotWorkflowRuns,
   OpenBotWorkflowRunSource,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotWorkflows";
 import {
   isWorkflowStepKind,
   workflowGraph,

@@ -3,8 +3,8 @@ import {
   createTranscribedConversation,
   type ConversationInput,
 } from "@t3tools/client-runtime/voice-input";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 
 import { m } from "../../i18n/messages.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";

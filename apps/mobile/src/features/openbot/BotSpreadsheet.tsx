@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotSpreadsheetAction,
   OpenBotSpreadsheetFile,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotSpreadsheet";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, ScrollView, TextInput, View } from "react-native";

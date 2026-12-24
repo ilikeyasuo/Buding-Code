@@ -1,20 +1,21 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { fileAttachmentTooLargeMessage } from "@t3tools/client-runtime/state/attachments";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type ChatAttachment,
-  type EnvironmentId,
-  OPENBOT_ID_PREFIX,
-  type OpenBotAgentTask,
-  type OpenBotAgentTaskMessage,
-  type OpenBotBot,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import { OPENBOT_ID_PREFIX, type OpenBotBot } from "@t3tools/contracts/openbot";
+import type {
+  OpenBotAgentTask,
+  OpenBotAgentTaskMessage,
+} from "@t3tools/contracts/openbotAgentTasks";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { type M, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArchiveIcon,
@@ -58,7 +59,7 @@ import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import ChatMarkdown from "../ChatMarkdown";
 import { BotAskUiCard } from "../chat/BotAskUiCard";
 import { BotEmailConfirmCard } from "../chat/BotEmailConfirmCard";
@@ -535,7 +536,7 @@ function TaskThreadExpanded({
                     ) : null}
                   </span>
                   <div className="flex items-center gap-1">
-                    <span>{formatRelativeTimeLabel(message.createdAt, undefined, m)}</span>
+                    <span>{formatRelativeTimeLabel(message.createdAt, m)}</span>
                     {canOperate ? (
                       <Button
                         type="button"
@@ -1521,7 +1522,7 @@ export function AgentTasksPanel({
               {task.updatedAt ? (
                 <>
                   <span aria-hidden>·</span>
-                  <span>{formatRelativeTimeLabel(task.updatedAt, undefined, m)}</span>
+                  <span>{formatRelativeTimeLabel(task.updatedAt, m)}</span>
                 </>
               ) : null}
             </div>

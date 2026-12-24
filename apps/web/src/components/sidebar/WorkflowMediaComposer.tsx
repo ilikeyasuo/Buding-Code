@@ -1,4 +1,5 @@
-import type { EnvironmentId, OpenBotWorkflowResult } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotWorkflowResult } from "@t3tools/contracts/openbotWorkflows";
 import type { WorkflowCommand } from "@t3tools/shared/openbotWorkflowDraft";
 import {
   setWorkflowField,

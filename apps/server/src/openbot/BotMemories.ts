@@ -1,7 +1,7 @@
 import {
   OPENBOT_BOT_ESSENTIAL_MEMORY_BUDGET_BYTES,
   type OpenBotArchivedMemory,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
 import {
   AgentMemories,
   AgentMemoryStore,

@@ -1,4 +1,4 @@
-import type { OpenBotBot } from "@t3tools/contracts";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import { msg, type M } from "gt-i18n";
 
 export const feedMessages = {

@@ -1,4 +1,4 @@
-import type { OpenBotWrappedSummary } from "@t3tools/contracts";
+import type { OpenBotWrappedSummary } from "@t3tools/contracts/openbotWrapped";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

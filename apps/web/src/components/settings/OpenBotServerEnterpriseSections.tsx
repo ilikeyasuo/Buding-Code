@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,

@@ -1,11 +1,11 @@
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   OpenBotChannelError,
   type OpenBotRoutineAutomationInput,
-  type PreviewTakeover,
-  ProjectId,
-  type ServerSettingsError,
-  type ModelSelection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
+import type { PreviewTakeover } from "@t3tools/contracts/preview";
+import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import {
   AutomationServer,
   AgentInstructionsRefusedError,

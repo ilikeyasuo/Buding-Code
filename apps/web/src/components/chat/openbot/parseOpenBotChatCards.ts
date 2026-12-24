@@ -1,4 +1,4 @@
-import type { OpenBotGoogleApp } from "@t3tools/contracts";
+import type { OpenBotGoogleApp } from "@t3tools/contracts/openbotGoogleApps";
 
 import type { ExtendedChatChartPayload } from "../../charts/ChatChart";
 import type { ComposedKind, ComposedSeries } from "../../charts/ComposedChart";

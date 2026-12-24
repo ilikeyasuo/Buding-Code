@@ -4,17 +4,17 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_AVATAR_HUES,
-  type EnvironmentId,
   type OpenBotAvatarHue,
   type OpenBotAvatarImage,
   type OpenBotBot,
-  type OpenBotChannel,
-  type OpenBotChannelIcon,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
+import type { OpenBotChannel, OpenBotChannelIcon } from "@t3tools/contracts/openbotChannels";
 import { T3UIKit } from "app-t3uikit";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { useMemo, useRef, useState } from "react";
 import {

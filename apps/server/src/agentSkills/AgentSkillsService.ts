@@ -10,7 +10,7 @@ import {
   type InstalledAgentSkill,
   type OnlineAgentSkillItem,
   type OnlineRepoSkillSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentSkills";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

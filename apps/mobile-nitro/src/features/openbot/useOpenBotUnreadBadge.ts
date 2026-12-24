@@ -3,8 +3,10 @@ import {
   openBotDirectThreads,
   openBotReadState,
 } from "@t3tools/client-runtime/state/thread-status";
-import type { EnvironmentId, OpenBotUnreadMarker } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotUnreadMarker } from "@t3tools/contracts/openbot";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import {
   openbotAgentFilterKey,

@@ -1,17 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import {
-  AuthOrchestrationOperateScope,
-  OPENBOT_BACKUP_MODEL_LIMIT,
-  type ChatAttachment,
-  type EnvironmentId,
-  type ModelSelection,
-  OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
-  type OpenBotBot,
-  type ScopedThreadRef,
-  type ServerProvider,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OPENBOT_BACKUP_MODEL_LIMIT, type OpenBotBot } from "@t3tools/contracts/openbot";
+import { OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH } from "@t3tools/contracts/openbotChannels";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { editOpenBotMentionDraft } from "@t3tools/shared/openbotMentionDraft";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";

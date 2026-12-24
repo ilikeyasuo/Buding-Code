@@ -1,15 +1,15 @@
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
 import { useAtomValue } from "@effect/atom-react";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  type EnvironmentId,
-  type ModelSelection,
   OPENBOT_BACKUP_MODEL_LIMIT,
   type OpenBotBackupModels,
   type OpenBotBot,
-  type ProviderInstanceId,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";

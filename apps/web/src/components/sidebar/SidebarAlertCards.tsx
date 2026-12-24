@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, HostResourcesSnapshot } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HostResourcesSnapshot } from "@t3tools/contracts/resourceTelemetry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { T, Var, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 import { useId, useState } from "react";
@@ -8,7 +10,7 @@ import { useId, useState } from "react";
 import { formatBytes } from "../../lib/formatBytes";
 import { cn } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
-import { summarizeHostStorage } from "../chat/ThreadDetailsMachineLoad.logic";
+import { summarizeHostStorage } from "@t3tools/client-runtime/host-storage";
 import { Button } from "../ui/button";
 import {
   DEFAULT_MACHINE_ALERT_THRESHOLDS,

@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_TRANSFER_PART_BYTES,
-  type EnvironmentId,
   type OpenBotTransferAgentSummary,
   type OpenBotTransferPreviewAgent,
   type OpenBotTransferPreviewChannel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotTransfer";
 import { T3UIKit } from "app-t3uikit";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";

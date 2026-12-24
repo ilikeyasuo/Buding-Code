@@ -1,4 +1,5 @@
-import type { OpenBotBot, OpenBotSharedTable } from "@t3tools/contracts";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotSharedTable } from "@t3tools/contracts/openbotChannels";
 import { msg, type M } from "gt-i18n";
 
 export const tableMessages = {

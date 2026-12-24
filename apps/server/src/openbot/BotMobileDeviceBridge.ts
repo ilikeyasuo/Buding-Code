@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Constant-time digest comparison requires node:crypto timingSafeEqual.
 import * as NodeCrypto from "node:crypto";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   decodeHealthReadAnswer,
   decodeHealthWriteAnswer,
@@ -12,7 +13,6 @@ import {
   isHealthRangeType,
   isHealthTotalType,
   isHealthWritableQuantityType,
-  OpenBotChannelError,
   parseHealthReadAnswer,
   parseHealthRequest,
   parseHostedServerName,
@@ -35,7 +35,7 @@ import {
   type OpenBotMobileBridgeResult,
   type OpenBotMobileBridgeSnapshot,
   type OpenBotMobileLocationPayload,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotMobileBridge";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as SecureRandom from "effect/crypto/SecureRandom";

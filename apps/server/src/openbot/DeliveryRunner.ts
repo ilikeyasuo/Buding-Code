@@ -1,13 +1,10 @@
 // OpenBot's drain scheduler for channel lanes: each queued delivery becomes one turn on the
 // bot's thread for that channel, and the turn's replies flow back as conversation events.
-import {
-  type ChatAttachment,
-  type ModelSelection,
-  OPENBOT_ID_PREFIX,
-  OPENBOT_LOCAL_MEMBER_ID,
-  OpenBotChannelError,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OPENBOT_ID_PREFIX } from "@t3tools/contracts/openbot";
+import { OPENBOT_LOCAL_MEMBER_ID, OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import { makeBotMemoryReviews } from "./BotMemoryReviews.ts";
 import { recordItemSkillLoads } from "./SkillLoads.ts";
 import type { BotProfile } from "./BotRegistry.ts";

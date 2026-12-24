@@ -1,4 +1,4 @@
-import type { OpenBotAvatarHue } from "@t3tools/contracts";
+import type { OpenBotAvatarHue } from "@t3tools/contracts/openbot";
 import { avatarIndex, memberHue } from "./openbotChannelPresentation.ts";
 import layers from "./openbotAvatarLayers.json" with { type: "json" };
 

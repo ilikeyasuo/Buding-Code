@@ -1,19 +1,23 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import type {
-  EnvironmentId,
-  OpenBotBot,
+  OpenBotDashboardAction,
+  OpenBotDashboardCard,
+} from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotDashboardPage,
+  OpenBotDashboardPageAction,
+  OpenBotDashboardPageIcon,
+  OpenBotDashboardPageSummary,
+} from "@t3tools/contracts/openbotDashboardPages";
+import type {
   OpenBotCustomWidget,
   OpenBotCustomWidgetAction,
   OpenBotCustomWidgetBody,
   OpenBotCustomWidgetPicture,
   OpenBotCustomWidgetRefreshMinutes,
-  OpenBotDashboardAction,
-  OpenBotDashboardCard,
-  OpenBotDashboardPage,
-  OpenBotDashboardPageAction,
-  OpenBotDashboardPageIcon,
-  OpenBotDashboardPageSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotWidgets";
 import {
   dashboardRows,
   dashboardActions,
@@ -21,7 +25,7 @@ import {
   dashboardPrompt,
 } from "@t3tools/shared/openbotDashboard";
 import { dashboardChart } from "@t3tools/shared/openbotDashboardChart";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { msg } from "gt-i18n";

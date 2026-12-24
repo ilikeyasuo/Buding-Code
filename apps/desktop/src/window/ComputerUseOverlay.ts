@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Resolving target app window bounds on macOS uses osascript JXA.
 import * as NodeChildProcess from "node:child_process";
-import { COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION } from "@t3tools/contracts";
+import { COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION } from "@t3tools/contracts/ipc";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";

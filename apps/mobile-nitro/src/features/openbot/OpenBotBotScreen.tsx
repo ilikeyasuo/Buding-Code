@@ -5,7 +5,7 @@ import { BotSharedTables } from "./BotSharedTables.tsx";
 import { BotMarketplace } from "./BotMarketplace.tsx";
 import { OpenBotShareCardButton } from "./OpenBotShareCard.tsx";
 import { ChannelRoutinesSection } from "./OpenBotChannelRoutines.tsx";
-import type { OpenBotGithubSkills } from "@t3tools/contracts";
+import type { OpenBotGithubSkills } from "@t3tools/contracts/openbot";
 import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
 import {
   emptySkill,
@@ -14,7 +14,10 @@ import {
   type SkillAction,
   type SkillDraft,
 } from "@t3tools/shared/openbotSkills";
-import { type OpenBotProfileDraft, OPENBOT_INSTRUCTIONS_MAX_LENGTH } from "@t3tools/contracts";
+import {
+  type OpenBotProfileDraft,
+  OPENBOT_INSTRUCTIONS_MAX_LENGTH,
+} from "@t3tools/contracts/openbot";
 import {
   profileAppearance,
   profileDraft,
@@ -27,28 +30,25 @@ import { OpenBotMemoryText } from "./OpenBotMemoryText.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
+import { AuthFilesystemReadScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   OPENBOT_BACKUP_MODEL_LIMIT,
   OPENBOT_BOT_NAME_MAX_LENGTH,
-  MessageId,
-  type EnvironmentId,
-  type ModelSelection,
   type OpenBotBackupModels,
   type OpenBotBot,
   OPENBOT_TASK_LIMITS,
-  AuthFilesystemReadScope,
-  OPENBOT_POOL_STRATEGIES,
   openBotAccountGroups,
-  type ServerSettingsPatch,
-  AuthSettingsWriteScope,
   OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL,
   type OpenBotAgentMemoryMode,
   type OpenBotRunSettings,
   type OpenBotBotMemoryInclusion,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { OPENBOT_POOL_STRATEGIES, type ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { openBotCopyName } from "@t3tools/shared/openbotChannelPresentation";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { useEffect, useState } from "react";
 import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navigation";

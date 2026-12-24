@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Haptics from "expo-haptics";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";

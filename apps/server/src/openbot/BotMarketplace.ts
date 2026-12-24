@@ -1,9 +1,9 @@
-import {
-  OpenBotBotError,
-  type ModelSelection,
-  type OpenBotMarketplaceInput,
-  type OpenBotMarketplaceResult,
-} from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OpenBotBotError } from "@t3tools/contracts/openbot";
+import type {
+  OpenBotMarketplaceInput,
+  OpenBotMarketplaceResult,
+} from "@t3tools/contracts/openbotMarketplace";
 import {
   AgentMarketplaceService,
   AgentTemplateService,

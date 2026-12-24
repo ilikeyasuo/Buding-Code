@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  AuthFilesystemReadScope,
   OPENBOT_MARKET_CATEGORIES,
-  type EnvironmentId,
-  type OpenBotBot,
   type OpenBotMarketplaceResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotMarketplace";
 import {
   marketplaceItems,
   marketplaceResult,
@@ -15,7 +15,8 @@ import {
   type MarketplaceState,
 } from "@t3tools/shared/openbotMarketplace";
 import { routineScheduleSummary } from "@t3tools/shared/openbotRoutineSchedule";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,

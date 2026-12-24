@@ -1,11 +1,10 @@
+import { OPENBOT_LOCAL_MEMBER_ID, OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   CLIENT_COMPUTER_LIMITS,
   clientComputerName,
   clientComputerNeedsComputerUse,
   clientComputerWaitMs,
   decodeClientComputerCommand,
-  OPENBOT_LOCAL_MEMBER_ID,
-  OpenBotChannelError,
   type OpenBotClientComputerAction,
   type OpenBotClientComputerCommand,
   type OpenBotClientComputerCommandResult,
@@ -16,7 +15,7 @@ import {
   type OpenBotClientComputerResult,
   type OpenBotClientComputerSession,
   type OpenBotClientComputerSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotClientComputer";
 import { redactRoutineError, redactSecrets } from "@t3tools/openbot-vendor";
 import {
   ClientComputerHub,

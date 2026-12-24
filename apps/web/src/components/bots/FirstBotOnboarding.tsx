@@ -1,16 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   OPENBOT_BOT_NAME_MAX_LENGTH,
   OPENBOT_BOT_TITLE_MAX_LENGTH,
   OPENBOT_INSTRUCTIONS_MAX_LENGTH,
   type OpenBotAvatarHue,
   type OpenBotProfileDraft,
   type OpenBotRunSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
 import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
 import { profileAppearance, profileDraft } from "@t3tools/shared/openbotProfile";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages } from "gt-react";
 import { ArrowRightIcon, BotIcon, CheckIcon } from "lucide-react";
 import { useId, useState } from "react";

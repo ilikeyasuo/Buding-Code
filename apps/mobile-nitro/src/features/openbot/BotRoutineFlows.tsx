@@ -1,15 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import type {
-  EnvironmentId,
-  OpenBotBot,
   OpenBotRoutineFlowAction,
   OpenBotRoutineFlowCanvas,
   OpenBotRoutineFlowLink,
   OpenBotRoutineFlowRoutine,
   OpenBotRoutineFlowStep,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotRoutineFlows";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, type Msg } from "gt-i18n";
 import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";

@@ -1,9 +1,6 @@
-import type {
-  EnvironmentId,
-  OpenBotAvatarHue,
-  OpenBotBot,
-  UsageProviderKind,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotAvatarHue, OpenBotBot } from "@t3tools/contracts/openbot";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import {
   formatCount,
   formatDateTimeShort,
@@ -12,7 +9,7 @@ import {
   formatUsd,
 } from "@t3tools/shared/usageFormat";
 import type { BotUsageTotals } from "@t3tools/shared/usageMerge";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useLocale, Var, plural, part } from "gt-react";
 import { MessageSquareIcon, XIcon } from "lucide-react";
 import { Fragment, useState } from "react";

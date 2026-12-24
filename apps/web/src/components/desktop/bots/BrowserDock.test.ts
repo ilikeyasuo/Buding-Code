@@ -1,4 +1,5 @@
-import { EnvironmentId, type PreviewAnnotationPayload, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

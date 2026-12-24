@@ -1,8 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, type OpenBotWorkflowAction } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotWorkflowAction } from "@t3tools/contracts/openbotWorkflows";
 import { encodeWorkflowFile } from "@t3tools/shared/openbotWorkflows";
 import * as Effect from "effect/Effect";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { mSource } from "gt-i18n";
 import {
   exportWorkflowFile,

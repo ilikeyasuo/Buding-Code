@@ -1,13 +1,12 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Synchronous SHA-256 member/session hashes match OpenBot's ClientBrowserHub key derivation.
 import * as NodeCrypto from "node:crypto";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { OPENBOT_LOCAL_MEMBER_ID, OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   CLIENT_BROWSER_COMMAND_TIMEOUT_MS,
   CLIENT_BROWSER_LIMITS,
   CLIENT_BROWSER_PRESENCE_TTL_MS,
   CLIENT_BROWSER_RECONNECT_WAIT_MS,
-  OPENBOT_LOCAL_MEMBER_ID,
-  OpenBotChannelError,
   OpenBotClientBrowserCommand,
   OpenBotClientBrowserResultData,
   OpenBotClientBrowserScriptStep,
@@ -18,7 +17,7 @@ import {
   type OpenBotClientBrowserResult,
   type OpenBotClientBrowserSession,
   type OpenBotClientBrowserSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotClientBrowser";
 import { redactRoutineError } from "@t3tools/openbot-vendor";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";

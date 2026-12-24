@@ -1,11 +1,11 @@
 // oxlint-disable effecttsgo/global-date -- The calendar is displayed in the viewer's local time zone.
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import type {
-  OpenBotBot,
   OpenBotChannelSummary,
   OpenBotRoutineCalendar,
   OpenBotRoutineCalendarInput,
   OpenBotRoutineTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import {
   addCalendarDays,
   addCalendarMonths,

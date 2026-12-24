@@ -1,14 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import type {
-  EnvironmentId,
-  OpenBotBot,
   OpenBotRoutineFlowAction,
   OpenBotRoutineFlowCanvas,
   OpenBotRoutineFlowLink,
   OpenBotRoutineFlowRoutine,
   OpenBotRoutineFlowStep,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotRoutineFlows";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useMessages, type Msg } from "gt-react-native";
 import { useState } from "react";
 import { ScrollView, TextInput, View } from "react-native";

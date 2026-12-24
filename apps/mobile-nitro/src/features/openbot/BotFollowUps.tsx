@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_ASSISTANCE_FREQUENCIES,
   OPENBOT_ASSISTANCE_OFFER_KINDS,
   OPENBOT_FOLLOW_UP_STATES,
   OPENBOT_FOLLOW_UP_TOPICS,
-  type EnvironmentId,
   type OpenBotAssistanceFrequency,
   type OpenBotAssistanceOffer,
   type OpenBotAssistanceOfferAction,
@@ -18,8 +18,8 @@ import {
   type OpenBotFollowUpState,
   type OpenBotFollowUpTopic,
   type OpenBotFollowUpsAction,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotFollowUps";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";

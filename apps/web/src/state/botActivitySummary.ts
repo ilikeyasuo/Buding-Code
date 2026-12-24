@@ -10,17 +10,16 @@ import {
   openBotReadState,
   resolveThreadListRowStatus,
 } from "@t3tools/client-runtime/state/thread-status";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isOpenBotWorkThreadId, type OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  isListedThreadLineage,
-  isOpenBotWorkThreadId,
   openBotChannelIsUnread,
-  type EnvironmentId,
-  type OpenBotBot,
   type OpenBotChannelSummary,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import {
   botItemKey,

@@ -1,7 +1,7 @@
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT } from "gt-react";
 import {
   ArchiveIcon,

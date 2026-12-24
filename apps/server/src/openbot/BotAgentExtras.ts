@@ -1,4 +1,4 @@
-import { OpenBotChannelError } from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import {
   BackgroundCompaction,
@@ -42,7 +42,7 @@ import type {
   OpenBotRemovableRuntimeKind,
   OpenBotRemovableRuntimes,
   OpenBotStorageClearOutcome,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotAgentExtras";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { routineCipher } from "./routineCipher.ts";

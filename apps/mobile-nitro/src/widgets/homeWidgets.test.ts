@@ -1,8 +1,6 @@
-import {
-  EnvironmentId,
-  type OpenBotChannelSummary,
-  type OpenBotCustomWidget,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotChannelSummary } from "@t3tools/contracts/openbotChannels";
+import type { OpenBotCustomWidget } from "@t3tools/contracts/openbotWidgets";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

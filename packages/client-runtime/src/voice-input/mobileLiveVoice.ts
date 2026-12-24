@@ -1,5 +1,7 @@
-import type { EnvironmentId, OpenBotVoiceInput, ThreadId } from "@t3tools/contracts";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotVoiceInput } from "@t3tools/contracts/openbot";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg, type M } from "gt-i18n";
 import { runAtomCommand, squashAtomCommandFailure } from "../state/runtime.ts";
 import type { VoiceReplySource } from "./transcribedConversation.ts";

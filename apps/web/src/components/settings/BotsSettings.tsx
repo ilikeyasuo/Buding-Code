@@ -2,13 +2,13 @@ import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentScope } from "../../state/session";
 import { Switch } from "../ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  AuthSettingsWriteScope,
   OPENBOT_SKILL_LEARNING_MODES,
   OPENBOT_MEMORY_REVIEW_INTERVALS,
-  type EnvironmentId,
-  type OpenBotBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { T, useGT, useMessages } from "gt-react";
 import {
   BrainIcon,

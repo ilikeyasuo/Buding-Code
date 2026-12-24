@@ -1,15 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_GOOGLE_APPS,
-  type EnvironmentId,
   type OpenBotGoogleApp,
   type OpenBotGoogleAppPermission,
   type OpenBotGoogleAppsAccount,
   type OpenBotGoogleAppsAgentPermissions,
   type OpenBotGoogleAppsAgentPolicy,
   type OpenBotGoogleAppsUsage,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotGoogleApps";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {

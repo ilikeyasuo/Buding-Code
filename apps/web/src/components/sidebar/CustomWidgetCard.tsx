@@ -1,13 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotCustomWidget,
   OpenBotCustomWidgetAccent,
   OpenBotCustomWidgetBody,
   OpenBotCustomWidgetPicture,
   OpenBotCustomWidgetRefreshMinutes,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotWidgets";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { RefreshCwIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useState } from "react";

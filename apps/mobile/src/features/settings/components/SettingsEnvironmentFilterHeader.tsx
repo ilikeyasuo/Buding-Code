@@ -1,5 +1,5 @@
 import { useGT, plural, part } from "gt-react-native";
-import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 
 import { sectionProjectsBySpace } from "@t3tools/client-runtime/state/project-spaces";
 

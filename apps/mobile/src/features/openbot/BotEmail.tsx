@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotEmailMessage,
   OpenBotEmailMessageRef,
   OpenBotEmailPictureType,
@@ -9,8 +9,8 @@ import type {
   OpenBotEmailSuggestedReply,
   OpenBotEmailTemplatePicture,
   OpenBotEmailThreadSummary,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotEmail";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Image, Pressable, Switch, TextInput, View } from "react-native";

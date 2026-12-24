@@ -1,9 +1,6 @@
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import {
-  type EnvironmentId,
-  type OpenBotBot,
-  type OpenBotConversationSearchHit,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot, OpenBotConversationSearchHit } from "@t3tools/contracts/openbot";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";

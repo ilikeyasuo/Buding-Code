@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { OpenBotChannelError } from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import { OpenBotDatabase, type MessagingPostFailure } from "@t3tools/openbot-vendor";
 import { WhatsAppPostNeedsConfirmation } from "@t3tools/openbot-vendor/whatsapp";
 import * as Effect from "effect/Effect";

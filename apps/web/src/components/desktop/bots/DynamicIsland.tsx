@@ -2,11 +2,10 @@ import {
   derivePendingThreadRequests,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
-import {
-  AuthOrchestrationOperateScope,
-  type DesktopBotDisplay,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { DesktopBotDisplay } from "@t3tools/contracts/ipc";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import {
@@ -321,6 +320,17 @@ function Reply({
   );
 }
 
+function useOpenIslandThread(defaultEnvironmentId: EnvironmentId, close: () => void) {
+  const navigate = useNavigate();
+  return (threadId: ThreadId, environmentId?: EnvironmentId) => {
+    const target = { environmentId: environmentId ?? defaultEnvironmentId, threadId };
+    close();
+    if (revealThreadPopout(target)) return;
+    void window.desktopBridge?.revealWindow();
+    void navigate({ to: "/$environmentId/$threadId", params: target });
+  };
+}
+
 function IslandApprovalPanel({
   threadRef,
   item,
@@ -331,6 +341,7 @@ function IslandApprovalPanel({
   readonly close: () => void;
 }) {
   const gt = useGT();
+  const openChildThread = useOpenIslandThread(threadRef.environmentId, close);
   const projection = useQuietThreadProjection(threadRef);
   const canRespond = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
@@ -400,7 +411,9 @@ function IslandApprovalPanel({
       }
     >
       <MemberRequest threadRef={threadRef} bot={item.bot} />
-      {item.thread.pendingSubagentRequest && <ChildApprovals threadRef={threadRef} />}
+      {item.thread.pendingSubagentRequest && (
+        <ChildApprovals threadRef={threadRef} onOpenThread={openChildThread} />
+      )}
     </Suspense>
   );
 }
@@ -430,6 +443,7 @@ function IslandQuestionPanel({
   const requests = usePendingThreadRequests({
     ...scope,
     serverProjection: projection?.projection ?? null,
+    pendingRequests: projection ? derivePendingThreadRequests(projection.projection) : null,
     composerDraftTarget: threadRef,
     setComposerDraftPrompt: (target, prompt) =>
       useComposerDraftStore.getState().setPrompt(target, prompt),
@@ -690,6 +704,7 @@ function IslandDetails({
   };
   const item = items[0]!;
   const { mode, thread } = item;
+  const openChildThread = useOpenIslandThread(thread.environmentId, close);
   const ref = { environmentId: thread.environmentId, threadId: thread.id };
   const navigableActivities =
     mode == "working" ? [] : activities.filter((entry) => entry.mode != "working");
@@ -796,7 +811,7 @@ function IslandDetails({
           />
           {thread.pendingSubagentRequest ? (
             <Suspense>
-              <ChildApprovals threadRef={ref} />
+              <ChildApprovals threadRef={ref} onOpenThread={openChildThread} />
             </Suspense>
           ) : null}
         </>

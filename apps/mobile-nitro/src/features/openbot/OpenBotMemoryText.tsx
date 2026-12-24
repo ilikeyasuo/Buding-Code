@@ -1,8 +1,6 @@
 import { useState } from "react";
-import {
-  OPENBOT_BOT_MEMORY_MAX_LENGTH,
-  OPENBOT_CHANNEL_MEMORY_MAX_LENGTH,
-} from "@t3tools/contracts";
+import { OPENBOT_BOT_MEMORY_MAX_LENGTH } from "@t3tools/contracts/openbot";
+import { OPENBOT_CHANNEL_MEMORY_MAX_LENGTH } from "@t3tools/contracts/openbotChannels";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { msg } from "gt-i18n";
 import { useMessages } from "../../i18n/messages.ts";

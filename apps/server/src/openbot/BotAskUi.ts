@@ -1,19 +1,19 @@
-import {
-  OpenBotChannelError,
-  type OpenBotAskUiAction,
-  type OpenBotAskUiAutoAnswer,
-  type OpenBotAskUiButton,
-  type OpenBotAskUiConfirmField,
-  type OpenBotAskUiField,
-  type OpenBotAskUiKind,
-  type OpenBotAskUiRequest,
-  type OpenBotAskUiResponder,
-  type OpenBotAskUiResult,
-  type OpenBotAskUiSettledRequest,
-  type OpenBotAskUiSettledStatus,
-  type OpenBotAskUiSnapshot,
-  type OpenBotAskUiValue,
-} from "@t3tools/contracts";
+import type {
+  OpenBotAskUiAction,
+  OpenBotAskUiAutoAnswer,
+  OpenBotAskUiButton,
+  OpenBotAskUiConfirmField,
+  OpenBotAskUiField,
+  OpenBotAskUiKind,
+  OpenBotAskUiRequest,
+  OpenBotAskUiResponder,
+  OpenBotAskUiResult,
+  OpenBotAskUiSettledRequest,
+  OpenBotAskUiSettledStatus,
+  OpenBotAskUiSnapshot,
+  OpenBotAskUiValue,
+} from "@t3tools/contracts/openbotAskUi";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

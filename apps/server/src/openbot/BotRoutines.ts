@@ -2,7 +2,8 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
-import { MessageId, type OpenBotRoutineCard, type ThreadId } from "@t3tools/contracts";
+import { MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotRoutineCard } from "@t3tools/contracts/openbot";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   AgentRoutineStore,

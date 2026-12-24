@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AuthProvidersManageScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { BotImportSession, type OpenBotArchive } from "@t3tools/shared/openbotImport";
 import { msg, useMessages } from "gt-react-native";
 import { useState, useSyncExternalStore } from "react";

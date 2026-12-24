@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
-import type { EnvironmentId } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useMessages } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Linking } from "react-native";

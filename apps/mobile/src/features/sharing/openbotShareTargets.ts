@@ -1,9 +1,10 @@
 import { StackActions } from "@react-navigation/native";
 import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
 import { runAtomCommand, atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
-import type { ChatAttachment, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Effect from "effect/Effect";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getMessages, msg } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";

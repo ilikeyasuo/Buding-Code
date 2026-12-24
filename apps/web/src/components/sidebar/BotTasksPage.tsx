@@ -3,21 +3,23 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { fileAttachmentTooLargeMessage } from "@t3tools/client-runtime/state/attachments";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type ChatAttachment,
-  type EnvironmentId,
-  type OpenBotBot,
-  type OpenBotChannelSummary,
-  type OpenBotChannelTask,
-  type OpenBotChannelTaskAction,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type {
+  OpenBotChannelSummary,
+  OpenBotChannelTask,
+  OpenBotChannelTaskAction,
+} from "@t3tools/contracts/openbotChannels";
 import { channelTaskInstructionPreview } from "@t3tools/shared/openbotChannelPresentation";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { type M, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertCircleIcon,
@@ -61,7 +63,7 @@ import { formatEnvironmentQueryError } from "../../state/query";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { AgentTasksPanel } from "../channels/AgentTasksPanel";
 import { botLook, MemberAvatar } from "../channels/ChannelAvatar";
 import { StagedAttachmentList } from "../channels/ChannelComposer";
@@ -1642,7 +1644,7 @@ function EnvironmentTasksPanel({
                         {item.updatedAt ? (
                           <>
                             <span aria-hidden>·</span>
-                            <span>{formatRelativeTimeLabel(item.updatedAt, undefined, m)}</span>
+                            <span>{formatRelativeTimeLabel(item.updatedAt, m)}</span>
                           </>
                         ) : null}
                       </div>

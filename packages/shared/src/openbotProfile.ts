@@ -2,7 +2,7 @@ import type {
   OpenBotBot,
   OpenBotGenerateProfileInput,
   OpenBotProfileDraft,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
 
 export type ProfileAppearance = Pick<OpenBotProfileDraft, "avatarSeed" | "avatarHue">;
 

@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_CHANNEL_MEMORY_MAX_LENGTH,
-  type EnvironmentId,
   type OpenBotChannel,
   type OpenBotChannelMemory,
   type OpenBotChannelMemoryInput,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotChannels";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, Var } from "gt-react";
 import { ChevronRightIcon, PencilIcon, SearchIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";

@@ -1,15 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
   OPENBOT_ROUTINE_INSTRUCTION_MAX_LENGTH,
   OPENBOT_ROUTINE_NAME_MAX_LENGTH,
-  type EnvironmentId,
-  type OpenBotBot,
   type OpenBotChannelSummary,
   type OpenBotRoutineCalendar,
   type OpenBotRoutineSchedule,
   type OpenBotRoutineTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import {
   calendarEntries,
   calendarLabels as labels,
@@ -23,7 +23,7 @@ import {
 import { routineScheduleSummary } from "@t3tools/shared/openbotRoutineSchedule";
 import type { WorkflowCommand } from "@t3tools/shared/openbotWorkflowDraft";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { Plural, T, useGT, useLocale, useMessages, Var } from "gt-react";
 import {
   CalendarClockIcon,

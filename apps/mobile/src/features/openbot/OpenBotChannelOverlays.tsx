@@ -1,14 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotChannelMessage,
   OpenBotChannelTask,
   OpenBotChannelTaskWait,
   OpenBotChannelWorkStep,
+} from "@t3tools/contracts/openbotChannels";
+import type {
   OpenBotQueueAction,
   OpenBotQueueItem,
   OpenBotSideQuestionTurn,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotRuntime";
 import * as SecureStore from "expo-secure-store";
 import { msg, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";

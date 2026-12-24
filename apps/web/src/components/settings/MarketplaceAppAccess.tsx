@@ -1,14 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
   DEFAULT_OPENBOT_MCP_SERVER_ACCESS,
   OPENBOT_MCP_SERVER_ACCESS_LEVELS,
   openbotMcpServerAccessRank,
-  type EnvironmentId,
-  type OpenBotBot,
   type OpenBotMcpServerAccess,
   type OpenBotMcpServerAccessLevel,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotMcpAccess";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { SearchIcon, ShieldCheckIcon, UsersRoundIcon } from "lucide-react";
 import { useState } from "react";

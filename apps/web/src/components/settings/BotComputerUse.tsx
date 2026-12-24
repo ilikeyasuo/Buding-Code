@@ -1,13 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import {
-  type EnvironmentId,
-  type OpenBotMacAutomationApp,
-  type OpenBotMacAutomationPermissionResult,
-  type OpenBotMacAutomationPermissionStatus,
-  type OpenBotMacAutomationPermissionTarget,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OpenBotMacAutomationApp,
+  OpenBotMacAutomationPermissionResult,
+  OpenBotMacAutomationPermissionStatus,
+  OpenBotMacAutomationPermissionTarget,
+} from "@t3tools/contracts/openbotComputerUse";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,

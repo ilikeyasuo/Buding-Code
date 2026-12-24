@@ -1,12 +1,9 @@
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom } from "effect/reactivity";
-import {
-  EnvironmentId,
-  type OpenBotBot,
-  type OpenBotBotMemories,
-  ProjectId,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot, OpenBotBotMemories } from "@t3tools/contracts/openbot";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 

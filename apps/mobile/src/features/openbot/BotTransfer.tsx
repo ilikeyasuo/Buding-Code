@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_TRANSFER_PART_BYTES,
-  type EnvironmentId,
   type OpenBotTransferAgentSummary,
   type OpenBotTransferPreviewAgent,
   type OpenBotTransferPreviewChannel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotTransfer";
 import * as DocumentPicker from "expo-document-picker";
 import { File, FileMode, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";

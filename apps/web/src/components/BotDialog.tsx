@@ -5,8 +5,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   OPENBOT_BOT_NAME_MAX_LENGTH,
   OPENBOT_BOT_TITLE_MAX_LENGTH,
   OPENBOT_INSTRUCTIONS_MAX_LENGTH,
@@ -16,8 +16,8 @@ import {
   type OpenBotInstructions,
   type OpenBotProfileDraft,
   type OpenBotRunSettings,
-  type OpenBotSettingLinkId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
+import type { OpenBotSettingLinkId } from "@t3tools/contracts/openbotSettingLinks";
 import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
 import {
   profileAppearance,
@@ -26,7 +26,7 @@ import {
   type ProfileAppearance,
 } from "@t3tools/shared/openbotProfile";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getMessages, msg, T, useGT, useMessages, Var } from "gt-react";
 import { BotIcon, BrainIcon, Share2Icon, StoreIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";

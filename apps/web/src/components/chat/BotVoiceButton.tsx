@@ -13,30 +13,29 @@ import type {
   EnvironmentThreadStructure,
   ThreadStructure,
 } from "@t3tools/client-runtime/state/shell";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ModelSelection,
-  type OpenBotAgentExtrasSnapshot,
-  type OpenBotGeminiLiveLine,
-  type OpenBotGeminiLiveSession,
-  type ProjectId,
-  type ProviderInstanceId,
-  type RuntimeMode,
-  type ScopedThreadRef,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CommandId, type EnvironmentId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OpenBotAgentExtrasSnapshot,
+  OpenBotGeminiLiveLine,
+  OpenBotGeminiLiveSession,
+} from "@t3tools/contracts/openbotAgentExtras";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages } from "gt-react";
 import { AudioLinesIcon, CircleStopIcon, MicIcon, MicOffIcon, PhoneOffIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { finalizePromotedDraftThreadByRef } from "../../composerDraftStore";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { newMessageId } from "../../lib/utils";
+import { newMessageId, randomUUID } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { chooseRecordingMicrophone } from "../../speech/browserMicrophones";
 import {
@@ -51,6 +50,7 @@ import { createWebLiveVoice } from "../../speech/webLiveVoice";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { waitForThreadShell } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import {
@@ -120,7 +120,7 @@ export function BotVoiceButton({
   const openBotEnvironments = useOpenBotEnvironments();
   const settings = useClientSettings((value) => value.readAloud);
   const audio = useAudioChoice();
-  const create = useOrchestrationCommand(threadEnvironment.create);
+  const dispatchCommand = useOrchestrationCommand(orchestrationEnvironment.v2.dispatchCommand);
   const [mode, setMode] = useState<CallMode | null>(() =>
     starting?.scope == scopeOf(target) ? starting.mode : null,
   );
@@ -143,9 +143,13 @@ export function BotVoiceButton({
       followDictatedBotReply(target.thread, null);
       if (target.draft) {
         setPreparing(true);
-        const created = await create({
+        const created = await dispatchCommand({
           environmentId,
           input: {
+            type: "thread.create",
+            commandId: CommandId.make(randomUUID()),
+            createdBy: "user",
+            creationSource: "web",
             threadId: target.thread.threadId,
             projectId: target.projectId,
             title: gt`Voice conversation`,

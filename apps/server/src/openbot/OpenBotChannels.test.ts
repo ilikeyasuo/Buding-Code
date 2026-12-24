@@ -2,22 +2,18 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Sign the raw request independently of the receiver.
 import * as NodeCrypto from "node:crypto";
 import { layerBotWebhookRoute } from "./webhookRoute.ts";
-import { FetchHttpClient, HttpClient, HttpBody, HttpRouter } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
 import { automationRoot } from "@t3tools/openbot-vendor";
 import * as Layer from "effect/Layer";
 import { describe, expect, it } from "@effect/vitest";
-import {
-  MessageId,
-  type OrchestrationV2TurnItem,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  TurnItemId,
-  type ServerProvider,
-  type OpenBotWebhookInput,
-} from "@t3tools/contracts";
+import { MessageId, ProjectId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotWebhookInput } from "@t3tools/contracts/openbotChannels";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";

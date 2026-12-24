@@ -2,7 +2,7 @@ import type {
   OpenBotHealthReadSpec,
   OpenBotHealthWriteSpec,
   OpenBotMobileLocationPayload,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotMobileBridge";
 import { msg } from "gt-i18n";
 
 import { m } from "../../i18n/messages.ts";

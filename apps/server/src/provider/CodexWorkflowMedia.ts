@@ -1,4 +1,5 @@
-import type { CodexSettings, ProviderSetupError } from "@t3tools/contracts";
+import type { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { CodexSettings } from "@t3tools/contracts/settings";
 import type { ProviderWorkflowMedia } from "@t3tools/provider-core/server/driver";
 import { redactSecrets } from "@t3tools/openbot-vendor";
 import * as Deferred from "effect/Deferred";
@@ -13,10 +14,7 @@ import { withCodexAppServerClient } from "./CodexProvider.ts";
 import { NO_AGENTS, TOOLLESS_FEATURES } from "./CodexToolless.ts";
 
 type Request = Parameters<ProviderWorkflowMedia["generate"]>[0];
-type Image = Extract<
-  CodexSchema.V2ItemCompletedNotification__ThreadItem,
-  { type: "imageGeneration" }
->;
+type Image = Extract<CodexSchema.V2ThreadItem, { type: "imageGeneration" }>;
 const Thread = Schema.Struct({ thread: Schema.Struct({ id: Schema.String }) });
 const Config = Schema.Struct({
   config: Schema.Struct({

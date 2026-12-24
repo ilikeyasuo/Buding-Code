@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, OpenBotContextAction, OpenBotContextResult } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotContextAction, OpenBotContextResult } from "@t3tools/contracts/openbotRuntime";
 import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
 import { useEffect, useState } from "react";

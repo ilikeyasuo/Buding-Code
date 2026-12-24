@@ -3,7 +3,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { openBotChatMove, openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
-import type { ContextMenuItem } from "@t3tools/contracts";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import { useGT } from "gt-react";
 import { pinForHost, useBotsSidebarStore } from "./botsSidebarStore";
 

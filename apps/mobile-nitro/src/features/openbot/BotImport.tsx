@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { AuthProvidersManageScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { BotImportSession, type OpenBotArchive } from "@t3tools/shared/openbotImport";
 import { T3UIKit } from "app-t3uikit";
 import { msg } from "gt-i18n";

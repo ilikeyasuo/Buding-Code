@@ -5,9 +5,8 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { OPENBOT_LOCAL_MEMBER_ID, OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
-  OPENBOT_LOCAL_MEMBER_ID,
-  OpenBotChannelError,
   type OpenBotClientActivityRecord,
   type OpenBotComputerUseAction,
   type OpenBotComputerUsePermission,
@@ -23,7 +22,7 @@ import {
   type OpenBotMouseButton,
   type OpenBotScreenCaptureRegion,
   type OpenBotScreenCaptureTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotComputerUse";
 import type {
   ComputerUseImage,
   RemoteComputerUseDriver,

@@ -2,28 +2,25 @@ import { useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
 import { deriveThreadQueueWorkflowState } from "@t3tools/client-runtime/state/thread-workflows";
+import { AuthOrchestrationOperateScope, AuthPreviewOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { DesktopBotDisplay, PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotChannelSummary } from "@t3tools/contracts/openbotChannels";
 import {
-  AuthOrchestrationOperateScope,
-  AuthPreviewOperateScope,
-  INCOGNITO_BROWSER_PROFILE_ID,
   PreviewTeachResult,
-  type DesktopBotDisplay,
-  type EnvironmentId,
-  type OpenBotBot,
-  type OpenBotChannelSummary,
-  type PreviewAnnotationPayload,
   type PreviewSessionSnapshot,
   type PreviewTakeover,
   type PreviewTeachCommand,
   type PreviewTeachStep,
-  type RunId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/preview";
 import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@t3tools/shared/preview";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, Var } from "gt-react";
 import {
   AppWindowIcon,

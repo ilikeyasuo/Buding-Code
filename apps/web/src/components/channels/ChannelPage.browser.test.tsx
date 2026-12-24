@@ -1,15 +1,14 @@
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  EnvironmentId,
   OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
   type OpenBotChannelTask,
-  type OpenBotBot,
   type OpenBotChannelMessage,
   type OpenBotChannelPage,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
@@ -27,7 +26,7 @@ import { clearChannelMessageJump, peekChannelMessageJump } from "./channelMessag
 import { closeChannelSettings } from "./channelSettingsStore";
 import { resolveAssistantCitationRange } from "../../lib/assistantTextSelection";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
-import { MessageId } from "@t3tools/contracts";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
 
 const laptop = EnvironmentId.make("laptop");
 const bot = (id: string, name: string): OpenBotBot => ({

@@ -1,4 +1,5 @@
-import { OpenBotChannelError, type OpenBotMessagingPlatform } from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
+import type { OpenBotMessagingPlatform } from "@t3tools/contracts/openbotIntegrations";
 import type { MessagingPostFailure, OpenBotDatabase } from "@t3tools/openbot-vendor";
 import { WhatsAppPostNeedsConfirmation } from "@t3tools/openbot-vendor/whatsapp";
 import * as Cause from "effect/Cause";

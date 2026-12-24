@@ -4,14 +4,14 @@ import {
   getFilesystemBrowsePath,
 } from "@t3tools/client-runtime/state/filesystem";
 import { appendBrowsePathSegment } from "@t3tools/client-runtime/state/projects";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   openBotFolderOwner,
-  type EnvironmentId,
   type OpenBotFolderOwner,
   type OpenBotChannelFolderChange,
   type OpenBotChannelFolderList,
   type OpenBotChannelFolderInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { T, useGT, Var } from "gt-react";
 import { ChevronRightIcon, FolderIcon, FolderOpenIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useId, useState } from "react";

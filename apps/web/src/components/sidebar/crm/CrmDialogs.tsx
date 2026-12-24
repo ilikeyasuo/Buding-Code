@@ -1,11 +1,11 @@
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import type {
-  OpenBotBot,
   OpenBotCrmCustomer,
   OpenBotCrmEvery,
   OpenBotCrmMethod,
   OpenBotCrmOverview,
   OpenBotCrmPayment,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotCrm";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { PlusIcon, XIcon } from "lucide-react";
 import { useState } from "react";

@@ -3,28 +3,34 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {
-  globalIdleCompaction,
-  OPENBOT_AVATAR_HUES,
-  OPENBOT_LOCAL_MEMBER_ID,
-  OPENBOT_MEMORY_REVIEW_INTERVALS,
-  OPENBOT_SKILL_LEARNING_MODES,
-  OPENBOT_TRANSFER_PART_BYTES,
-  OpenBotBotError,
-  ProviderInstanceId,
   suggestMcpServerName,
   type McpServerConfig,
   type McpServerTransport,
-  type ModelSelection,
+} from "@t3tools/contracts/agentTools";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  OPENBOT_AVATAR_HUES,
+  OpenBotBotError,
   type OpenBotAvatarHue,
   type OpenBotBackupModels,
   type OpenBotBotCreateInput,
   type OpenBotInstructionsSaveInput,
+} from "@t3tools/contracts/openbot";
+import { OPENBOT_LOCAL_MEMBER_ID } from "@t3tools/contracts/openbotChannels";
+import {
+  OPENBOT_TRANSFER_PART_BYTES,
   type OpenBotTransferAction,
   type OpenBotTransferAgentSummary,
   type OpenBotTransferPreviewAgent,
   type OpenBotTransferPreviewChannel,
   type OpenBotTransferResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotTransfer";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  globalIdleCompaction,
+  OPENBOT_MEMORY_REVIEW_INTERVALS,
+  OPENBOT_SKILL_LEARNING_MODES,
+} from "@t3tools/contracts/settings";
 import {
   type AgentRoutineStore,
   type AttachmentSummary,
@@ -51,7 +57,9 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
-import { FetchHttpClient, HttpBody, HttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";

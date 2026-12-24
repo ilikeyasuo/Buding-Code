@@ -1,11 +1,10 @@
-import {
-  MessageId,
-  OpenBotChannelError,
-  type OpenBotChatRef,
-  type OpenBotMessageChange,
-  type OpenBotMessageState,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OpenBotChatRef,
+  OpenBotMessageChange,
+  OpenBotMessageState,
+} from "@t3tools/contracts/openbot";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   isMessageReaction,
   MESSAGE_PIN_TEXT_LIMIT,

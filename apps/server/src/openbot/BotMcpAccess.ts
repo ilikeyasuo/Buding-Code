@@ -2,7 +2,7 @@
 import * as NodeHttp from "node:http";
 import type { AppendAuditInput } from "./BotAdminPolicies.ts";
 import * as NodeNet from "node:net";
-import { OpenBotChannelError } from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   digest,
   McpAccess,
@@ -46,7 +46,7 @@ import {
   type OpenBotMcpServerAccessLevel,
   type OpenBotMcpServerAccessSnapshot,
   OpenBotMcpServerLink,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotMcpAccess";
 
 export interface BotMcpAccessMember {
   readonly id: string;

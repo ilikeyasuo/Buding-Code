@@ -7,16 +7,16 @@ import {
   hostFolderTarget,
 } from "@t3tools/client-runtime/state/filesystem";
 import { ensureBrowseDirectoryPath } from "@t3tools/client-runtime/state/projects";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthFilesystemReadScope,
   openBotFolderOwner,
-  type EnvironmentId,
   type OpenBotFolderOwner,
   type OpenBotChannelFolderChange,
   type OpenBotChannelFolderList,
   type OpenBotChannelFolderInput,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotChannels";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { Text, TextInput, View } from "nitro-ui-renderer";

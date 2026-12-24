@@ -5,15 +5,15 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_ADMIN_POLICY_LIMITS,
-  type EnvironmentId,
   type OpenBotAdminPoliciesSnapshot,
   type OpenBotAgentPolicyOverrides,
   type OpenBotNotificationRule,
   type OpenBotServerAuditEntry,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotAdminPolicies";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   BellIcon,

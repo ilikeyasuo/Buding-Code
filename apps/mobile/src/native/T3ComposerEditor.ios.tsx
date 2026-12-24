@@ -1,5 +1,5 @@
 import { PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES } from "@t3tools/client-runtime/text-paste";
-import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import {
   collectComposerInlineTokens,
   type ComposerInlineToken,
@@ -223,7 +223,7 @@ export function ComposerEditor({
           token.type === "mention" ? token.value : contextRecordFileName(record),
         );
         return {
-          type: token.type === "citation" ? "context" : token.type,
+          type: token.type === "citation" || token.type === "secret" ? "context" : token.type,
           source: token.source,
           start: token.start,
           end: token.end,
@@ -239,7 +239,7 @@ export function ComposerEditor({
                 ? model.label
                 : token.type === "context"
                   ? contextChipLabel(token.label, record !== undefined, messages)
-                  : token.type === "citation"
+                  : token.type === "citation" || token.type === "secret"
                     ? token.value
                     : fileDisplayName(token.value),
           detail: token.type === "context" ? composerChipSizeSuffix(record, messages, locale) : "",

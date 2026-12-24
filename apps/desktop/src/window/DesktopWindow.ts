@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -12,11 +13,9 @@ import * as Semaphore from "effect/Semaphore";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
-import {
-  type DatabaseMigrationProgress,
-  type DesktopSnapShotEvent,
-  DEFAULT_CLIENT_SETTINGS,
-} from "@t3tools/contracts";
+import type { DesktopSnapShotEvent } from "@t3tools/contracts/ipc";
+import type { DatabaseMigrationProgress } from "@t3tools/contracts/server";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
 import { activateX11Panel } from "../app/BotPanelPlatform.ts";
@@ -40,6 +39,7 @@ import {
   TRACKPAD_SCROLL_BEGIN_CHANNEL,
   TRACKPAD_SCROLL_END_CHANNEL,
   WINDOW_FULLSCREEN_STATE_CHANNEL,
+  WINDOW_HIDDEN_STATE_CHANNEL,
 } from "../ipc/channels.ts";
 import {
   PASSKEY_BRIDGE_ARGUMENT,
@@ -53,7 +53,9 @@ import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
+import * as WslImagePaste from "./WslImagePaste.ts";
 import { makeAltMenuTap } from "./AltMenuTap.ts";
+import { watchMacKeyHold } from "./MacKeyHold.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { clearWindowsNotifications } from "./WindowsNotificationHistory.ts";
 import {
@@ -81,6 +83,8 @@ import {
   isBackgroundTrayWorkActive,
   updateActiveBackgroundTrayHiddenWhileWorking,
 } from "./BackgroundTray.ts";
+import { renderHtml } from "../DesktopHtml.ts";
+import connectingTemplate from "./connecting.html?raw";
 
 const WINDOWS_TITLEBAR_HEIGHT = 40;
 
@@ -293,6 +297,11 @@ function windowBoundsEqual(
   );
 }
 
+type WindowState = {
+  readonly bounds: DesktopAppSettings.DesktopWindowBounds;
+  readonly isMaximized: boolean;
+};
+
 export function resolveInitialMainWindowBounds(
   persistedBounds: DesktopAppSettings.DesktopWindowBounds | null,
   displays: readonly DisplayBounds[],
@@ -306,6 +315,86 @@ export function resolveInitialMainWindowBounds(
   return DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE;
 }
 
+function restoredOnAnotherDisplay(
+  previousBounds: DisplayBounds,
+  currentBounds: DisplayBounds,
+  displays: readonly DisplayBounds[],
+): boolean {
+  const previousDisplay = displayMatching(previousBounds, displays);
+  return (
+    previousDisplay !== undefined &&
+    windowFitsWithinDisplay(previousBounds, previousDisplay) &&
+    displayMatching(currentBounds, displays) !== previousDisplay
+  );
+}
+
+// Remembers the last state seen while the window was not minimized.
+function makeWindowStateReader(
+  window: Electron.BrowserWindow,
+  initialState: WindowState | null,
+): () => WindowState | null {
+  let lastState = initialState;
+  return () => {
+    if (window.isDestroyed()) {
+      return null;
+    }
+    // Minimized windows report stale state on some platforms (macOS: not maximized, the
+    // pre-move normal frame; Windows: -32000), so they keep the state seen before minimizing.
+    if (window.isMinimized()) {
+      return lastState;
+    }
+    const isMaximized = window.isMaximized();
+    const bounds =
+      window.isFullScreen() || isMaximized
+        ? normalBoundsOnWindowDisplay(
+            window.getNormalBounds(),
+            window.getBounds(),
+            readDisplayBoundsOrEmpty(),
+          )
+        : window.getBounds();
+    const normalizedBounds = DesktopAppSettings.normalizeMainWindowBounds({
+      x: Math.round(bounds.x),
+      y: Math.round(bounds.y),
+      width: Math.round(bounds.width),
+      height: Math.round(bounds.height),
+    });
+    lastState = normalizedBounds === null ? null : { bounds: normalizedBounds, isMaximized };
+    return lastState;
+  };
+}
+
+// Windows can restore a hidden-titlebar window onto the primary display, and emits move there
+// before restore, so the state to return to is captured at minimize.
+function returnToDisplayAfterRestore(
+  window: Electron.BrowserWindow,
+  readState: () => WindowState | null,
+): void {
+  let minimizedState: WindowState | null = null;
+  const returnToDisplay = () => {
+    const previous = minimizedState;
+    minimizedState = null;
+    if (
+      previous === null ||
+      window.isDestroyed() ||
+      window.isMinimized() ||
+      window.isFullScreen() ||
+      !restoredOnAnotherDisplay(previous.bounds, window.getBounds(), readDisplayBoundsOrEmpty())
+    ) {
+      return;
+    }
+    if (window.isMaximized()) window.unmaximize();
+    window.setBounds(previous.bounds);
+    if (previous.isMaximized) window.maximize();
+  };
+  window.on("minimize", () => {
+    minimizedState = readState();
+  });
+  window.on("restore", () => {
+    // Electron drops setBounds on a maximized window while it is still emitting restore.
+    setImmediate(returnToDisplay);
+  });
+}
+
 function buildConnectingSplashDataUrl(
   shouldUseDarkColors: boolean,
   progress: DatabaseMigrationProgress | null,
@@ -317,7 +406,7 @@ function buildConnectingSplashDataUrl(
   const message = progress
     ? `Finishing update · step ${progress.current} of ${progress.total}<br><span${progress.long ? "" : ' style="visibility:hidden"'}>This step can take a while.</span>`
     : "Connecting to WSL…";
-  const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>html,body{margin:0;height:100%}body{background:${background};color:${label};font-family:system-ui,-apple-system,'Segoe UI',sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;-webkit-user-select:none;user-select:none;-webkit-app-region:drag}.spinner{width:26px;height:26px;border:3px solid ${track};border-top-color:${accent};border-radius:50%;animation:spin .8s linear infinite}.label{font-size:13px;text-align:center;line-height:1.5}@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><div class="spinner"></div><div class="label">${message}</div></body></html>`;
+  const html = renderHtml(connectingTemplate, { background, label, accent, track, message });
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
@@ -437,6 +526,8 @@ function bindFirstRevealTrigger(
 /** @public */
 export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const env = yield* HostProcess.Environment;
+  const isWsl = environment.platform === "linux" && (env.WSL_DISTRO_NAME || env.WSL_INTEROP);
   const desktopState = yield* DesktopState.DesktopState;
   const assets = yield* DesktopAssets.DesktopAssets;
   const electronMenu = yield* ElectronMenu.ElectronMenu;
@@ -606,6 +697,7 @@ export const make = Effect.gen(function* () {
     }
 
     holdBackgroundThrottlingOff(window.webContents, "startup", true);
+    if (isWsl) WslImagePaste.trackWslImagePaste(window.webContents);
     pendingMainReveals.set(window, Effect.void);
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {
@@ -632,38 +724,12 @@ export const make = Effect.gen(function* () {
     let boundsPersistFiber: Fiber.Fiber<void, never> | undefined;
     let pendingBoundsPersistFiber: Fiber.Fiber<void, never> | undefined;
     let boundsPersistenceEnabled = persistedBounds === null || restoredPersistedBounds;
-    let lastPersistableState: {
-      readonly bounds: DesktopAppSettings.DesktopWindowBounds;
-      readonly isMaximized: boolean;
-    } | null = null;
-    const readPersistableState = () => {
-      if (window.isDestroyed()) {
-        return null;
-      }
-      // Minimized windows report stale state on some platforms (macOS: not maximized, the
-      // pre-move normal frame; Windows: -32000), so they keep the state seen before minimizing.
-      if (window.isMinimized()) {
-        return lastPersistableState;
-      }
-      const isMaximized = window.isMaximized();
-      const bounds =
-        window.isFullScreen() || isMaximized
-          ? normalBoundsOnWindowDisplay(
-              window.getNormalBounds(),
-              window.getBounds(),
-              readDisplayBoundsOrEmpty(),
-            )
-          : window.getBounds();
-      const persistableBounds = DesktopAppSettings.normalizeMainWindowBounds({
-        x: Math.round(bounds.x),
-        y: Math.round(bounds.y),
-        width: Math.round(bounds.width),
-        height: Math.round(bounds.height),
-      });
-      lastPersistableState =
-        persistableBounds === null ? null : { bounds: persistableBounds, isMaximized };
-      return lastPersistableState;
-    };
+    const readPersistableState = makeWindowStateReader(
+      window,
+      restoredPersistedBounds
+        ? { bounds: persistedBounds, isMaximized: persistedSettings.mainWindowMaximized }
+        : null,
+    );
     const fallbackWindowBounds = boundsPersistenceEnabled
       ? null
       : (readPersistableState()?.bounds ?? null);
@@ -987,6 +1053,7 @@ export const make = Effect.gen(function* () {
             }),
           ),
         ),
+      watchKeyHold: environment.platform === "darwin" ? watchMacKeyHold : undefined,
       notify: (hint) => {
         if (!window.isDestroyed()) {
           window.webContents.send(QUIT_SHORTCUT_CHANNEL, hint);
@@ -1008,6 +1075,7 @@ export const make = Effect.gen(function* () {
       // A focused pop-out must not let the quit shortcut skip its confirmation.
       popout.webContents.on("before-input-event", quitShortcutHandler);
       popout.on("blur", quitShortcutHandler.handleBlur);
+      if (isWsl) WslImagePaste.trackWslImagePaste(popout.webContents);
       // The document must stay the empty one the app draws into.
       popout.webContents.on("will-navigate", (event, url) => {
         event.preventDefault();
@@ -1046,6 +1114,15 @@ export const make = Effect.gen(function* () {
             window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, false, frameName);
           }
         });
+      }
+      if (environment.platform === "win32") {
+        const readPopoutState = makeWindowStateReader(popout, null);
+        readPopoutState();
+        popout.on("resize", readPopoutState);
+        popout.on("move", readPopoutState);
+        popout.on("maximize", readPopoutState);
+        popout.on("unmaximize", readPopoutState);
+        returnToDisplayAfterRestore(popout, readPopoutState);
       }
       popout.once("closed", () => {
         threadPopouts.delete(frameName);
@@ -1148,6 +1225,21 @@ export const make = Effect.gen(function* () {
     window.on("close", () => {
       runFork(flushBoundsPersist);
     });
+    // While a pop-out holds throttling off, this page reads as visible even when minimized or hidden.
+    const sendHiddenState = () => {
+      if (window.isDestroyed()) return;
+      window.webContents.send(
+        WINDOW_HIDDEN_STATE_CHANNEL,
+        window.isMinimized() || !window.isVisible(),
+      );
+    };
+    window.on("minimize", sendHiddenState);
+    window.on("restore", sendHiddenState);
+    if (environment.platform === "win32") {
+      returnToDisplayAfterRestore(window, readPersistableState);
+    }
+    window.on("hide", sendHiddenState);
+    window.on("show", sendHiddenState);
 
     if (environment.platform === "win32") {
       // WM_ENDSESSION (0x0016): Windows notifies whether OS shutdown actually proceeds (wParam != 0) or was cancelled (wParam == 0).

@@ -1,17 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type OpenBotBot,
-  type OpenBotChannelRetry,
-  type OpenBotChannelTask,
-  type OpenBotChannelThread,
-  type ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type {
+  OpenBotChannelRetry,
+  OpenBotChannelTask,
+  OpenBotChannelThread,
+} from "@t3tools/contracts/openbotChannels";
 import { channelTaskInlineInstruction } from "@t3tools/shared/openbotChannelPresentation";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { useEffect, useMemo, useState } from "react";
 import { Text, View } from "nitro-ui-renderer";

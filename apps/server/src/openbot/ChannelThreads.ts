@@ -5,21 +5,16 @@ import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
+import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts/assistantCitations";
+import { CommandId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OPENBOT_ID_PREFIX, isOpenBotWorkThreadId } from "@t3tools/contracts/openbot";
 import {
-  type ChatAttachment,
-  ASSISTANT_CITATION_MAX_TEXT_LENGTH,
-  CommandId,
   IDLE_COMPACTION_TEXT,
-  MessageId,
-  type ModelSelection,
-  OPENBOT_ID_PREFIX,
-  isOpenBotWorkThreadId,
   type OrchestrationV2TurnItem,
-  ProjectId,
-  type PreviewTakeover,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { PreviewTakeover } from "@t3tools/contracts/preview";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";

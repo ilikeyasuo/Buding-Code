@@ -1,21 +1,23 @@
 import { useAtomValue } from "@effect/atom-react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import type {
-  DesktopBridge,
-  EnvironmentId,
   OpenBotClientComputerCommand,
   OpenBotClientComputerCommandResult,
   OpenBotClientComputerDisplay,
   OpenBotClientComputerFailureCode,
   OpenBotClientComputerPendingCommand,
+} from "@t3tools/contracts/openbotClientComputer";
+import type {
   OpenBotComputerUseAction,
   OpenBotComputerUseResult,
   OpenBotMacAutomationApp,
   OpenBotMacAutomationOperation,
   OpenBotMouseButton,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotComputerUse";
 import * as Cause from "effect/Cause";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, Var } from "gt-react";
 import { ShieldAlertIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef } from "react";

@@ -1,10 +1,10 @@
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
   OPENBOT_MARKET_CATEGORIES,
-  type ModelSelection,
-  type OpenBotBot,
   type OpenBotMarketplaceInput as Command,
   type OpenBotMarketplaceResult as Result,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotMarketplace";
 import { msg, type M } from "gt-i18n";
 import { openBotMarketLink, type OpenBotMarketLink } from "./openbotLinks.ts";
 import { routineScheduleSummary } from "./openbotRoutineSchedule.ts";

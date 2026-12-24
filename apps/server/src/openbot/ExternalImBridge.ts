@@ -1,4 +1,7 @@
-import type { OpenBotMessagingStatusKey, OpenBotMessagingStatusTexts } from "@t3tools/contracts";
+import type {
+  OpenBotMessagingStatusKey,
+  OpenBotMessagingStatusTexts,
+} from "@t3tools/contracts/openbotIntegrations";
 import type { OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";

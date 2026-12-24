@@ -1,17 +1,17 @@
 // oxlint-disable effecttsgo/node-builtin-import -- SHA-256 content deduplication for saved email attachments uses node:crypto.
 import * as NodeCrypto from "node:crypto";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  OpenBotChannelError,
-  type OpenBotEmailAction,
-  type OpenBotEmailAttachmentUpload,
-  type OpenBotEmailMessageRef,
-  type OpenBotEmailPendingConfirmation,
-  type OpenBotEmailResult,
-  type OpenBotEmailSendConfirmationDecision,
-  type OpenBotEmailSendMode,
-  type OpenBotEmailSnapshot,
-} from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotEmailAction,
+  OpenBotEmailAttachmentUpload,
+  OpenBotEmailMessageRef,
+  OpenBotEmailPendingConfirmation,
+  OpenBotEmailResult,
+  OpenBotEmailSendConfirmationDecision,
+  OpenBotEmailSendMode,
+  OpenBotEmailSnapshot,
+} from "@t3tools/contracts/openbotEmail";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
   type EmailAccountPatch,
   EmailError,

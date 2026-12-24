@@ -1,4 +1,4 @@
-import type { UsageMachineMetrics } from "@t3tools/contracts";
+import type { UsageMachineMetrics } from "@t3tools/contracts/usage";
 import { formatCount, formatPercent } from "@t3tools/shared/usageFormat";
 import type { EnvironmentMachineMetrics } from "@t3tools/shared/usageMerge";
 import { T, useGT, useLocale, Var, plural, part } from "gt-react";

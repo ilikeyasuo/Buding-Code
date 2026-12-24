@@ -1,9 +1,9 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
   OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
-  type EnvironmentId,
-  type OpenBotBot,
   type OpenBotChannelSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { editOpenBotMentionDraft } from "@t3tools/shared/openbotMentionDraft";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";

@@ -1,4 +1,5 @@
-import { type AssistantCitation, type EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 export {
   channelMessageCopyText,

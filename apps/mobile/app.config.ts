@@ -274,7 +274,7 @@ const config: ExpoConfig = {
   platforms: ["ios", "android"],
   // Self-built copies installed next to the official app need their own scheme.
   scheme: repoEnv.T3CODE_MOBILE_SCHEME?.trim() || variant.scheme,
-  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.2",
+  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.3",
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
     policy: runtimeVersionPolicy,
@@ -305,7 +305,7 @@ const config: ExpoConfig = {
       `applinks:${HOSTED_APP_HOST}`,
     ],
     entitlements: {
-      "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
+      "keychain-access-groups": [`$(AppIdentifierPrefix)${iosBundleIdentifier}`],
       "com.apple.developer.healthkit": true,
     },
     infoPlist: {
@@ -555,6 +555,7 @@ const config: ExpoConfig = {
       : []),
     "./plugins/with-wear-app",
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
+    "./plugins/withAndroidOptionalHardwareFeatures.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",

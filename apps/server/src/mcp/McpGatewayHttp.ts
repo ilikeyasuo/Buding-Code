@@ -1,8 +1,7 @@
-// /mcp/up/<name>: a verbatim relay to the upstream a session was routed to (McpGateway).
-// Only the bytes pass through, never T3's schemas, so foreign payloads and SSE reach the agent
-// as the upstream sent them. The session's T3 bearer stops here; the upstream's own token is
-// added here and goes nowhere else.
-import { mcpServerVariableRecord, type ThreadId } from "@t3tools/contracts";
+// HTTP routes relay bytes verbatim and add the upstream token on the last hop.
+// Claude command routes use the same session check before bridging JSON-RPC to stdio.
+import { mcpServerVariableRecord } from "@t3tools/contracts/agentTools";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { redactSecrets } from "@t3tools/openbot-vendor";
 import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
 import * as Context from "effect/Context";
@@ -11,14 +10,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientRequest,
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -780,7 +777,7 @@ const makeHandler = Effect.gen(function* () {
    * recorded when a session is prepared; settings or the thread's switches may have changed since.
    */
   const stillAllowed = Effect.fn("McpGatewayHttp.stillAllowed")(
-    function* (threadId: ThreadId, upstream: McpGateway.McpGatewayUpstream) {
+    function* (threadId: ThreadId, upstream: Parameters<typeof gatewayStillAllows>[2]) {
       return gatewayStillAllows(
         yield* settings.getSettings,
         yield* projections.getThreadShell(threadId),
@@ -828,7 +825,10 @@ const makeHandler = Effect.gen(function* () {
         },
       );
     }
-    const route = yield* gateway.upstream(scope, name);
+    const { threadId, providerSessionId } = scope.thread;
+    const route = name.startsWith("~")
+      ? (yield* gateway.stdio(threadId, providerSessionId))?.get(name)
+      : yield* gateway.upstream(scope, name);
     const fiberViewer = yield* ChannelViewer;
     const isBotAllowedForServer = (serverName: string) => {
       if (Option.isNone(openbotChannelsOpt)) return true;
@@ -840,7 +840,7 @@ const makeHandler = Effect.gen(function* () {
       ) {
         return false;
       }
-      const recordedViewer = threadMcpViewers.get(scope.thread.threadId);
+      const recordedViewer = threadMcpViewers.get(threadId);
       const isCustomViewer = (viewer: OpenBotViewer) =>
         !viewer.admin || viewer.id !== LOCAL_CHANNEL_VIEWER.id;
       const effectiveViewer = isCustomViewer(fiberViewer)
@@ -856,10 +856,13 @@ const makeHandler = Effect.gen(function* () {
       }
       return true;
     };
+    const routeTarget =
+      route === undefined ? undefined : "upstream" in route ? route.upstream : route;
     const allowed =
       route !== undefined &&
-      isBotAllowedForServer(route.upstream.name) &&
-      (yield* stillAllowed(scope.thread.threadId, route.upstream));
+      routeTarget !== undefined &&
+      isBotAllowedForServer(routeTarget.name) &&
+      (yield* stillAllowed(threadId, routeTarget));
     if (route === undefined || !allowed) {
       yield* Effect.logWarning("mcp-gateway.refused", {
         threadId: scope.thread.threadId,
@@ -868,12 +871,11 @@ const makeHandler = Effect.gen(function* () {
       });
       return HttpServerResponse.empty({ status: 404 });
     }
-    const { upstream } = route;
 
     // An upstream session belongs to the credential it was created for; an unknown one is
     // answered as expired, so the agent starts its own.
     const sessionId = request.headers[SESSION_HEADER];
-    if (sessionId !== undefined && !route.ownsSession(sessionId)) {
+    if (sessionId !== undefined && "ownsSession" in route && !route.ownsSession(sessionId)) {
       return HttpServerResponse.empty({ status: 404 });
     }
 
@@ -898,6 +900,18 @@ const makeHandler = Effect.gen(function* () {
     const call = approvalRelay !== undefined ? rawCall : null;
     const explainsRefusals = hidesForms && call === null && rawCall !== null;
 
+    if ("handle" in route) {
+      const current = yield* registry.resolve(bearer);
+      if (
+        current?.thread.threadId !== threadId ||
+        current.thread.providerSessionId !== providerSessionId ||
+        (yield* gateway.stdio(threadId, providerSessionId))?.get(name) !== route ||
+        !(yield* stillAllowed(threadId, route))
+      )
+        return HttpServerResponse.empty({ status: 404 });
+      return yield* route.handle(method, sessionId, body);
+    }
+    const { upstream } = route;
     const forwarded: Record<string, string> = {};
     for (const [header, value] of Object.entries(request.headers)) {
       if (value !== undefined && isForwardedRequestHeader(header)) forwarded[header] = value;
@@ -1218,10 +1232,7 @@ const layerPolicyWatch = Layer.effectDiscard(
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;
     const gateway = yield* McpGateway.McpGateway;
-    yield* settings.streamChanges.pipe(
-      Stream.runForEach(() => gateway.policyChanged),
-      Effect.forkScoped,
-    );
+    yield* settings.streamChanges.pipe(Stream.runForEach(gateway.policyChanged), Effect.forkScoped);
   }),
 );
 

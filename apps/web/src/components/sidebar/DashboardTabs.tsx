@@ -9,12 +9,12 @@ import {
 import { restrictToFirstScrollableAncestor, restrictToHorizontalAxis } from "@dnd-kit/modifiers";
 import { horizontalListSortingStrategy, SortableContext, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import {
   OpenBotDashboardPageIcon as OpenBotDashboardPageIconSchema,
-  type ContextMenuItem,
   type OpenBotDashboardPageIcon,
   type OpenBotDashboardPageSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotDashboardPages";
 import { T, useGT } from "gt-react";
 import {
   BarChart3Icon,

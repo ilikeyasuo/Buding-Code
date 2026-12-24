@@ -9,21 +9,21 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import type { AttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  MessageId,
-  OPENBOT_LIBRARY_LIMITS,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
-  type AttachmentCreateUploadUrlInput,
-  type EnvironmentId,
+} from "@t3tools/contracts/chatAttachment";
+import {
+  OPENBOT_LIBRARY_LIMITS,
   type OpenBotLibraryFilePreview,
   type OpenBotLibraryFileSource,
   type OpenBotLibrarySnapshot,
   type OpenBotLibraryStorageBreakdown,
-  type OpenBotSpreadsheetFile,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotLibrary";
+import type { OpenBotSpreadsheetFile } from "@t3tools/contracts/openbotSpreadsheet";
 import {
   filePreviewKind,
   officePreviewKind,
@@ -32,7 +32,8 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { AsyncResult, type AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { Plural, T, Var, part, plural, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,

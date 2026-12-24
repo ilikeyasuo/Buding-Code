@@ -79,7 +79,9 @@ export interface SelectableMarkdownTextProps {
   readonly models?: ReadonlyArray<SelectableMarkdownModel>;
   readonly preserveSoftBreaks?: boolean;
   readonly onLinkPress?: (href: string) => void;
-  readonly onGoToMessage?: (citation: import("@t3tools/contracts").AssistantCitation) => void;
+  readonly onGoToMessage?: (
+    citation: import("@t3tools/contracts/assistantCitations").AssistantCitation,
+  ) => void;
   readonly onCiteText?: (text: string) => void;
   readonly onCopyThought?: () => void;
   /** Adds Read from here to the selection menu; `start` is where it starts in its block. */
@@ -93,6 +95,7 @@ export interface SelectableMarkdownTextProps {
   readonly contextClipboardFragment?: string;
   readonly renderImage?: MarkdownImageRenderer;
   readonly fileEmbedLabel?: (href: string, standalone: boolean) => string | null;
+  readonly localFileLinks?: boolean;
   /** The host's `windowsDrivePaths` capability; `false` leaves inline `C:\x` as code. */
   readonly windowsDrivePaths?: boolean;
   readonly resolveImageSource?: MarkdownImageSourceResolver;

@@ -1,15 +1,14 @@
 // oxlint-disable effecttsgo/global-date -- Day separators group messages by the viewer's local calendar day.
+import { OPENBOT_BOT_NAME_MAX_LENGTH } from "@t3tools/contracts/openbot";
 import {
-  OPENBOT_BOT_NAME_MAX_LENGTH,
   OPENBOT_FOLDER_NAME_MAX_LENGTH,
   OPENBOT_FOLDER_LEVELS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
+import type { OpenBotBot, OpenBotAvatarHue } from "@t3tools/contracts/openbot";
 import type {
   OpenBotSidebarAction,
   OpenBotSidebarLayout,
   OpenBotSidebarPins,
-  OpenBotBot,
-  OpenBotAvatarHue,
   OpenBotSidebarPin,
   OpenBotChannelBrowser,
   OpenBotChannelMessage,
@@ -17,7 +16,7 @@ import type {
   OpenBotChannelTask,
   OpenBotChannelRoutineRunStatus,
   OpenBotConversationMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { expandChatTagReferences, leadingAddress } from "./chat-tag-references.ts";
 
 export const channelBrowserKey = (browser: OpenBotChannelBrowser | undefined) =>

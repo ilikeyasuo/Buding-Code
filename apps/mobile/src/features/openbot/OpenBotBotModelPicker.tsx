@@ -1,14 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
-import {
-  DEFAULT_RUNTIME_MODE,
-  type EnvironmentId,
-  type ModelSelection,
-  type OpenBotBackupModels,
-  type OpenBotBot,
-  type RuntimeMode,
-} from "@t3tools/contracts";
-import { Atom, AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OpenBotBackupModels, OpenBotBot } from "@t3tools/contracts/openbot";
+import { DEFAULT_RUNTIME_MODE, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import * as Atom from "effect/reactivity/Atom";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
 import { appAtomRegistry } from "../../state/atom-registry";

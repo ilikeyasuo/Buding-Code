@@ -1,15 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import type {
-  EnvironmentId,
   OpenBotAgentBrowserProfile,
-  OpenBotBot,
   OpenBotBrowserProfile,
   OpenBotBrowserProfilesAction,
-  OpenBotClientBrowserAction,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotBrowserProfiles";
+import type { OpenBotClientBrowserAction } from "@t3tools/contracts/openbotClientBrowser";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, TextInput, View } from "react-native";

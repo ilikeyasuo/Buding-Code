@@ -3,17 +3,17 @@ import * as NodeEvents from "node:events";
 import * as NodeNet from "node:net";
 import * as NodeStream from "node:stream";
 import * as NodeTls from "node:tls";
-import {
-  OpenBotChannelError,
-  type OpenBotAgentBrowserProfile,
-  type OpenBotBrowserProfile,
-  type OpenBotBrowserProfilesAction,
-  type OpenBotBrowserProfilesResult,
-  type OpenBotBrowserProfilesSnapshot,
-  type OpenBotBrowserProxy,
-  type OpenBotBrowserProxyFailure,
-  type OpenBotBrowserTabProfileBadge,
-} from "@t3tools/contracts";
+import type {
+  OpenBotAgentBrowserProfile,
+  OpenBotBrowserProfile,
+  OpenBotBrowserProfilesAction,
+  OpenBotBrowserProfilesResult,
+  OpenBotBrowserProfilesSnapshot,
+  OpenBotBrowserProxy,
+  OpenBotBrowserProxyFailure,
+  OpenBotBrowserTabProfileBadge,
+} from "@t3tools/contracts/openbotBrowserProfiles";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   BROWSER_PROFILE_HUES,
   BrowserProfileStore,

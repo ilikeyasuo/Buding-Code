@@ -6,8 +6,8 @@ import type {
   DesktopExternalLinkBrowser,
   DesktopExternalLinkBrowsers,
   DesktopExternalLinkPreference,
-} from "@t3tools/contracts";
-import { DesktopExternalLinkPreferenceSchema } from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
+import { DesktopExternalLinkPreferenceSchema } from "@t3tools/contracts/ipc";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotBackgroundProcessStatus,
   OpenBotCatalogPlugin,
   OpenBotExtensionsAction,
@@ -13,8 +13,8 @@ import type {
   OpenBotOrgEdition,
   OpenBotOrgRole,
   OpenBotRemoteDesktopProvider,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotExtensions";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   Building2Icon,

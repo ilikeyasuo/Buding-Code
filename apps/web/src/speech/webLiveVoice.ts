@@ -1,4 +1,4 @@
-import type { OpenBotVoiceEvent } from "@t3tools/contracts";
+import type { OpenBotVoiceEvent } from "@t3tools/contracts/openbot";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { getMessages, msg } from "gt-react";

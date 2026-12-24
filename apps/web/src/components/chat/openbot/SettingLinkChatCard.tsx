@@ -1,13 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthSettingsWriteScope,
   isOpenBotSettingLinkId,
   OPENBOT_SETTING_LINK_ROUTES,
-  type EnvironmentId,
   type OpenBotSettingLinkId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotSettingLinks";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT } from "gt-react";
 import { ChevronRightIcon, CoinsIcon, SettingsIcon } from "lucide-react";
 import { Fragment } from "react";

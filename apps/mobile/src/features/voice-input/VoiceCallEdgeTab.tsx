@@ -1,8 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { LIVE_VOICE_DOCUMENT, LIVE_VOICE_ORIGIN } from "@t3tools/client-runtime/voice-input";
-import type { OpenBotBot, OpenBotChannel } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotChannel } from "@t3tools/contracts/openbotChannels";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import * as Haptics from "expo-haptics";
 import { msg, useMessages } from "gt-react-native";
 import { useCallback, useEffect, useRef, useState } from "react";

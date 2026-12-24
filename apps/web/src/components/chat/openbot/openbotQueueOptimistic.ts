@@ -1,4 +1,4 @@
-import type { OpenBotQueueItem, OpenBotQueueSnapshot } from "@t3tools/contracts";
+import type { OpenBotQueueItem, OpenBotQueueSnapshot } from "@t3tools/contracts/openbotRuntime";
 
 const QUEUE_STATE_KEYS = [
   "status",

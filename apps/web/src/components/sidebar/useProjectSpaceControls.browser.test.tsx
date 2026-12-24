@@ -1,6 +1,6 @@
 import "~/index.css";
 
-import type { ProjectSpaceId, ProjectSpaceSettings } from "@t3tools/contracts";
+import type { ProjectSpaceId, ProjectSpaceSettings } from "@t3tools/contracts/projectSpaces";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";

@@ -1,11 +1,11 @@
 import { useNavigate } from "@tanstack/react-router";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthAccessWriteScope,
-  type EnvironmentId,
   OPENBOT_TRANSFER_PART_BYTES,
   type OpenBotTransferAgentSummary,
-  resolveEnvironmentMachineKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotTransfer";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowRightIcon, CheckCircle2Icon, SendIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";

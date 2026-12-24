@@ -1,20 +1,17 @@
 import { useOpenBotMessage } from "./citationProcedure";
 import { useAtomValue } from "@effect/atom-react";
+import { AuthFilesystemReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { MessageId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  AuthFilesystemReadScope,
-  AuthOrchestrationOperateScope,
   isOpenBotWorkThreadId,
-  MessageId,
   OPENBOT_MESSAGE_REACTIONS,
   type OpenBotBot,
-  type OpenBotChannelSummary,
   type OpenBotMessageChange,
   type OpenBotMessageState,
-  type ProjectId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbot";
+import type { OpenBotChannelSummary } from "@t3tools/contracts/openbotChannels";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages } from "gt-react";
 import { waitMessages } from "@t3tools/shared/openbotRoutineSchedule";
 import {

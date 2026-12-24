@@ -1,14 +1,14 @@
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
-import {
-  OpenBotChannelError,
-  type OpenBotOutlookAccount,
-  type OpenBotOutlookAction,
-  type OpenBotOutlookApp,
-  type OpenBotOutlookPendingSendConfirmation,
-  type OpenBotOutlookResult,
-  type OpenBotOutlookSnapshot,
-} from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotOutlookAccount,
+  OpenBotOutlookAction,
+  OpenBotOutlookApp,
+  OpenBotOutlookPendingSendConfirmation,
+  OpenBotOutlookResult,
+  OpenBotOutlookSnapshot,
+} from "@t3tools/contracts/openbotOutlook";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as SecureRandom from "effect/crypto/SecureRandom";

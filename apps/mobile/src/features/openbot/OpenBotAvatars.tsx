@@ -1,10 +1,10 @@
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
   OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX,
-  type AssetResource,
-  type EnvironmentId,
-  type OpenBotBot,
   type OpenBotChannel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { openBotAvatar } from "@t3tools/shared/openbotAvatar";
 import { memberHue } from "@t3tools/shared/openbotChannelPresentation";
 import { Image } from "expo-image";

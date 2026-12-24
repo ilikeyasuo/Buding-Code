@@ -6,7 +6,7 @@ import type {
   OpenBotChannelAuthorKind,
   OpenBotChannelSummary,
   OpenBotMessageStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 
 export type ThreadNotificationKind = "input" | "completion";
 

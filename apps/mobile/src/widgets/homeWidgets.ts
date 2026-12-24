@@ -1,15 +1,15 @@
+import { EnvironmentId, HomeWidgetId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   HomeWidgetElement,
-  HomeWidgetId,
-  ThreadId,
   type HomeWidget,
   type HomeWidgetTone,
-  type OpenBotBot,
-  type OpenBotChannelSummary,
-  type OpenBotCustomWidget,
-  type OpenBotCustomWidgetAccent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/homeWidget";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotChannelSummary } from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotCustomWidget,
+  OpenBotCustomWidgetAccent,
+} from "@t3tools/contracts/openbotWidgets";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react-native";
 

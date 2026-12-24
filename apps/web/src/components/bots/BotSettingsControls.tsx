@@ -1,18 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
-import {
-  AuthOrchestrationOperateScope,
-  CODEX_LIVE_VOICES,
-  type CodexLiveVoice,
-  type EnvironmentId,
-  type OpenBotAgentBrowserProfile,
-  type OpenBotBot,
-  UsageDay,
-  type UsageProviderKind,
-  type UsageSummaryInput,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotAgentBrowserProfile } from "@t3tools/contracts/openbotBrowserProfiles";
+import { CODEX_LIVE_VOICES, type CodexLiveVoice } from "@t3tools/contracts/readAloud";
+import { UsageDay, type UsageProviderKind, type UsageSummaryInput } from "@t3tools/contracts/usage";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   BellIcon,

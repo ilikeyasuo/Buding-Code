@@ -1,4 +1,5 @@
-import type { EnvironmentId, OpenBotSidebarPins, OpenBotSidebarPin } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotSidebarPins, OpenBotSidebarPin } from "@t3tools/contracts/openbotChannels";
 import { openBotCopyName } from "@t3tools/shared/openbotChannelPresentation";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

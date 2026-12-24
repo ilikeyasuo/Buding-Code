@@ -1,4 +1,5 @@
-import { OpenBotChannelError, type OpenBotAvatarHue } from "@t3tools/contracts";
+import type { OpenBotAvatarHue } from "@t3tools/contracts/openbot";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import { extractJsonObject, redactRoutineError, zipSync } from "@t3tools/openbot-vendor";
 import { openBotAvatar } from "@t3tools/shared/openbotAvatar";
 import { memberHue } from "@t3tools/shared/openbotChannelPresentation";

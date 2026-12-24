@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, OpenBotBot, OpenBotContextResult } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotContextResult } from "@t3tools/contracts/openbotRuntime";
 import { T, useGT, Var } from "gt-react";
 import { GaugeIcon, Minimize2Icon, RefreshCwIcon, RotateCcwIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";

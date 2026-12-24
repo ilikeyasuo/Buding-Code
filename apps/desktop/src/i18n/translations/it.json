@@ -2,61 +2,34 @@
   "f4938d5bca22a1ce": "Avvio di Bud Code non riuscito",
   "eb7a98801da6a8d7": "Questa home T3 non è disponibile",
   "a296e790f9a214aa": ["Passare a ", ["requestedApp"], "?"],
-  "0ce4afa127b42905": [
-    "Il passaggio chiuderà ",
-    ["runningApp"],
-    ". I comandi nei terminali locali si interromperanno e gli agenti in esecuzione potrebbero essere interrotti."
-  ],
+  "0ce4afa127b42905": ["Il passaggio chiuderà ", ["runningApp"], ". I comandi nei terminali locali si interromperanno e gli agenti in esecuzione potrebbero essere interrotti."],
   "ca6445ddae9080f7": ["Passa a ", ["requestedApp"]],
   "744985ab3a0d1e4e": "Annulla",
   "a1f25b9eb19f653d": ["Impossibile passare a ", ["requestedApp"]],
   "e596d72661bcd5cc": "Verifica che l'app sia ancora installata e di avere il permesso di aprirla.",
-  "bc6141a0927f0417": [
-    ["runningApp"],
-    " si chiuderà dopo questo messaggio. Apri ",
-    ["requestedApp"],
-    " manualmente per continuare."
-  ],
+  "bc6141a0927f0417": [["runningApp"], " si chiuderà dopo questo messaggio. Apri ", ["requestedApp"], " manualmente per continuare."],
   "f0aae0299370cf86": "Inserisci l'URL radice di un server di sviluppo Bud Code in esecuzione su questo dispositivo, sulla tua LAN o sul tuo tailnet.",
   "be9c862bf6362cf6": "Inserisci il percorso completo di una cartella di build contenente index.html.",
   "2fcf62b16083c240": "Impossibile salvare la preferenza del frontend",
   "e65bbe9fcd576a10": "OK",
   "0d4569fb5cff90e0": "Ricerca di una versione più recente…",
-  "be924a534cb8ecc5": [
-    "È disponibile la versione ",
-    ["version"],
-    ". Potrebbe contenere una correzione."
-  ],
+  "be924a534cb8ecc5": ["È disponibile la versione ", ["version"], ". Potrebbe contenere una correzione."],
   "72dea87608e4858d": ["Aggiorna a ", ["version"]],
   "6c20f0e321c37953": ["Download di ", ["version"], "."],
   "c94fd55a1205c79a": ["Download di ", ["version"], " (", ["percent"], "%)."],
   "542df728e6d87def": "Controlla la pagina delle release per aggiornamenti.",
   "c53bda742e62e95f": "Apri release",
   "d23471b4cf1b8ab7": "Il criterio gestito della tua organizzazione ha impedito l'avvio di Bud Code. Invia i dettagli qui sotto al tuo amministratore IT.",
-  "6f76b17e82bf1050": [
-    "Modalità provvisoria attiva dopo ",
-    ["count"],
-    " errori di avvio consecutivi",
-    ["_gt_1"],
-    "."
-  ],
+  "6f76b17e82bf1050": ["Modalità provvisoria attiva dopo ", ["count"], " errori di avvio consecutivi", ["_gt_1"], "."],
   "4b99117c06a10209": ["Versione ", ["version"], ". Log: ", ["logDir"]],
-  "1bcc81b928a5c9ce": [
-    "Versione ",
-    ["version"],
-    ". Bud Code riprova in background. Log: ",
-    ["logDir"]
-  ],
+  "1bcc81b928a5c9ce": ["Versione ", ["version"], ". Bud Code riprova in background. Log: ", ["logDir"]],
   "a443218474237f08": "Ripristino di Bud Code in modalità provvisoria",
   "cf90cdb07c0b7ca4": "Impossibile avviare Bud Code",
   "2a1bb6d6e945a5e9": "Copia dettagli",
   "36376190a4b2e0fa": "Esci",
   "8ac85f6f6b935f15": "Il server non ha scritto alcun output.",
-  "32166c6d939ac7db": [
-    "Bud Code non ha completato l’avvio per ",
-    ["count"],
-    " volte consecutive e si è aperto in modalità provvisoria."
-  ],
+  "32166c6d939ac7db": ["Bud Code non ha completato l’avvio per ", ["count"], " volte consecutive e si è aperto in modalità provvisoria."],
+  "7ac6c5e098aabe51": "wslpath timed out waiting for WSL to respond.",
   "1690015a14f9452f": "Questa versione di Bud Code non supporta la cronologia delle migrazioni del database. Usa la build che ha scritto per ultima nel database o installa un aggiornamento compatibile.",
   "4f12f349194f1c68": "Il backend WSL non è ancora disponibile",
   "27ff954ff0cfbde7": "Bud Code userà il backend Windows per questo avvio e riproverà con WSL al prossimo avvio dell'app.",
@@ -68,26 +41,8 @@
     ["flag"],
     "` a ogni comando. Poi riapri Bud Code. Puoi anche impostare una T3CODE_HOME separata e associarti al server in esecuzione."
   ],
-  "da9407212671f103": [
-    "Il servizio in background di Bud Code sta usando questa T3 home (PID ",
-    ["pid"],
-    ", porta ",
-    ["port"],
-    ", versione ",
-    ["version"],
-    "). Arrestalo con `",
-    ["command"],
-    "` e riapri Bud Code. Puoi anche impostare una T3CODE_HOME separata e associarti al server in esecuzione."
-  ],
-  "27213b9e6799c763": [
-    "Il servizio in background di Bud Code sta usando questa T3 home (PID ",
-    ["pid"],
-    ", porta ",
-    ["port"],
-    "). Arrestalo con `",
-    ["command"],
-    "` e riapri Bud Code. Puoi anche impostare una T3CODE_HOME separata e associarti al server in esecuzione."
-  ],
+  "da9407212671f103": ["Il servizio in background di Bud Code sta usando questa T3 home (PID ", ["pid"], ", porta ", ["port"], ", versione ", ["version"], "). Arrestalo con `", ["command"], "` e riapri Bud Code. Puoi anche impostare una T3CODE_HOME separata e associarti al server in esecuzione."],
+  "27213b9e6799c763": ["Il servizio in background di Bud Code sta usando questa T3 home (PID ", ["pid"], ", porta ", ["port"], "). Arrestalo con `", ["command"], "` e riapri Bud Code. Puoi anche impostare una T3CODE_HOME separata e associarti al server in esecuzione."],
   "4108ceda5e534331": [
     "Un altro server Bud Code (ad esempio `t3 serve` o uno avviato tramite SSH) sta usando questa T3 home (PID ",
     ["pid"],
@@ -192,11 +147,7 @@
   "2a756fa33474e953": "Riavvia ora",
   "e821adbeb7085e2f": "Più tardi",
   "401d077e95c45668": "Sei aggiornato!",
-  "4dbd9b030ad61b3d": [
-    "Bud Code ",
-    ["version"],
-    " è attualmente la versione più recente disponibile."
-  ],
+  "4dbd9b030ad61b3d": ["Bud Code ", ["version"], " è attualmente la versione più recente disponibile."],
   "c38ec1ad5100c82e": "Aggiornamento manuale richiesto",
   "4c12e55df90f7eff": ["È disponibile Bud Code ", ["version"], "."],
   "50423d47fe8e463f": "Questa copia non può installare aggiornamenti. Esegui direttamente l'AppImage o installa il pacchetto .deb su Ubuntu o Debian.",
@@ -210,17 +161,7 @@
   "2a45333e3f3c3b86": ["È già in corso il download di Bud Code ", ["version"], "."],
   "ff98238d55935e08": "Controllo aggiornamenti non riuscito",
   "fd5639b545281ae6": "Impossibile controllare gli aggiornamenti.",
-  "e370358afa225f8f": [
-    "Questa build ",
-    ["build"],
-    " non può aggiornarsi autonomamente dal canale ",
-    ["saved"],
-    ". Riporta il canale di aggiornamento su ",
-    ["build"],
-    ", oppure usa Rivedi accanto a Canale di aggiornamento per riprovare il passaggio a ",
-    ["saved"],
-    "."
-  ],
+  "e370358afa225f8f": ["Questa build ", ["build"], " non può aggiornarsi autonomamente dal canale ", ["saved"], ". Riporta il canale di aggiornamento su ", ["build"], ", oppure usa Rivedi accanto a Canale di aggiornamento per riprovare il passaggio a ", ["saved"], "."],
   "1f5f812f6dfbddce": "Si è verificato un errore sconosciuto. Riprova più tardi.",
   "21f3082feec7a4a3": "Aggiornamenti non accessibili",
   "f50c240922fc42a6": "Gli aggiornamenti automatici non sono disponibili al momento.",
@@ -266,12 +207,7 @@
   "3bf41a2e7adc1067": ["Ispeziona strumenti del computer: ", ["tool"]],
   "0b6a070ceb65ffdc": "Ispeziona strumenti del computer",
   "0494261ea79254a0": "Approva azione sul computer",
-  "6f1dad441fdc09db": [
-    ["agent"],
-    " su ",
-    ["server"],
-    " vuole eseguire un’azione su questo computer."
-  ],
+  "6f1dad441fdc09db": [["agent"], " su ", ["server"], " vuole eseguire un’azione su questo computer."],
   "1b724aa461039271": "Nega",
   "a4620bf76d66be52": "Consenti",
   "bb83060b761c8f25": "Consenti sempre",

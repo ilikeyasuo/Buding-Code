@@ -2,19 +2,17 @@ import { waitMessages } from "@t3tools/shared/openbotRoutineSchedule";
 import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import { useIsFocused } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
+import { AuthFilesystemReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { MessageId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  AuthFilesystemReadScope,
-  AuthOrchestrationOperateScope,
   isOpenBotWorkThreadId,
-  MessageId,
   OPENBOT_MESSAGE_REACTIONS,
   type OpenBotMessageChange,
   type OpenBotMessageState,
-  type ProjectId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+} from "@t3tools/contracts/openbot";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { Button } from "../../components/ui/Button";
 import {

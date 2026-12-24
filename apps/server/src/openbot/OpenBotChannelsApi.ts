@@ -1,8 +1,55 @@
 import * as Hex from "effect/encoding/Hex";
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import { makeBotMessageActions } from "./BotMessageActions.ts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type {
+  OpenBotUnreadMarker,
+  OpenBotUnreadChange,
+  OpenBotConversationSearchHit,
+  OpenBotConversationSearchInput,
+  OpenBotConversationSearchResult,
+} from "@t3tools/contracts/openbot";
+import type {
+  OpenBotAdminPoliciesAction,
+  OpenBotAdminPoliciesResult,
+  OpenBotAdminPoliciesSnapshot,
+} from "@t3tools/contracts/openbotAdminPolicies";
+import type {
+  OpenBotAgentExtrasAction,
+  OpenBotAgentExtrasResult,
+  OpenBotAgentExtrasSnapshot,
+} from "@t3tools/contracts/openbotAgentExtras";
+import type {
+  OpenBotAgentTaskAction,
+  OpenBotAgentTaskResult,
+  OpenBotAgentTasksSnapshot,
+} from "@t3tools/contracts/openbotAgentTasks";
+import type {
+  OpenBotAgentAnalytics,
+  OpenBotAgentAnalyticsInput,
+  OpenBotHostAnalytics,
+  OpenBotHostAnalyticsInput,
+  OpenBotMemberMessageStats,
+  OpenBotMemberMessageStatsInput,
+} from "@t3tools/contracts/openbotAnalytics";
+import type {
+  OpenBotArchivedThreadsAction,
+  OpenBotArchivedThreadsResult,
+  OpenBotArchivedThreadsSnapshot,
+} from "@t3tools/contracts/openbotArchivedThreads";
+import type {
+  OpenBotAskUiAction,
+  OpenBotAskUiResult,
+  OpenBotAskUiSnapshot,
+} from "@t3tools/contracts/openbotAskUi";
+import type {
+  OpenBotBrowserProfilesAction,
+  OpenBotBrowserProfilesResult,
+  OpenBotBrowserProfilesSnapshot,
+} from "@t3tools/contracts/openbotBrowserProfiles";
 import {
-  AuthAccessWriteScope,
   OpenBotChannelDecisionRoute,
   type OpenBotChannel,
   type OpenBotChannelDraft,
@@ -13,20 +60,11 @@ import {
   type OpenBotChannelMessageMarks,
   type OpenBotChannelPinnedMessage,
   type OpenBotChannelReadInput,
-  MessageId,
-  ThreadId,
-  type OpenBotUnreadMarker,
-  type OpenBotUnreadChange,
   type OpenBotRoutineCalendar,
   type OpenBotRoutineCalendarInput,
   type OpenBotRoutineFeed,
   type OpenBotRoutineFeedAction,
   type OpenBotRoutineAutomationInput,
-  type OpenBotWorkflows,
-  type OpenBotWorkflowDetail,
-  type OpenBotWorkflowRuns,
-  type OpenBotWorkflowResult,
-  type OpenBotWorkflowAction,
   type OpenBotWebhooks,
   type OpenBotWebhookInput,
   type OpenBotWebhookResult,
@@ -56,119 +94,142 @@ import {
   type OpenBotChannelRoutineInput,
   type OpenBotChannelRoutineRunsInput,
   type OpenBotChannelRoutineRuns,
-  type OpenBotVaultAction,
-  type OpenBotVaultResult,
-  type OpenBotVaultSnapshot,
-  type OpenBotCrmAction,
-  type OpenBotCrmResult,
-  type OpenBotCrmSnapshot,
-  type OpenBotGitHubAction,
-  type OpenBotGitHubSnapshot,
-  type OpenBotMessagingAction,
-  type OpenBotMessagingResult,
-  type OpenBotMessagingSnapshot,
-  type OpenBotEmailAction,
-  type OpenBotEmailResult,
-  type OpenBotEmailSnapshot,
-  type OpenBotComputerUseAction,
-  type OpenBotComputerUseResult,
-  type OpenBotComputerUseSnapshot,
-  type OpenBotComputerActivityInput,
-  type OpenBotComputerActivityReport,
-  type OpenBotWrappedSummary,
-  type OpenBotWrappedSummaryInput,
-  type OpenBotAgentAnalytics,
-  type OpenBotAgentAnalyticsInput,
-  type OpenBotHostAnalytics,
-  type OpenBotHostAnalyticsInput,
-  type OpenBotMemberMessageStats,
-  type OpenBotMemberMessageStatsInput,
-  type OpenBotExtensionsAction,
-  type OpenBotExtensionsResult,
-  type OpenBotExtensionsSnapshot,
-  type OpenBotDashboardPageAction,
-  type OpenBotDashboardPageList,
-  type OpenBotDashboardPageResult,
-  type OpenBotCustomWidgetAction,
-  type OpenBotCustomWidgetResult,
-  type OpenBotCustomWidgetsSnapshot,
-  type OpenBotAgentExtrasAction,
-  type OpenBotAgentExtrasResult,
-  type OpenBotAgentExtrasSnapshot,
-  type OpenBotAskUiAction,
-  type OpenBotAskUiResult,
-  type OpenBotAskUiSnapshot,
-  type OpenBotAgentTaskAction,
-  type OpenBotAgentTaskResult,
-  type OpenBotAgentTasksSnapshot,
-  type OpenBotConversationSearchHit,
-  type OpenBotConversationSearchInput,
-  type OpenBotConversationSearchResult,
-  type OpenBotMcpAccessAction,
-  type OpenBotMcpAccessResult,
-  type OpenBotMcpAccessState,
-  type OpenBotClientComputerAction,
-  type OpenBotClientComputerResult,
-  type OpenBotClientComputerSnapshot,
-  type OpenBotRoutineResultAction,
-  type OpenBotRoutineResultResult,
-  type OpenBotRoutineResultsSnapshot,
-  type OpenBotRoutineFlowAction,
-  type OpenBotRoutineFlowCanvas,
-  type OpenBotRoutineFlowResult,
-  type OpenBotRoutineFlowsInput,
-  type OpenBotLibraryAction,
-  type OpenBotLibraryResult,
-  type OpenBotLibrarySnapshot,
-  type OpenBotAdminPoliciesAction,
-  type OpenBotAdminPoliciesResult,
-  type OpenBotAdminPoliciesSnapshot,
-  type OpenBotBrowserProfilesAction,
-  type OpenBotBrowserProfilesResult,
-  type OpenBotBrowserProfilesSnapshot,
-  type OpenBotGoogleAppsAction,
-  type OpenBotGoogleAppsResult,
-  type OpenBotGoogleAppsSnapshot,
-  type OpenBotSideQuestionInput,
-  type OpenBotSideQuestionResult,
-  type OpenBotQueueAction,
-  type OpenBotQueueResult,
-  type OpenBotApprovalAutomationAction,
-  type OpenBotApprovalAutomationResult,
-  type OpenBotApprovalAutomationSnapshot,
-  type OpenBotContextAction,
-  type OpenBotContextResult,
-  type OpenBotAccessAction,
-  type OpenBotAccessResult,
-  type OpenBotAccessSnapshot,
-  type OpenBotAttentionAction,
-  type OpenBotAttentionResult,
-  type OpenBotAttentionSnapshot,
-  type OpenBotNotificationRulesAction,
-  type OpenBotNotificationRulesResult,
-  type OpenBotNotificationRulesSnapshot,
-  type OpenBotClientBrowserAction,
-  type OpenBotClientBrowserResult,
-  type OpenBotClientBrowserSnapshot,
-  type OpenBotMobileBridgeAction,
-  type OpenBotMobileBridgeResult,
-  type OpenBotMobileBridgeSnapshot,
-  type OpenBotFollowUpsAction,
-  type OpenBotFollowUpsResult,
-  type OpenBotFollowUpsSnapshot,
-  type OpenBotOutlookAction,
-  type OpenBotOutlookResult,
-  type OpenBotOutlookSnapshot,
-  type OpenBotArchivedThreadsAction,
-  type OpenBotArchivedThreadsResult,
-  type OpenBotArchivedThreadsSnapshot,
-  type OpenBotSpreadsheetAction,
-  type OpenBotSpreadsheetResult,
-  type OpenBotMeetAction,
-  type OpenBotMeetResult,
-  type OpenBotMeetSnapshot,
-  type ChatAttachment,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotClientBrowserAction,
+  OpenBotClientBrowserResult,
+  OpenBotClientBrowserSnapshot,
+} from "@t3tools/contracts/openbotClientBrowser";
+import type {
+  OpenBotClientComputerAction,
+  OpenBotClientComputerResult,
+  OpenBotClientComputerSnapshot,
+} from "@t3tools/contracts/openbotClientComputer";
+import type {
+  OpenBotComputerUseAction,
+  OpenBotComputerUseResult,
+  OpenBotComputerUseSnapshot,
+} from "@t3tools/contracts/openbotComputerUse";
+import type {
+  OpenBotCrmAction,
+  OpenBotCrmResult,
+  OpenBotCrmSnapshot,
+} from "@t3tools/contracts/openbotCrm";
+import type {
+  OpenBotDashboardPageAction,
+  OpenBotDashboardPageList,
+  OpenBotDashboardPageResult,
+} from "@t3tools/contracts/openbotDashboardPages";
+import type {
+  OpenBotEmailAction,
+  OpenBotEmailResult,
+  OpenBotEmailSnapshot,
+} from "@t3tools/contracts/openbotEmail";
+import type {
+  OpenBotComputerActivityInput,
+  OpenBotComputerActivityReport,
+  OpenBotExtensionsAction,
+  OpenBotExtensionsResult,
+  OpenBotExtensionsSnapshot,
+} from "@t3tools/contracts/openbotExtensions";
+import type {
+  OpenBotFollowUpsAction,
+  OpenBotFollowUpsResult,
+  OpenBotFollowUpsSnapshot,
+} from "@t3tools/contracts/openbotFollowUps";
+import type {
+  OpenBotGoogleAppsAction,
+  OpenBotGoogleAppsResult,
+  OpenBotGoogleAppsSnapshot,
+} from "@t3tools/contracts/openbotGoogleApps";
+import type {
+  OpenBotGitHubAction,
+  OpenBotGitHubSnapshot,
+  OpenBotMessagingAction,
+  OpenBotMessagingResult,
+  OpenBotMessagingSnapshot,
+} from "@t3tools/contracts/openbotIntegrations";
+import type {
+  OpenBotLibraryAction,
+  OpenBotLibraryResult,
+  OpenBotLibrarySnapshot,
+} from "@t3tools/contracts/openbotLibrary";
+import type {
+  OpenBotMcpAccessAction,
+  OpenBotMcpAccessResult,
+  OpenBotMcpAccessState,
+} from "@t3tools/contracts/openbotMcpAccess";
+import type {
+  OpenBotMeetAction,
+  OpenBotMeetResult,
+  OpenBotMeetSnapshot,
+} from "@t3tools/contracts/openbotMeet";
+import type {
+  OpenBotMobileBridgeAction,
+  OpenBotMobileBridgeResult,
+  OpenBotMobileBridgeSnapshot,
+} from "@t3tools/contracts/openbotMobileBridge";
+import type {
+  OpenBotOutlookAction,
+  OpenBotOutlookResult,
+  OpenBotOutlookSnapshot,
+} from "@t3tools/contracts/openbotOutlook";
+import type {
+  OpenBotRoutineFlowAction,
+  OpenBotRoutineFlowCanvas,
+  OpenBotRoutineFlowResult,
+  OpenBotRoutineFlowsInput,
+} from "@t3tools/contracts/openbotRoutineFlows";
+import type {
+  OpenBotRoutineResultAction,
+  OpenBotRoutineResultResult,
+  OpenBotRoutineResultsSnapshot,
+} from "@t3tools/contracts/openbotRoutineResults";
+import type {
+  OpenBotSideQuestionInput,
+  OpenBotSideQuestionResult,
+  OpenBotQueueAction,
+  OpenBotQueueResult,
+  OpenBotApprovalAutomationAction,
+  OpenBotApprovalAutomationResult,
+  OpenBotApprovalAutomationSnapshot,
+  OpenBotContextAction,
+  OpenBotContextResult,
+  OpenBotAccessAction,
+  OpenBotAccessResult,
+  OpenBotAccessSnapshot,
+  OpenBotAttentionAction,
+  OpenBotAttentionResult,
+  OpenBotAttentionSnapshot,
+  OpenBotNotificationRulesAction,
+  OpenBotNotificationRulesResult,
+  OpenBotNotificationRulesSnapshot,
+} from "@t3tools/contracts/openbotRuntime";
+import type {
+  OpenBotSpreadsheetAction,
+  OpenBotSpreadsheetResult,
+} from "@t3tools/contracts/openbotSpreadsheet";
+import type {
+  OpenBotVaultAction,
+  OpenBotVaultResult,
+  OpenBotVaultSnapshot,
+} from "@t3tools/contracts/openbotVault";
+import type {
+  OpenBotCustomWidgetAction,
+  OpenBotCustomWidgetResult,
+  OpenBotCustomWidgetsSnapshot,
+} from "@t3tools/contracts/openbotWidgets";
+import type {
+  OpenBotWorkflows,
+  OpenBotWorkflowDetail,
+  OpenBotWorkflowRuns,
+  OpenBotWorkflowResult,
+  OpenBotWorkflowAction,
+} from "@t3tools/contracts/openbotWorkflows";
+import type {
+  OpenBotWrappedSummary,
+  OpenBotWrappedSummaryInput,
+} from "@t3tools/contracts/openbotWrapped";
 import {
   type AttachmentSummary,
   SidebarPinStore,

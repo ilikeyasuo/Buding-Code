@@ -3,7 +3,7 @@ import {
   ChatAttachmentId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
 import { type AttachmentSummary, type MailboxStore, folderInside } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

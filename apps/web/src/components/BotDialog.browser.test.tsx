@@ -1,16 +1,11 @@
-import {
-  EnvironmentId,
-  MessageId,
-  type OpenBotBot,
-  OpenBotBotError,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { type OpenBotBot, OpenBotBotError } from "@t3tools/contracts/openbot";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { assert, describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 

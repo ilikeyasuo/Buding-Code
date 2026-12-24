@@ -1,7 +1,8 @@
-import type { EnvironmentId, OpenBotSpreadsheetFile } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotSpreadsheetFile } from "@t3tools/contracts/openbotSpreadsheet";
 import { openBotMarketLink, type OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T } from "gt-react";
 import { type ComponentType, lazy, Suspense, useEffect, useState } from "react";
 import { create } from "zustand";

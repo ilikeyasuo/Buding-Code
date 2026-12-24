@@ -1,4 +1,4 @@
-import type { OpenBotAvatarHue, OpenBotBot } from "@t3tools/contracts";
+import type { OpenBotAvatarHue, OpenBotBot } from "@t3tools/contracts/openbot";
 import { msg } from "gt-react";
 
 export type BotRoleCategory = "lead" | "product" | "engineering" | "quality";

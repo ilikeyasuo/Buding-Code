@@ -1,10 +1,10 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   type ChatAttachment,
   type ChatFileAttachment,
   ChatAttachmentId,
-  type EnvironmentId,
-  type OpenBotAttachment,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import type { OpenBotAttachment } from "@t3tools/contracts/openbotChannels";
 import { useState } from "react";
 
 import { useAssetUrls } from "../../assets/assetUrls";

@@ -1,10 +1,9 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  type ProjectSpace,
-  type ProjectSpaceId,
-  type ProjectSpaceSettings,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectSpace,
+  ProjectSpaceId,
+  ProjectSpaceSettings,
+} from "@t3tools/contracts/projectSpaces";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildSpacedProjectScopeItems, isSpaceItemSelected } from "./projectScopeSpaces.logic";

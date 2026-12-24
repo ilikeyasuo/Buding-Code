@@ -1,12 +1,12 @@
-import {
-  OpenBotChannelError,
-  type McpServers,
-  type OpenBotWorkflowAction,
-  type OpenBotWorkflowDetail,
-  type OpenBotWorkflowGraph,
-  type OpenBotWorkflowResult,
-  type OpenBotWorkflows,
-} from "@t3tools/contracts";
+import type { McpServers } from "@t3tools/contracts/agentTools";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotWorkflowAction,
+  OpenBotWorkflowDetail,
+  OpenBotWorkflowGraph,
+  OpenBotWorkflowResult,
+  OpenBotWorkflows,
+} from "@t3tools/contracts/openbotWorkflows";
 import {
   channelFailure,
   createWorkflows,

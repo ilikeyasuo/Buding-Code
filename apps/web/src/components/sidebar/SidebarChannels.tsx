@@ -1,15 +1,14 @@
-import { AuthAccessWriteScope, openBotChannelReadAll } from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { openBotChannelReadAll } from "@t3tools/contracts/openbotChannels";
 import { useEnvironmentScope } from "../../state/session";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import type {
-  ContextMenuItem,
-  EnvironmentId,
-  OpenBotBot,
-  OpenBotChannelSummary,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotChannelSummary } from "@t3tools/contracts/openbotChannels";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { useNavigate, useParams } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, HashIcon, PinIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { type MouseEvent, useState } from "react";
 
@@ -20,7 +19,7 @@ import type { OpenBotEnvironment } from "../../state/botProjects";
 import { useChannelActivityStatus } from "../../state/botActivitySummary";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatRelativeTime } from "../../timestampFormat";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { ChannelAvatar } from "../channels/ChannelAvatar";
 import { openChannelDialog, useChannelLifecycle } from "../channels/ChannelDialog";
 import { openChannelSettings } from "../channels/channelSettingsStore";
@@ -161,6 +160,7 @@ export function ChannelRow({
   dragProps,
 }: ListedChannel) {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const lifecycle = useChannelLifecycle();
@@ -285,7 +285,7 @@ export function ChannelRow({
           : null;
   const preview =
     attentionLabel ?? (channel.activeTasks > 0 ? gt`Working · ${{ preview: lastText }}` : lastText);
-  const time = formatRelativeTime(last?.at ?? channel.createdAt)?.value ?? "";
+  const time = formatCompactRelativeTime(last?.at ?? channel.createdAt, m);
   const avatarStatusDotClass =
     needsAttention === "approval" || needsAttention === "input"
       ? "bg-warning"

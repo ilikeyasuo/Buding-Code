@@ -1,9 +1,6 @@
-import {
-  OPENBOT_LOCAL_MEMBER_ID,
-  OpenBotBotError,
-  type OpenBotImportInput,
-  type OpenBotImportResult,
-} from "@t3tools/contracts";
+import { OpenBotBotError } from "@t3tools/contracts/openbot";
+import { OPENBOT_LOCAL_MEMBER_ID } from "@t3tools/contracts/openbotChannels";
+import type { OpenBotImportInput, OpenBotImportResult } from "@t3tools/contracts/openbotImport";
 import {
   AgentImportService,
   HOST_AGENT_LIMIT_DEFAULT,

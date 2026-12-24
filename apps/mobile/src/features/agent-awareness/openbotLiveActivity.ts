@@ -1,4 +1,4 @@
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
 import { getMessages } from "gt-react-native";
 import { Platform } from "react-native";

@@ -1,8 +1,8 @@
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   OPENBOT_GOOGLE_APPS,
-  OpenBotChannelError,
   type OpenBotGoogleApp,
   type OpenBotGoogleAppCalls,
   type OpenBotGoogleAppPermission,
@@ -14,7 +14,7 @@ import {
   type OpenBotGoogleAppsStop,
   type OpenBotGoogleAppsStopCard,
   type OpenBotGoogleAppsUsage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotGoogleApps";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as SecureRandom from "effect/crypto/SecureRandom";

@@ -1,12 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  OpenBotAgentTask,
-  OpenBotBot,
-  OpenBotQueueItem,
-  ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotAgentTask } from "@t3tools/contracts/openbotAgentTasks";
+import type { OpenBotQueueItem } from "@t3tools/contracts/openbotRuntime";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, Var } from "gt-react";
 import {
   CheckCircle2Icon,

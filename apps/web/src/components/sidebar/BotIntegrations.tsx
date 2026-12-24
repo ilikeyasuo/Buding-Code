@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   OPENBOT_MAX_GITHUB_ACCOUNTS,
   OPENBOT_MESSAGING_STATUS_KEYS,
   OPENBOT_MESSAGING_STATUS_LIMIT,
   normalizeOpenBotWhatsAppFailureNoticeLanguage,
-  type EnvironmentId,
-  type ModelSelection,
   type OpenBotDiscordRole,
   type OpenBotMessagingAttachment,
   type OpenBotMessagingConnection,
@@ -17,8 +17,8 @@ import {
   type OpenBotMessagingStatusTexts,
   type OpenBotWhatsAppGroup,
   type OpenBotWhatsAppMode,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotIntegrations";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,

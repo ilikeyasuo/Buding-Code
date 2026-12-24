@@ -1,4 +1,4 @@
-import type { DesktopBotScreens } from "@t3tools/contracts";
+import type { DesktopBotScreens } from "@t3tools/contracts/ipc";
 import * as Effect from "effect/Effect";
 import type { BrowserWindow } from "electron";
 

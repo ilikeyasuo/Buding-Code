@@ -7,7 +7,7 @@ import {
   type OpenBotWebhookResult,
   type OpenBotChannelRoutineInput,
   type OpenBotRoutineSchedule as RoutineSchedule,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import {
   eventFilterDraft,
   eventFiltersFromDrafts,

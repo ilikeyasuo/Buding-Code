@@ -1,11 +1,11 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotAvatarHue } from "@t3tools/contracts/openbot";
 import type {
-  EnvironmentId,
-  OpenBotAvatarHue,
   OpenBotHostAnalytics,
   OpenBotMemberMessageStats,
-  OpenBotWrappedSummary,
-  UsageProviderKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotAnalytics";
+import type { OpenBotWrappedSummary } from "@t3tools/contracts/openbotWrapped";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import type { MergedUsage } from "@t3tools/shared/usageMerge";
 
 import { PROVIDER_PRESENTATION } from "./usageProviders";

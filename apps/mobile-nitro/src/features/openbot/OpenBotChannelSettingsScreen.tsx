@@ -1,18 +1,18 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthAccessWriteScope,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN,
-  type EnvironmentId,
   type OpenBotChannel,
   type OpenBotChannelRetryRule,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import { useEnvironmentScope } from "../../state/server.ts";
 import { OpenBotMemoryText } from "./OpenBotMemoryText.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navigation";

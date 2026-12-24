@@ -1,11 +1,8 @@
-import {
-  DEFAULT_MODEL_BY_PROVIDER,
-  OpenBotBotError,
-  ProviderDriverKind,
-  type OpenBotVoiceEvent,
-  type CodexSettings,
-  type ProviderSetupError,
-} from "@t3tools/contracts";
+import { DEFAULT_MODEL_BY_PROVIDER } from "@t3tools/contracts/model";
+import { OpenBotBotError, type OpenBotVoiceEvent } from "@t3tools/contracts/openbot";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { CodexSettings } from "@t3tools/contracts/settings";
 import { redactSecrets } from "@t3tools/openbot-vendor";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { readAloudText } from "@t3tools/shared/read-aloud";
@@ -385,7 +382,7 @@ const relay = Effect.fn("CodexLiveVoice.relay")(function* (
       persistSession: false,
       sandbox: "read-only",
       approvalPolicy: "never",
-      dynamicTools: [] satisfies ReadonlyArray<CodexSchema.V2ThreadStartParams__DynamicToolSpec>,
+      dynamicTools: [] satisfies ReadonlyArray<CodexSchema.V2DynamicToolSpec>,
       baseInstructions: RELAY_INSTRUCTIONS,
       config: {
         include_environment_context: false,

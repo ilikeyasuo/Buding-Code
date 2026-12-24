@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_OPENBOT_MCP_SERVER_ACCESS } from "@t3tools/contracts/openbotMcpAccess";
 import {
-  DEFAULT_OPENBOT_MCP_SERVER_ACCESS,
   OPENBOT_OUTLOOK_APPS,
-  type EnvironmentId,
   type OpenBotOutlookAccount,
   type OpenBotOutlookApp,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotOutlook";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   BotIcon,

@@ -1,9 +1,9 @@
-import {
-  DEFAULT_SERVER_SETTINGS,
-  type ProjectSpace,
-  type ProjectSpaceId,
-  type ProjectSpaceSettings,
-} from "@t3tools/contracts";
+import type {
+  ProjectSpace,
+  ProjectSpaceId,
+  ProjectSpaceSettings,
+} from "@t3tools/contracts/projectSpaces";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "vite-plus/test";
 
 import { mergeProjectSpaceSettings } from "./projectSpaces.ts";

@@ -1,17 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { SecretRequestItem } from "@t3tools/client-runtime/secret-request";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type OpenBotBot,
-  type OpenBotChannelRetry,
-  type OpenBotChannelTask,
-  type OpenBotChannelThread,
-  type ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type {
+  OpenBotChannelRetry,
+  OpenBotChannelTask,
+  OpenBotChannelThread,
+} from "@t3tools/contracts/openbotChannels";
 import { channelTaskInlineInstruction } from "@t3tools/shared/openbotChannelPresentation";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { View } from "react-native";

@@ -25,7 +25,7 @@ import {
   type OpenBotWebhookInput,
   type OpenBotWebhookResult,
   type OpenBotWebhooks,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

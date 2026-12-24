@@ -1,17 +1,16 @@
 import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
-  ChatAttachmentId,
-  MessageId,
-  ThreadId,
-  isOwnOpenBotMessage,
   type AssistantCitation,
-  type ChatAttachment,
-  type EnvironmentId,
-  type OpenBotBot,
+} from "@t3tools/contracts/assistantCitations";
+import { MessageId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import {
+  isOwnOpenBotMessage,
   type OpenBotChannelDecisionRoute,
   type OpenBotChannelMessage,
   type OpenBotChannelRoutineRunStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { createAssistantTextSelector } from "@t3tools/shared/assistantCitations";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { channelMessageCopyText } from "@t3tools/shared/openbotChannelCitations";
@@ -76,6 +75,7 @@ export interface ChannelTimelineContextValue {
   readonly formatTime: (iso: string) => string;
   readonly onOpenLink: (href: string) => void;
   readonly onSendCardReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
+  readonly windowsDrivePaths: boolean | undefined;
 }
 
 const EMPTY_MESSAGES_BY_ID: ReadonlyMap<string, OpenBotChannelMessage> = new Map();
@@ -860,6 +860,7 @@ function MessageRow(props: {
           text={message.text}
           buttonSize={28}
           iconSize={14}
+          windowsDrivePaths={ctx.windowsDrivePaths}
         />
       ) : null}
       {actions.length > 0 ? (

@@ -1,30 +1,31 @@
 // What the person does with bots: each is a T3 project, hidden from the Code tab, whose root holds its
 // AGENTS.md, running on that project's model and permissions. Its DMs are the project's threads.
+import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
+import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  type ApplicationStoredEvent,
-  CommandId,
-  type ModelSelection,
   OPENBOT_AVATAR_HUES,
   type OpenBotAvatarHue,
   type OpenBotAvatarImage,
   type OpenBotBackupModels,
   type OpenBotRunSettings,
   type OpenBotBot,
-  type OpenBotMarketplaceInput,
-  type OpenBotMarketplaceResult,
   OpenBotBotError,
   type OpenBotBotPurgeResult,
-  OpenBotChannelError,
   type OpenBotBotList,
   type OpenBotNotificationLevel,
   type OpenBotBotMemories,
   type OpenBotBotMemoryInput,
   type OpenBotBotErrorReason,
-  ProjectId,
-  ProjectSpaceId,
-  type ProjectTrackedFolder,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotMarketplaceInput,
+  OpenBotMarketplaceResult,
+} from "@t3tools/contracts/openbotMarketplace";
+import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
+import { ProjectSpaceId } from "@t3tools/contracts/projectSpaces";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   folderInside,
   type AgentInstructionsFileFailed,

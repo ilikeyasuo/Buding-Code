@@ -1,34 +1,38 @@
 import { useAtomValue } from "@effect/atom-react";
 import { type AtomCommandResult, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotAgentExtrasAction } from "@t3tools/contracts/openbotAgentExtras";
+import type {
+  OpenBotClientComputerAccess,
+  OpenBotClientComputerAction,
+  OpenBotClientComputerDevice,
+  OpenBotClientComputerPlatform,
+  OpenBotClientComputerSession,
+} from "@t3tools/contracts/openbotClientComputer";
+import type {
+  OpenBotCatalogPlugin,
+  OpenBotExtensionsAction,
+  OpenBotExtensionsResult,
+  OpenBotExtensionsSnapshot,
+  OpenBotHostedSiteVisibility,
+  OpenBotNearNetwork,
+  OpenBotNearSignRequestKind,
+  OpenBotOrgEdition,
+  OpenBotOrgRole,
+} from "@t3tools/contracts/openbotExtensions";
 import {
   DEFAULT_OPENBOT_MCP_SERVER_ACCESS,
   OPENBOT_MCP_ACCESS_ACTIONS,
   OPENBOT_MCP_SERVER_ACCESS_LEVELS,
-  type EnvironmentId,
-  type OpenBotAgentExtrasAction,
-  type OpenBotCatalogPlugin,
-  type OpenBotClientComputerAccess,
-  type OpenBotClientComputerAction,
-  type OpenBotClientComputerDevice,
-  type OpenBotClientComputerPlatform,
-  type OpenBotClientComputerSession,
-  type OpenBotExtensionsAction,
-  type OpenBotExtensionsResult,
-  type OpenBotExtensionsSnapshot,
-  type OpenBotHostedSiteVisibility,
   type OpenBotMcpAccessAction,
   type OpenBotMcpAccessConnection,
   type OpenBotMcpAccessPermissionAction,
   type OpenBotMcpServerAccess,
   type OpenBotMcpServerAccessLevel,
   type OpenBotMcpServerAccessSnapshot,
-  type OpenBotNearNetwork,
-  type OpenBotNearSignRequestKind,
-  type OpenBotOrgEdition,
-  type OpenBotOrgRole,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotMcpAccess";
 import { openBotPluginLink } from "@t3tools/shared/openbotLinks";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useEffect, useEffectEvent, useRef, useState } from "react";

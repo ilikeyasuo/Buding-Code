@@ -1,8 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { MessageId, ThreadId, type EnvironmentId, type OpenBotBot } from "@t3tools/contracts";
+import { MessageId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, type Msg } from "gt-i18n";
 import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";

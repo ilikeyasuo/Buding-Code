@@ -1,10 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId, OpenBotBot, OpenBotChannelSummary } from "@t3tools/contracts";
-import { ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotChannelSummary } from "@t3tools/contracts/openbotChannels";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 

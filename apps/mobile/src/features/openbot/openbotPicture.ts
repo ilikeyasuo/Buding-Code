@@ -1,4 +1,4 @@
-import type { OpenBotAvatarImage } from "@t3tools/contracts";
+import type { OpenBotAvatarImage } from "@t3tools/contracts/openbot";
 import * as Schema from "effect/Schema";
 
 import { beginForegroundHandoff } from "../../lib/foreground-handoff";

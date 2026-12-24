@@ -1,4 +1,4 @@
-import type { OpenBotChannelMessage, OpenBotChannelTask } from "@t3tools/contracts";
+import type { OpenBotChannelMessage, OpenBotChannelTask } from "@t3tools/contracts/openbotChannels";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

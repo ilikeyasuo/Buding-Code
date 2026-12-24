@@ -5,7 +5,9 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, OpenBotBot, OpenBotSideQuestionTurn } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotSideQuestionTurn } from "@t3tools/contracts/openbotRuntime";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,

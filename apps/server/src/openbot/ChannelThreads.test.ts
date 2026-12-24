@@ -6,9 +6,9 @@ import {
   MessageId,
   ProjectId,
   ThreadId,
-  ProviderInstanceId,
   RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -121,7 +121,6 @@ describe("ChannelThreads", () => {
                       ? Effect.fail(
                           new ThreadManagement.ThreadManagementNoSteerableRunError({
                             threadId: input.threadId,
-                            mode: "steer",
                           }),
                         )
                       : Effect.succeed({ delivery: "steered" } as never),

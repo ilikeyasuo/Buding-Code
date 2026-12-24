@@ -1,14 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Deterministic SHA-256 content fingerprints and signal deduplication keys use node:crypto.
 import * as NodeCrypto from "node:crypto";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { OPENBOT_LOCAL_MEMBER_ID, OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
-  DEFAULT_SERVER_SETTINGS,
-  isProviderAvailable,
   OPENBOT_FOLLOW_UP_TOPICS,
-  OPENBOT_LOCAL_MEMBER_ID,
-  OpenBotChannelError,
-  ProjectId,
   reserveBlocksReview,
-  resolveProjectProviderInstanceEnabled,
   type OpenBotAssistanceAccountUsage,
   type OpenBotAssistanceChoice,
   type OpenBotAssistanceIssue,
@@ -27,10 +23,14 @@ import {
   type OpenBotFollowUpsAction,
   type OpenBotFollowUpsResult,
   type OpenBotFollowUpsSnapshot,
-  type ProviderInstanceId,
-  type ServerProvider,
+} from "@t3tools/contracts/openbotFollowUps";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  resolveProjectProviderInstanceEnabled,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { redactSecrets, type OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";

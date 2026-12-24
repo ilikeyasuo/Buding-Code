@@ -1,5 +1,5 @@
 import * as NodeModule from "node:module";
-import { OpenBotChannelError } from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import { dashboardCommandEnvironment } from "@t3tools/openbot-vendor";
 import {
   CUSTOM_WIDGET_GUIDANCE,
@@ -34,7 +34,7 @@ import type {
   OpenBotCustomWidgetRefreshStatus,
   OpenBotCustomWidgetResult,
   OpenBotCustomWidgetsSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotWidgets";
 import { sandboxDisabled } from "../preview/PreviewBrowserHost.ts";
 
 export type CustomWidgetToolResponse = Effect.Success<ReturnType<typeof runCustomWidgetTool>>;

@@ -1,16 +1,18 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_CLEARABLE_STORAGE_CATEGORIES,
-  type EnvironmentId,
   type OpenBotClearableStorageCategory,
-  type OpenBotNotificationException,
-  type OpenBotNotificationKind,
-  type OpenBotNotificationRuleLevel,
-  type OpenBotNotificationScope,
   type OpenBotRemovableRuntimeKind,
   type OpenBotRemovableRuntimes,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotAgentExtras";
+import type {
+  OpenBotNotificationException,
+  OpenBotNotificationKind,
+  OpenBotNotificationRuleLevel,
+  OpenBotNotificationScope,
+} from "@t3tools/contracts/openbotRuntime";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, Var } from "gt-react";
 import { BellRingIcon, HardDriveIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useState } from "react";

@@ -1,14 +1,13 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_AVATAR_HUES,
-  type EnvironmentId,
   type OpenBotAvatarHue,
   type OpenBotAvatarImage,
   type OpenBotBot,
-  type OpenBotChannel,
-  type OpenBotChannelIcon,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
+import type { OpenBotChannel, OpenBotChannelIcon } from "@t3tools/contracts/openbotChannels";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Schema from "effect/Schema";
 import { Image } from "expo-image";
 import { T, useGT } from "gt-react-native";

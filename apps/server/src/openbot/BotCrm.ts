@@ -1,9 +1,9 @@
-import {
-  OpenBotChannelError,
-  type OpenBotCrmAction,
-  type OpenBotCrmResult,
-  type OpenBotCrmSnapshot,
-} from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotCrmAction,
+  OpenBotCrmResult,
+  OpenBotCrmSnapshot,
+} from "@t3tools/contracts/openbotCrm";
 import {
   CrmError,
   createCrm,

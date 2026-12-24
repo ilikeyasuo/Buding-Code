@@ -4,7 +4,7 @@ import type {
   OpenBotHealthWriteSample,
   OpenBotHealthWriteSpec,
   OpenBotMobileLocationPayload,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotMobileBridge";
 import { requireOptionalNativeModule, type NativeModule } from "expo";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";

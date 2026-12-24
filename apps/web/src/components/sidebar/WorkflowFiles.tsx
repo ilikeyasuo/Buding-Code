@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   decodeWorkflowFile,
   fillWorkflowFileExport,
@@ -13,7 +13,7 @@ import {
   type WorkflowFileExportProblem,
   type WorkflowFileImportProblem,
 } from "@t3tools/shared/openbotWorkflows";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, T, useGT, useMessages, type M } from "gt-react";
 import { DownloadIcon, FileJsonIcon, UploadIcon } from "lucide-react";
 import { useRef, useState } from "react";

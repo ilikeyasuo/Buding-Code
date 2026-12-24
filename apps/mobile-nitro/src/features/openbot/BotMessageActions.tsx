@@ -1,22 +1,20 @@
 import { waitMessages } from "@t3tools/shared/openbotRoutineSchedule";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { AuthFilesystemReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { MessageId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  AuthFilesystemReadScope,
-  AuthOrchestrationOperateScope,
   isOpenBotWorkThreadId,
-  MessageId,
   OPENBOT_MESSAGE_REACTIONS,
   type OpenBotMessageChange,
   type OpenBotMessageState,
-  type ProjectId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
 import { T3UIKit } from "app-t3uikit";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { Button } from "../../ui/Button.tsx";
 import { useIsFocused } from "../../lib/screenState.ts";

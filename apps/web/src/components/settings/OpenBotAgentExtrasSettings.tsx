@@ -5,16 +5,18 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotAgentExtrasResult,
   OpenBotAgentExtrasSnapshot,
+} from "@t3tools/contracts/openbotAgentExtras";
+import type {
   OpenBotCustomWidget,
   OpenBotCustomWidgetAccent,
   OpenBotCustomWidgetLayout,
   OpenBotCustomWidgetRefreshMinutes,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotWidgets";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { LayoutGridIcon, RefreshCwIcon, SquareIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";

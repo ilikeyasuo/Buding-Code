@@ -4,16 +4,16 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { hasUnseenCompletion, openBotReadState } from "@t3tools/client-runtime/state/thread-status";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
   OPENBOT_FOLDER_LEVELS,
   openBotChannelIsUnread,
   openBotChannelReadAll,
-  type ContextMenuItem,
-  type EnvironmentId,
-  type OpenBotBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Schema from "effect/Schema";
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import {
@@ -82,7 +82,7 @@ import { threadEnvironment } from "../../state/threads";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatRelativeTime } from "../../timestampFormat";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { useFirstBotOnboardingStore } from "../bots/FirstBotOnboarding";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { openBotMemoriesDialog } from "../settings/BotMemoriesDialog";
@@ -2021,7 +2021,7 @@ function BotCard(props: {
   const showThreads = expanded ?? active;
 
   const latestDm = dms[0];
-  const time = latestDm ? (formatRelativeTime(latestDm.updatedAt)?.value ?? "") : "";
+  const time = latestDm ? formatCompactRelativeTime(latestDm.updatedAt, m) : "";
   const attentionCue =
     needsAttention === "approval"
       ? gt`Needs approval`
@@ -2198,7 +2198,7 @@ function BotCard(props: {
                 ) : null}
                 <span className="min-w-0 flex-1 truncate">{thread.title}</span>
                 <span aria-hidden className="ms-2 shrink-0 tabular-nums">
-                  {formatRelativeTime(thread.updatedAt)?.value}
+                  {formatCompactRelativeTime(thread.updatedAt, m)}
                 </span>
               </Link>
               <span className="flex shrink-0 items-center opacity-0 group-hover/dm:opacity-100 focus-within:opacity-100">

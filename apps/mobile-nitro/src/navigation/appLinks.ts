@@ -1,4 +1,4 @@
-import type { SourceControlProviderKind } from "@t3tools/contracts";
+import type { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { openBotMarketLink, openBotMarketPath } from "@t3tools/shared/openbotLinks";
 
 import type { OpenBotHubSection } from "../features/openbot/OpenBotSectionScreen.tsx";
@@ -99,6 +99,7 @@ export type SettingsLinkScreen =
   | { readonly name: "Settings" }
   | { readonly name: "Environments" }
   | { readonly name: "Environment"; readonly environmentId: string }
+  | { readonly name: "AccessClient"; readonly clientKey: string }
   | { readonly name: "AddEnvironment"; readonly pairingUrl?: string }
   | { readonly name: "ServerSettings"; readonly page: ServerSettingsPage }
   | { readonly name: "OpenBot"; readonly openbot: string }
@@ -112,14 +113,31 @@ export type SettingsLinkScreen =
       readonly name: Exclude<
         keyof SettingsRoutes,
         | "Environment"
+        | "AccessEnvironment"
+        | "AccessClient"
+        | "PairingLink"
         | "AddEnvironment"
         | "ServerSettings"
+        | "ProviderEnvironments"
+        | "Provider"
+        | "ProviderSecret"
+        | "ProviderVariable"
+        | "AddProvider"
+        | "AddProviderEnvironments"
+        | "AddProviderAgent"
+        | "AddProviderDetails"
+        | "AddProviderSecret"
+        | "AddProviderVariable"
+        | "AddProviderSignIn"
         | "SourceControlProvider"
         | "VoiceModels"
         | "CloudVoice"
         | "ScheduledTask"
         | "ScheduledTaskBranch"
         | "ScheduledTaskThread"
+        | "ToolsServer"
+        | "McpServer"
+        | "McpServerVariable"
         | "Project"
         | "LicenseDetail"
         | "OverflowChats"
@@ -171,6 +189,7 @@ const SETTINGS_PAGES: Readonly<Record<string, SettingsLinkScreen>> = {
   "": { name: "Settings" },
   bots: { name: "OpenBot" },
   environments: { name: "Environments" },
+  access: { name: "Access" },
   "environment-new": { name: "AddEnvironment" },
   notifications: { name: "Notifications" },
   appearance: { name: "Appearance" },
@@ -191,10 +210,12 @@ const SETTINGS_PAGES: Readonly<Record<string, SettingsLinkScreen>> = {
   "provider-accounts": { name: "Providers" },
   "new-threads": { name: "ServerSettings", page: "threads" },
   "agent-behavior": { name: "ServerSettings", page: "threads" },
+  "thread-preferences": { name: "ServerSettings", page: "threads" },
   "source-control": { name: "ServerSettings", page: "source-control" },
   worktrees: { name: "ServerSettings", page: "worktrees" },
   maintenance: { name: "ServerSettings", page: "maintenance" },
   "scheduled-tasks": { name: "ScheduledTasks" },
+  tools: { name: "Tools" },
   "home-widgets": { name: "HomeWidgets" },
   project: { name: "Projects" },
   about: { name: "About" },
@@ -383,7 +404,9 @@ export function parseAppLink(href: string): AppLink | null {
     case undefined:
       return { kind: "chats" };
     case "new": {
-      if (segments.length !== 1) return null;
+      if (segments.length !== 1 && !(segments.length === 2 && segments[1] === "project")) {
+        return null;
+      }
       const promptSearch = promptLinkSearchFromQuery(query);
       return promptSearch ? { kind: "new-chat", promptSearch } : { kind: "new-chat" };
     }
@@ -546,6 +569,8 @@ export function parseAppLink(href: string): AppLink | null {
           }
         }
         return null;
+      } else if (segments[1] === "voice" && segments[2] === "advanced" && segments.length === 3) {
+        return { kind: "settings", screen: { name: "VoiceAdvanced" } };
       } else if (
         segments[1] === "scheduled-tasks" &&
         segments[2] === "new" &&

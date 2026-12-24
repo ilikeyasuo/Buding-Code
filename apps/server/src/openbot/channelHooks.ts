@@ -7,12 +7,12 @@ import {
   type ConversationSnapshot,
   channelFailure,
 } from "@t3tools/openbot-vendor";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type ThreadId,
   type OpenBotGenerateProfileInput,
   OpenBotProfileDraft,
   OpenBotBotError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";

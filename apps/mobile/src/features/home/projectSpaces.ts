@@ -5,7 +5,8 @@ import {
   resolveProjectSpaceSettings,
   UNASSIGNED_SPACE_KEY,
 } from "@t3tools/client-runtime/state/project-spaces";
-import type { ProjectSpaceSettings, ScopedProjectRef } from "@t3tools/contracts";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ProjectSpaceSettings } from "@t3tools/contracts/projectSpaces";
 
 import { environmentServerConfigsAtom } from "../../state/server";
 

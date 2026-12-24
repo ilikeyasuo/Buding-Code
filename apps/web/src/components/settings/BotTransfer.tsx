@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   OPENBOT_TRANSFER_PART_BYTES,
   type OpenBotTransferAgentSummary,
   type OpenBotTransferPreviewAgent,
   type OpenBotTransferPreviewChannel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotTransfer";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
   ArrowLeftIcon,

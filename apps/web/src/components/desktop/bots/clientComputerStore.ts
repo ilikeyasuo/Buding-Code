@@ -1,10 +1,10 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotClientComputerAccess,
   OpenBotClientComputerCommand,
   OpenBotClientComputerPendingCommand,
   OpenBotClientComputerPlatform,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotClientComputer";
 import { useSyncExternalStore } from "react";
 
 import { isMacPlatform, isWindowsPlatform, randomUUID } from "../../../lib/utils";

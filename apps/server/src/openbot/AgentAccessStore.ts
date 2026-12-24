@@ -1,4 +1,4 @@
-import { OPENBOT_LOCAL_MEMBER_ID } from "@t3tools/contracts";
+import { OPENBOT_LOCAL_MEMBER_ID } from "@t3tools/contracts/openbotChannels";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

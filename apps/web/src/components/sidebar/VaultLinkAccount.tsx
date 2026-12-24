@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DISCONNECTED_OPENBOT_LINK_ACCOUNT,
-  type EnvironmentId,
   type OpenBotLinkAccountStatus,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotVault";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages } from "gt-react";
 import { Link2Icon, UnplugIcon } from "lucide-react";
 import { useState } from "react";

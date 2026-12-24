@@ -5,19 +5,20 @@ import {
   fileAttachmentTooLargeMessage,
   formatAttachmentSize,
 } from "@t3tools/client-runtime/state/attachments";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   type ChatAttachment,
-  type EnvironmentId,
-  OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
-  type OpenBotBot,
-  type OpenBotChannelMessage,
-  type OpenBotSkills,
-  openBotChannelWorkerIds,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-  type ServerProviderSkill,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import type { OpenBotBot, OpenBotSkills } from "@t3tools/contracts/openbot";
+import {
+  OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
+  type OpenBotChannelMessage,
+  openBotChannelWorkerIds,
+} from "@t3tools/contracts/openbotChannels";
+import type { ServerProviderSkill } from "@t3tools/contracts/server";
 import {
   appendOpenBotMention,
   editOpenBotMentionDraft,
@@ -25,7 +26,8 @@ import {
   insertOpenBotMention,
   serializeOpenBotMentionDraft,
 } from "@t3tools/shared/openbotMentionDraft";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { type M, Plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpIcon,

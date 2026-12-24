@@ -1,10 +1,9 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OPENBOT_AVATAR_HUES, type OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  type EnvironmentId,
-  OPENBOT_AVATAR_HUES,
   OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX,
-  type OpenBotBot,
   type OpenBotChannel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import {
   BookOpenIcon,
   BrainIcon,

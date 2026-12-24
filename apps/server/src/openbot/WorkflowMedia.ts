@@ -1,9 +1,6 @@
 import * as NodeModule from "node:module";
-import {
-  isProviderAvailable,
-  type ModelSelection,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { isProviderAvailable, type ServerProviderModel } from "@t3tools/contracts/server";
 import {
   agentProviderDescriptor,
   ATTACHMENT_LIMITS,

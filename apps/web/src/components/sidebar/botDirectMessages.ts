@@ -4,7 +4,8 @@ import {
   openBotDirectThreads,
   resolveThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
-import { type ThreadId, type EnvironmentId, type OpenBotBot } from "@t3tools/contracts";
+import type { ThreadId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import { useNavigate } from "@tanstack/react-router";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useQuietThreadShells } from "../../state/entities";

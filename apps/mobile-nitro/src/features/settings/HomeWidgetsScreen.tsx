@@ -5,13 +5,11 @@ import {
   runAtomCommand,
   atomCommandFailureMessage,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  type HomeWidget,
-  type OpenBotCustomWidget,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { HomeWidget } from "@t3tools/contracts/homeWidget";
+import type { OpenBotCustomWidget } from "@t3tools/contracts/openbotWidgets";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
 

@@ -1,4 +1,5 @@
-import type { ProjectSpaceId, ProjectSpaceSettings, ScopedProjectRef } from "@t3tools/contracts";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ProjectSpaceId, ProjectSpaceSettings } from "@t3tools/contracts/projectSpaces";
 import {
   assignProjectsToSpace,
   deleteProjectSpace,

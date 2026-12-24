@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { decodeClientComputerCommand } from "@t3tools/contracts";
+import { decodeClientComputerCommand } from "@t3tools/contracts/openbotClientComputer";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";

@@ -1,4 +1,4 @@
-import { NodeServices } from "@effect/platform-node";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { MailboxStore, OpenBotDatabase, redactSecrets } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -32,7 +32,7 @@ import {
   encodeHealthReadAnswer,
   encodeHealthWriteAnswer,
   parseHostedServerName,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotMobileBridge";
 import { OPENBOT_WAVE2_TOOLS } from "../mcp/toolkits/openbot/wave2Tools.ts";
 import {
   HEALTH_READ_USE,

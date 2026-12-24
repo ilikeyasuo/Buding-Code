@@ -1,18 +1,18 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Streaming Proton Pass CLI runner mirrors upstream proton-pass-driver.ts.
 import * as NodeChildProcess from "node:child_process";
-import {
-  OpenBotChannelError,
-  type OpenBotLinkAccountStatus,
-  type OpenBotOnePasswordStatus,
-  type OpenBotProtonPassStatus,
-  type OpenBotVaultAction,
-  type OpenBotVaultCardBrand,
-  type OpenBotVaultResult,
-  type OpenBotVaultSecretField,
-  type OpenBotVaultSecretRequest,
-  type OpenBotVaultSecretRequestKind,
-  type OpenBotVaultSnapshot,
-} from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotLinkAccountStatus,
+  OpenBotOnePasswordStatus,
+  OpenBotProtonPassStatus,
+  OpenBotVaultAction,
+  OpenBotVaultCardBrand,
+  OpenBotVaultResult,
+  OpenBotVaultSecretField,
+  OpenBotVaultSecretRequest,
+  OpenBotVaultSecretRequestKind,
+  OpenBotVaultSnapshot,
+} from "@t3tools/contracts/openbotVault";
 import {
   BitwardenConnectorService,
   BitwardenConnectorStore,
@@ -61,7 +61,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";

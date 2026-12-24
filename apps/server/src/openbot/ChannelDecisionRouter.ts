@@ -1,17 +1,19 @@
+import type { OpenBotChannelDecisionRoute } from "@t3tools/contracts/openbotChannels";
 import {
   GEMINI_DECISION_MODEL_ID,
-  type OpenBotChannelDecisionRoute,
   type ServerSettings,
-  type SettingsSecretValue,
   textGeneratorForSelection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
+import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import { leadingAddress } from "@t3tools/shared/chat-tag-references";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 const DEFAULT_DECISION_TIMEOUT_MS = 5_000;
 export const DEFAULT_DECISION_RECENT_MESSAGES = 6;

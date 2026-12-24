@@ -755,6 +755,7 @@ describe("OpenBot relay-node platform", () => {
           updatedAt: "2026-12-16T00:00:00.000Z",
           generation: 1,
           tunnelReleasedAt: null,
+          connectorToken: null,
         };
         const liveTunnel: FrpTunnelRow = {
           id: "tunnel-1",
@@ -885,6 +886,7 @@ describe("OpenBot relay-node platform", () => {
           updatedAt: "2026-12-16T00:00:00.000Z",
           generation: 1,
           tunnelReleasedAt: null,
+          connectorToken: null,
         };
         const liveTunnel: FrpTunnelRow = {
           id: "tunnel-near-1",

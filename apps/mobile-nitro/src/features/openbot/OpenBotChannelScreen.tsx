@@ -1,19 +1,21 @@
 import { trackOpenBotChannelRead } from "@t3tools/client-runtime/state/thread-status";
-import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
 import { useEnvironmentScope } from "../../state/server.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  type ChatAttachment,
+} from "@t3tools/contracts/chatAttachment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
   OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
-  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   isOwnOpenBotMessage,
   openBotChannelActiveRuns,
   openBotChannelWorkerIds,
-  ThreadId,
-  type AssistantCitation,
-  type ChatAttachment,
-  type EnvironmentId,
-  type OpenBotBot,
   type OpenBotChannel,
   type OpenBotChannelDecisionRoute,
   type OpenBotChannelMessage,
@@ -23,8 +25,7 @@ import {
   type OpenBotChannelTaskAction,
   type OpenBotChannelTaskWait,
   type OpenBotChannelWorkStep,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import {
   assistantCitationLabel,
   collectAssistantCitations,
@@ -54,7 +55,7 @@ import {
   type OpenBotMentionDraft,
 } from "@t3tools/shared/openbotMentionDraft";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import {
   useEffect,
@@ -115,15 +116,10 @@ import { chipIcons } from "../../ui/icons/chipIcons.ts";
 import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
+import { useBarLineBeside, useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { type Theme, useTheme } from "../../ui/theme.ts";
-import {
-  alert,
-  androidBottomChromeLine,
-  chooseOption,
-  confirmAlert,
-  showAlert,
-} from "../../ui/uikit.ts";
+import { alert, chooseOption, confirmAlert, showAlert } from "../../ui/uikit.ts";
 import {
   assistantCitationDraftWithinLimit,
   openAssistantCitationSheet,
@@ -317,9 +313,10 @@ function ChannelView(props: {
   const m = useMessages();
   const theme = useTheme();
   const locale = useFormattingLocale();
-  const insets = useSafeArea("bottom");
+  const bottomInset = useBottomInset();
   const contentSides = useThreadContentInsets();
   const splitExpanded = useIsSplitExpanded();
+  const barLine = useBarLineBeside();
   const chromePosture = useIOSChromePosture();
   const usesLargeControls =
     Platform.OS === "ios" && usesLargeIOSComposerControls(chromePosture, splitExpanded);
@@ -329,14 +326,14 @@ function ChannelView(props: {
       ? Math.max(
           0,
           (usesLargeControls
-            ? Math.max(insets.bottom, 12) + 2
-            : Math.max(insets.bottom, 12) +
+            ? Math.max(bottomInset, 12) + 2
+            : Math.max(bottomInset, 12) +
               (chromePosture === "phone" || chromePosture === "duo-folded" ? 6 : 0)) +
             duoPortraitOffset,
         )
-      : splitExpanded
-        ? androidBottomChromeLine() + 2
-        : insets.bottom + 8;
+      : barLine !== undefined
+        ? barLine + 2
+        : bottomInset + 8;
   const navigation = useNavigation<Navigation>();
   const { environmentId, page } = props;
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
@@ -2538,7 +2535,14 @@ function ChannelComposer(props: {
         size={COMPOSER_BUTTON}
         enabled={!sending}
         supportsFiles={hasServerConfig}
-        onPick={(source) => void pickDraftAttachments({ key: draftKey, environmentId, source })}
+        onPick={(source) =>
+          void pickDraftAttachments({
+            key: draftKey,
+            environmentId,
+            source,
+            readExistingCount: () => 0,
+          })
+        }
       />
       {channel.members.length > 0 ? (
         <Pressable

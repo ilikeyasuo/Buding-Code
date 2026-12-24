@@ -1,7 +1,8 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, T3ImportResult, T3ImportStatus } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { T3ImportResult, T3ImportStatus } from "@t3tools/contracts/t3Import";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT } from "gt-react";
 import { CheckCircle2Icon, DownloadIcon, FolderInputIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";

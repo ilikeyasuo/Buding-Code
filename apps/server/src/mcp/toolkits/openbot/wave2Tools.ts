@@ -1,21 +1,25 @@
+import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { OPENBOT_LOCAL_MEMBER_ID } from "@t3tools/contracts/openbotChannels";
 import {
-  HEALTH_LIMITS,
-  OPENBOT_LOCAL_MEMBER_ID,
   OpenBotClientBrowserScriptStep,
   OpenBotClientBrowserTarget,
+  type OpenBotClientBrowserCommand,
+} from "@t3tools/contracts/openbotClientBrowser";
+import {
+  HEALTH_LIMITS,
   OpenBotHealthGroupBy,
   OpenBotHealthInterval,
   OpenBotHealthMetricType,
   OpenBotHealthWriteEntry,
   OpenBotHealthWriteSample,
-  OrchestratorMcpFailure,
-  TrimmedNonEmptyString,
   parseHostedServerName,
-  type OpenBotClientBrowserCommand,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotMobileBridge";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";

@@ -1,31 +1,34 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OpenBotAgentMemorySettings } from "@t3tools/contracts/openbot";
+import { OpenBotBrowserProfilesAction } from "@t3tools/contracts/openbotBrowserProfiles";
+import { OpenBotWhatsAppFailureNotices } from "@t3tools/contracts/openbotIntegrations";
 import {
-  EnvironmentId,
   OPENBOT_SETTING_LINK_IDS,
   OPENBOT_SETTING_LINK_ROUTES,
-  OpenBotAgentMemorySettings,
-  OpenBotBrowserProfilesAction,
-  OpenBotWhatsAppFailureNotices,
+} from "@t3tools/contracts/openbotSettingLinks";
+import { PreviewTabId } from "@t3tools/contracts/preview";
+import {
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
-  PreviewTabId,
-  ProviderInstanceId,
-  ThreadId,
   type PreviewAutomationRequest,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/previewAutomation";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { flow } from "effect/Function";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as Function from "effect/Function";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import * as ServerSettingsModule from "../../../serverSettings.ts";
 import { ChannelViewer } from "../../../openbot/AgentAccessStore.ts";
@@ -70,7 +73,7 @@ const makeThreadScope = (overrides?: Partial<McpInvocationContext.McpInvocationS
   }) satisfies McpInvocationContext.McpInvocationScope;
 
 const withCodeThread = (deps?: OpenBotExtraDeps) =>
-  flow(
+  Function.flow(
     Effect.provideService(McpInvocationContext.McpInvocationContext, makeThreadScope()),
     Effect.provide(
       Layer.mergeAll(
@@ -80,7 +83,7 @@ const withCodeThread = (deps?: OpenBotExtraDeps) =>
     ),
   );
 
-const withPreviewScope = flow(
+const withPreviewScope = Function.flow(
   Effect.provideService(McpInvocationContext.McpInvocationContext, makeThreadScope()),
   Effect.provide(
     Layer.mergeAll(PreviewAutomationBroker.layer, liveThreadsLayer).pipe(

@@ -1,4 +1,5 @@
-import type { DesktopBridge, OpenBotClientComputerCommand } from "@t3tools/contracts";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
+import type { OpenBotClientComputerCommand } from "@t3tools/contracts/openbotClientComputer";
 import { describe, expect, it } from "vite-plus/test";
 
 import { executeClientComputerCommand } from "./ClientComputerBridge";

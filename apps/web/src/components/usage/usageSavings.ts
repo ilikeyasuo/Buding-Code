@@ -1,4 +1,4 @@
-import type { UsageProviderKind } from "@t3tools/contracts";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import type { DailyTotals, MergedUsage } from "@t3tools/shared/usageMerge";
 
 const API_KEY_PLAN_ID = "api-key";

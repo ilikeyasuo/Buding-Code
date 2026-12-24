@@ -1,4 +1,4 @@
-import type { OpenBotGoogleApp } from "@t3tools/contracts";
+import type { OpenBotGoogleApp } from "@t3tools/contracts/openbotGoogleApps";
 
 export type ChartX = string | number | Date;
 export type ChartCell = ChartX | null | undefined;

@@ -14,7 +14,7 @@ import type {
   OpenBotClientComputerDisplay,
   OpenBotClientComputerFailureCode,
   OpenBotClientComputerPlatform,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotClientComputer";
 import { msg } from "gt-i18n";
 
 import { m } from "../i18n/messages.ts";

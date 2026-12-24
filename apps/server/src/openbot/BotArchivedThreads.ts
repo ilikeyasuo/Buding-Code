@@ -1,13 +1,13 @@
-import {
-  OpenBotChannelError,
-  type OpenBotAgentTask,
-  type OpenBotArchivedThread,
-  type OpenBotArchivedThreadReason,
-  type OpenBotArchivedThreadsAction,
-  type OpenBotArchivedThreadsResult,
-  type OpenBotArchivedThreadsSnapshot,
-  type OpenBotIdleArchivePolicy,
-} from "@t3tools/contracts";
+import type { OpenBotAgentTask } from "@t3tools/contracts/openbotAgentTasks";
+import type {
+  OpenBotArchivedThread,
+  OpenBotArchivedThreadReason,
+  OpenBotArchivedThreadsAction,
+  OpenBotArchivedThreadsResult,
+  OpenBotArchivedThreadsSnapshot,
+  OpenBotIdleArchivePolicy,
+} from "@t3tools/contracts/openbotArchivedThreads";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import type { OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";

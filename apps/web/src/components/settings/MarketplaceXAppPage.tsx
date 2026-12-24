@@ -1,11 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  X_AGENT_LISTING_ID,
-  X_EXTENSION_URL,
-  type EnvironmentId,
-  type ModelSelection,
-  type OpenBotMarketplaceResult,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { X_AGENT_LISTING_ID, X_EXTENSION_URL } from "@t3tools/contracts/openbotBrowserExtensionX";
+import type { OpenBotMarketplaceResult } from "@t3tools/contracts/openbotMarketplace";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,

@@ -29,13 +29,13 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  OPENBOT_LIBRARY_LIMITS,
-  type EnvironmentId,
-  type OpenBotSpreadsheetCellEdit,
-  type OpenBotSpreadsheetFile,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OPENBOT_LIBRARY_LIMITS } from "@t3tools/contracts/openbotLibrary";
+import type {
+  OpenBotSpreadsheetCellEdit,
+  OpenBotSpreadsheetFile,
+} from "@t3tools/contracts/openbotSpreadsheet";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowDownIcon,

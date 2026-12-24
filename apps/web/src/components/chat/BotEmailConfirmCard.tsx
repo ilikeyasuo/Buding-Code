@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotEmailAccount,
   OpenBotEmailPendingConfirmation,
   OpenBotEmailSendConfirmationDecision,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotEmail";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, Var } from "gt-react";
 import { CheckIcon, CopyIcon, ImageIcon, MailIcon, ReplyIcon } from "lucide-react";
 import { useState } from "react";

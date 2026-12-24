@@ -5,8 +5,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   OPENBOT_BOT_MEMORY_MAX_LENGTH,
   OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL,
   type OpenBotAgentMemoryMode,
@@ -16,8 +16,8 @@ import {
   type OpenBotBotMemory,
   type OpenBotBotMemoryInclusion,
   type OpenBotBotMemoryInput,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbot";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getMessages, msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArchiveIcon,

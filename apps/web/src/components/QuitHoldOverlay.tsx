@@ -1,4 +1,5 @@
-import type { EnvironmentId, OpenBotBot } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import { useGT } from "gt-react";
 import { useSyncExternalStore } from "react";
 

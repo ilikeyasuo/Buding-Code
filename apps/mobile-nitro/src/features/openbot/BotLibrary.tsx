@@ -1,16 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_LIBRARY_LIMITS,
-  type EnvironmentId,
   type OpenBotLibraryAction,
   type OpenBotLibraryEntry,
   type OpenBotLibraryFilePreview,
   type OpenBotLibraryFolder,
   type OpenBotLibraryStorageBreakdown,
-  type OpenBotSpreadsheetFile,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotLibrary";
+import type { OpenBotSpreadsheetFile } from "@t3tools/contracts/openbotSpreadsheet";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { Image, ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";

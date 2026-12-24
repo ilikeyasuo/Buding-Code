@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Platform } from "nitro-ui-core";
 
 import { m } from "../../i18n/messages.ts";

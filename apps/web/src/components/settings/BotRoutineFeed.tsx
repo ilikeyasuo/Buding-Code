@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, OpenBotRoutineFeedAction } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotRoutineFeedAction } from "@t3tools/contracts/openbotChannels";
 import { calendarLinks, feedMessages as labels } from "@t3tools/shared/openbotRoutineFeed";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useMessages } from "gt-react";
 import { useState } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";

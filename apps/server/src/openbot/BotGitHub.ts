@@ -1,13 +1,13 @@
 // oxlint-disable effecttsgo/node-builtin-import -- HMAC signature verification requires node:crypto timingSafeEqual.
 import * as NodeCrypto from "node:crypto";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   OPENBOT_MAX_GITHUB_ACCOUNTS,
-  OpenBotChannelError,
   type OpenBotGitHubAccount,
   type OpenBotGitHubAction,
   type OpenBotGitHubRepository,
   type OpenBotGitHubSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotIntegrations";
 import {
   createGitHubRest,
   GitHubDeviceFlowError,

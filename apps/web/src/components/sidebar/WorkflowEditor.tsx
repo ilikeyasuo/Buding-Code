@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { OpenBotWorkflowDetail, OpenBotWorkflowRuns } from "@t3tools/contracts";
+import type {
+  OpenBotWorkflowDetail,
+  OpenBotWorkflowRuns,
+} from "@t3tools/contracts/openbotWorkflows";
 import {
   addWorkflowStep,
   connectWorkflowStep,
@@ -27,7 +30,7 @@ import {
   type WorkflowNodeKind,
   type WorkflowPoint,
 } from "@t3tools/shared/openbotWorkflows";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages } from "gt-react";
 import { BotIcon, PauseIcon, PlayIcon, PlusIcon, RedoIcon, UndoIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";

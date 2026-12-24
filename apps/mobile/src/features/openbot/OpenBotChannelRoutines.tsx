@@ -1,11 +1,11 @@
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import type { CalendarSelection, CalendarSlot } from "@t3tools/shared/openbotRoutineCalendar";
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotRoutineCard } from "@t3tools/contracts/openbot";
 import {
   OPENBOT_ROUTINE_INSTRUCTION_MAX_LENGTH,
   OPENBOT_ROUTINE_NAME_MAX_LENGTH,
-  type EnvironmentId,
-  type OpenBotRoutineCard,
   type OpenBotRoutineTarget,
   type OpenBotWebhook,
   type OpenBotWebhookResult,
@@ -13,13 +13,15 @@ import {
   type OpenBotChannelRoutineInput,
   type OpenBotRoutineLimitPolicy,
   type OpenBotRoutineMissedPolicy,
-  type OpenBotRoutineResultConnectionOption,
-  type OpenBotRoutineResultDelivery,
-  type OpenBotRoutineResultDeliveryReason,
-  type OpenBotRoutineResultDeliveryStatus,
-  type OpenBotRoutineResultDestination,
-  type OpenBotRoutineResultDestinationInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotRoutineResultConnectionOption,
+  OpenBotRoutineResultDelivery,
+  OpenBotRoutineResultDeliveryReason,
+  OpenBotRoutineResultDeliveryStatus,
+  OpenBotRoutineResultDestination,
+  OpenBotRoutineResultDestinationInput,
+} from "@t3tools/contracts/openbotRoutineResults";
 import {
   ROUTINE_KINDS,
   ROUTINE_DRAFT_KINDS,
@@ -44,7 +46,8 @@ import {
   switchDraftKind,
   type RoutineScheduleDraft,
 } from "@t3tools/shared/openbotRoutineSchedule";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { Pressable, TextInput, View } from "react-native";

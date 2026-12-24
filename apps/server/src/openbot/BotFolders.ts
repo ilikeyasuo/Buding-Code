@@ -1,4 +1,4 @@
-import type { ProjectTrackedFolder } from "@t3tools/contracts";
+import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 import { folderInside } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

@@ -1,11 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  OpenBotContextAction,
-  OpenBotContextResult,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OpenBotContextAction, OpenBotContextResult } from "@t3tools/contracts/openbotRuntime";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { Pressable, View } from "react-native";

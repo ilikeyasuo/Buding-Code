@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotAskUiAutoAnswer,
   OpenBotAskUiButton,
   OpenBotAskUiChoiceOption,
@@ -10,9 +10,8 @@ import type {
   OpenBotAskUiRequest,
   OpenBotAskUiResponder,
   OpenBotAskUiValue,
-  ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotAskUi";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useEffect, useRef, useState } from "react";

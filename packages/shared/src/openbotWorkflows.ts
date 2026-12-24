@@ -1,4 +1,7 @@
-import type { OpenBotWorkflowGraph, OpenBotWorkflowResult } from "@t3tools/contracts";
+import type {
+  OpenBotWorkflowGraph,
+  OpenBotWorkflowResult,
+} from "@t3tools/contracts/openbotWorkflows";
 import {
   ADD_KEYS,
   addFields,

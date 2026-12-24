@@ -2,7 +2,7 @@ import {
   PreviewSessionLookupError,
   type PreviewTakeover,
   type PreviewTakeoverResponse,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/preview";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

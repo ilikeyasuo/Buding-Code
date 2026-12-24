@@ -1,15 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_LIBRARY_LIMITS,
-  type EnvironmentId,
   type OpenBotLibraryAction,
   type OpenBotLibraryEntry,
   type OpenBotLibraryFilePreview,
   type OpenBotLibraryFolder,
   type OpenBotLibraryStorageBreakdown,
-  type OpenBotSpreadsheetFile,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotLibrary";
+import type { OpenBotSpreadsheetFile } from "@t3tools/contracts/openbotSpreadsheet";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Image, Pressable, ScrollView, TextInput, View } from "react-native";

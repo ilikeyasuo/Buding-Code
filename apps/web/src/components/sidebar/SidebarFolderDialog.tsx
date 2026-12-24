@@ -1,4 +1,4 @@
-import { OPENBOT_FOLDER_NAME_MAX_LENGTH } from "@t3tools/contracts";
+import { OPENBOT_FOLDER_NAME_MAX_LENGTH } from "@t3tools/contracts/openbotChannels";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";

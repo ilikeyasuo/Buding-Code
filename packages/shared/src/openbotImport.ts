@@ -2,7 +2,7 @@ import {
   OPENBOT_IMPORT_PART_BYTES,
   type OpenBotImportInput,
   type OpenBotImportResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotImport";
 import * as DateTime from "effect/DateTime";
 import { msg, type M } from "gt-i18n";
 import { formatBytes } from "./formatBytes.ts";

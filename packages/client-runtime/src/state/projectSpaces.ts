@@ -1,10 +1,10 @@
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type {
   ProjectSpace,
   ProjectSpaceId,
   ProjectSpaceSettings,
-  ScopedProjectRef,
-} from "@t3tools/contracts";
-import { DEFAULT_PROJECT_SPACE_SETTINGS } from "@t3tools/contracts";
+} from "@t3tools/contracts/projectSpaces";
+import { DEFAULT_PROJECT_SPACE_SETTINGS } from "@t3tools/contracts/projectSpaces";
 import { mergeProjectSpaceSettings } from "@t3tools/shared/projectSpaces";
 
 import type { HomeProjectScope } from "./homeProjectScopes.ts";

@@ -915,7 +915,9 @@ describe("OpenBot Host Computer Use", () => {
     Effect.gen(function* () {
       const nodeSqlite = yield* Effect.promise(() => import("node:sqlite"));
       const { BotRegistry } = yield* Effect.promise(() => import("./BotRegistry.ts"));
-      const { DEFAULT_SERVER_SETTINGS } = yield* Effect.promise(() => import("@t3tools/contracts"));
+      const { DEFAULT_SERVER_SETTINGS } = yield* Effect.promise(
+        () => import("@t3tools/contracts/settings"),
+      );
       const db = new nodeSqlite.DatabaseSync(":memory:");
       let enabledForAlpha = true;
       const registry = new BotRegistry(

@@ -1,12 +1,12 @@
-import {
-  OpenBotChannelError,
-  type OpenBotQueueAction,
-  type OpenBotQueueAttachment,
-  type OpenBotQueueItem,
-  type OpenBotQueueResult,
-  type OpenBotQueueSnapshot,
-  type OpenBotQueueSteerRefusalReason,
-} from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotQueueAction,
+  OpenBotQueueAttachment,
+  OpenBotQueueItem,
+  OpenBotQueueResult,
+  OpenBotQueueSnapshot,
+  OpenBotQueueSteerRefusalReason,
+} from "@t3tools/contracts/openbotRuntime";
 import type {
   AttachmentSummary,
   DeliveryContext,

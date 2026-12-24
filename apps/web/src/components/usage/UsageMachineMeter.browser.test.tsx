@@ -1,4 +1,4 @@
-import type { UsageMachineMetrics } from "@t3tools/contracts";
+import type { UsageMachineMetrics } from "@t3tools/contracts/usage";
 import { describe, expect, it } from "vite-plus/test";
 
 import "~/index.css";

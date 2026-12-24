@@ -1,8 +1,8 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotWrappedDaypart,
   OpenBotWrappedSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotWrapped";
 import { msg, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Share, View } from "react-native";

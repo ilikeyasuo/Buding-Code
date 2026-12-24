@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T } from "gt-react";
 
 import { VaultLinkAccount } from "./VaultLinkAccount";

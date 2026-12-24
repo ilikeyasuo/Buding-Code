@@ -1,12 +1,7 @@
 import { channelFailure, type LocalAttentionRequest } from "@t3tools/openbot-vendor";
-import {
-  CommandId,
-  liveQuestionRequestIds,
-  RunId,
-  ThreadId,
-  type ProjectId,
-  type PreviewTakeover,
-} from "@t3tools/contracts";
+import { CommandId, RunId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import { liveQuestionRequestIds } from "@t3tools/contracts/orchestrationV2";
+import type { PreviewTakeover } from "@t3tools/contracts/preview";
 import * as Effect from "effect/Effect";
 
 import type { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";

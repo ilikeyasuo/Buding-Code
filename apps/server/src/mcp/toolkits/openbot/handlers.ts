@@ -1,25 +1,22 @@
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { McpServerName, type McpServerConfig } from "@t3tools/contracts/agentTools";
+import { CommandId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BROWSER_PROFILE_NAME_MAX_LENGTH,
   BrowserProfile,
   BrowserProfileId,
-  CommandId,
   DEFAULT_BROWSER_PROFILE_ID,
   INCOGNITO_BROWSER_PROFILE_ID,
-  isOpenBotWorkThreadId,
-  McpServerName,
-  type McpServerConfig,
+  resolveBrowserProfiles,
+} from "@t3tools/contracts/browserProfile";
+import { isOpenBotWorkThreadId, type OpenBotBot } from "@t3tools/contracts/openbot";
+import {
   OPENBOT_BOT_FOLDER_LIMIT,
   OPENBOT_LOCAL_MEMBER_ID,
-  type OpenBotBot,
-  type OpenBotClientComputerCommand,
-  OrchestratorMcpFailure,
-  ProjectId,
-  ProviderInstanceId,
-  resolveBrowserProfiles,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
+import type { OpenBotClientComputerCommand } from "@t3tools/contracts/openbotClientComputer";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   ATTACHMENT_LIMITS,
   type Channel,

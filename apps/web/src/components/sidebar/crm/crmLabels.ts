@@ -1,5 +1,5 @@
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import type {
-  OpenBotBot,
   OpenBotCrmActivity,
   OpenBotCrmCustomer,
   OpenBotCrmEvery,
@@ -7,7 +7,7 @@ import type {
   OpenBotCrmOverview,
   OpenBotCrmPayment,
   OpenBotCrmProposal,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotCrm";
 import { msg, part, plural, type useMessages } from "gt-react";
 
 import {

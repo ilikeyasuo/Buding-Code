@@ -1,11 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  McpServerConfig,
-  ModelSelection,
-  OpenBotCatalogPlugin,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { McpServerConfig } from "@t3tools/contracts/agentTools";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OpenBotCatalogPlugin } from "@t3tools/contracts/openbotExtensions";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
@@ -44,7 +42,6 @@ import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Label } from "../ui/label";
 import { Switch } from "../ui/switch";
-import { Textarea } from "../ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import {
@@ -67,14 +64,15 @@ import {
 import { T3_CODE_MCP_SERVER_ID, T3CodeConnectWizard } from "./MarketplaceT3CodeConnect";
 import { MarketplaceXAppPage } from "./MarketplaceXAppPage";
 import {
-  configOf,
+  draftConfig,
   draftOf,
   draftProblem,
   keepsSavedValue,
   newVariableDraft,
   type McpServerDraft,
   type McpVariableDraft,
-} from "./mcpServerForm.logic";
+} from "@t3tools/client-runtime/mcp-server-form";
+import { ArgumentRows } from "./ArgumentRows";
 
 const APP_GROUP_LIMIT = 6;
 
@@ -1481,7 +1479,7 @@ export function MarketplaceServerPage({
     setAttempted(true);
     if (draftProblem(draft, taken) !== undefined) return;
     const cleanName = draft.name.trim();
-    const config = configOf(draft, isEdit ? existingConfig : undefined);
+    const config = draftConfig(draft, isEdit ? existingConfig : undefined);
     setSaving(true);
     setErrorText(null);
 
@@ -1638,19 +1636,24 @@ export function MarketplaceServerPage({
                 </p>
               ) : null}
             </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor={`${formId}-args`}>
-                <T>Arguments (one per line)</T>
-              </Label>
-              <Textarea
-                id={`${formId}-args`}
-                rows={3}
-                value={draft.args}
-                disabled={saving || !canUpdateSettings}
-                spellCheck={false}
-                onChange={(event) => update({ args: event.target.value })}
-              />
-            </div>
+            <ArgumentRows
+              rows={draft.args}
+              onChange={(args) => update({ args })}
+              readOnly={saving || !canUpdateSettings}
+            >
+              {({ title, description, addButton, list }) => (
+                <div className="grid gap-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label render={<span />} className="grow basis-0">
+                      {title}
+                    </Label>
+                    {saving || !canUpdateSettings ? null : addButton}
+                  </div>
+                  {list}
+                  <p className="text-xs text-muted-foreground">{description}</p>
+                </div>
+              )}
+            </ArgumentRows>
             <div className="grid gap-1.5">
               <Label htmlFor={`${formId}-cwd`}>
                 <T>Working directory (optional)</T>

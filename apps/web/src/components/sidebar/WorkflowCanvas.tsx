@@ -1,4 +1,5 @@
-import type { EnvironmentId, OpenBotWorkflowRuns } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotWorkflowRuns } from "@t3tools/contracts/openbotWorkflows";
 import {
   WORKFLOW_PORTS,
   isWorkflowStepKind,

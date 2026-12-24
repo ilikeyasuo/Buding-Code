@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, OpenBotContextAction, OpenBotContextResult } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotContextAction, OpenBotContextResult } from "@t3tools/contracts/openbotRuntime";
 import { msg, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { View } from "react-native";

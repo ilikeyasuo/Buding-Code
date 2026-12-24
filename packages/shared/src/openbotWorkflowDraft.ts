@@ -4,7 +4,7 @@ import type {
   OpenBotWorkflowResult,
   OpenBotWorkflowRuns,
   OpenBotWorkflows,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotWorkflows";
 import { msg, type M } from "gt-i18n";
 import {
   type WorkflowGraph,

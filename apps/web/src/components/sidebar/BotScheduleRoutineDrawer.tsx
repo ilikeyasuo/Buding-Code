@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_ROUTINE_INSTRUCTION_MAX_LENGTH,
   OPENBOT_ROUTINE_NAME_MAX_LENGTH,
-  type EnvironmentId,
   type OpenBotChannelRoutineInput,
   type OpenBotRoutineLimitPolicy,
   type OpenBotRoutineMissedPolicy,
@@ -10,7 +10,7 @@ import {
   type OpenBotWebhook,
   type OpenBotWebhookResult,
   type OpenBotWebhooks,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import type { CalendarSlot } from "@t3tools/shared/openbotRoutineCalendar";
 import {
   ROUTINE_DRAFT_KINDS,
@@ -35,7 +35,8 @@ import {
   type WebhookChange,
   type WebhookSecret,
 } from "@t3tools/shared/openbotRoutineSchedule";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { T, Var, useGT, useMessages } from "gt-react";
 import {
   ExternalLinkIcon,

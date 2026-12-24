@@ -4,10 +4,10 @@ import {
   type OpenBotBotList,
   OpenBotBotPurgeInput,
   OpenBotBotPurgeResult,
-  ProjectSpaceId,
-  ProviderInstanceId,
-  type ServerSettingsPatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
+import { ProjectSpaceId } from "@t3tools/contracts/projectSpaces";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { archiveDirectory, serializeEssentialMemories } from "@t3tools/openbot-vendor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";

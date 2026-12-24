@@ -1,4 +1,5 @@
-import type { OpenBotBot, OpenBotCrmCustomer, OpenBotCrmPayment } from "@t3tools/contracts";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotCrmCustomer, OpenBotCrmPayment } from "@t3tools/contracts/openbotCrm";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowDownIcon,

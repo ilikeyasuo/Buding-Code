@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import type {
-  EnvironmentId,
-  OpenBotBot,
   OpenBotChannel,
   OpenBotChannelIcon,
   OpenBotChannelImageInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { T, useGT } from "gt-react";
 import { PencilIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 import { useRef, useState } from "react";

@@ -3,7 +3,7 @@ import {
   PREVIEW_TEACH_MAX_DURATION_MS,
   PREVIEW_TEACH_MAX_STEPS,
   type PreviewTeachStep,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/preview";
 import type { CDPSession } from "playwright-core";
 
 function stepText(value: string, limit = 80) {

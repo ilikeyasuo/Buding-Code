@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { Option } from "effect";
+import * as Option from "effect/Option";
 import { T, Var, useGT } from "gt-react";
 import { HeartIcon, Share2Icon, XIcon } from "lucide-react";
 import { useId, useState } from "react";

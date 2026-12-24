@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_MAX_GITHUB_ACCOUNTS,
   OPENBOT_MESSAGING_STATUS_KEYS,
   normalizeOpenBotWhatsAppFailureNoticeLanguage,
-  type EnvironmentId,
   type OpenBotDiscordRole,
   type OpenBotMessagingConnection,
   type OpenBotMessagingHistoryEntry,
@@ -15,8 +15,8 @@ import {
   type OpenBotMessagingStatusTextsPatch,
   type OpenBotWhatsAppGroup,
   type OpenBotWhatsAppMode,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotIntegrations";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";

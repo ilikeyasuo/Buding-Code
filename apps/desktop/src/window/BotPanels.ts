@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- AppKit haptics run in one isolated JXA process while the island is open.
 import * as NodeChildProcess from "node:child_process";
-import type { DesktopBotDisplay, DesktopBotPanelCommand } from "@t3tools/contracts";
+import type { DesktopBotDisplay, DesktopBotPanelCommand } from "@t3tools/contracts/ipc";
 import * as Electron from "electron";
 import { BOT_PANEL_DISPLAYS_CHANNEL } from "../ipc/channels.ts";
 import {

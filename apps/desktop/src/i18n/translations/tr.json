@@ -2,22 +2,12 @@
   "f4938d5bca22a1ce": "Bud Code başlatılamadı",
   "eb7a98801da6a8d7": "Bu T3 ana dizini kullanılamıyor",
   "a296e790f9a214aa": [["requestedApp"], " uygulamasına geçilsin mi?"],
-  "0ce4afa127b42905": [
-    "Geçiş yapmak ",
-    ["runningApp"],
-    " uygulamasını kapatacaktır. Yerel terminallerdeki komutlar duracak ve çalışan ajanlar kesintiye uğrayabilir."
-  ],
+  "0ce4afa127b42905": ["Geçiş yapmak ", ["runningApp"], " uygulamasını kapatacaktır. Yerel terminallerdeki komutlar duracak ve çalışan ajanlar kesintiye uğrayabilir."],
   "ca6445ddae9080f7": [["requestedApp"], " sunucusuna geç"],
   "744985ab3a0d1e4e": "Vazgeç",
   "a1f25b9eb19f653d": [["requestedApp"], " uygulamasına geçilemiyor"],
   "e596d72661bcd5cc": "Uygulamanın hâlâ yüklü olduğunu ve onu açma izniniz olduğunu kontrol edin.",
-  "bc6141a0927f0417": [
-    "Bu mesajdan sonra ",
-    ["runningApp"],
-    " kapanacaktır. Devam etmek için ",
-    ["requestedApp"],
-    " uygulamasını kendiniz açın."
-  ],
+  "bc6141a0927f0417": ["Bu mesajdan sonra ", ["runningApp"], " kapanacaktır. Devam etmek için ", ["requestedApp"], " uygulamasını kendiniz açın."],
   "f0aae0299370cf86": "Bu cihazda, yerel ağınızda (LAN) veya tailnet ağınızda çalışan bir Bud Code geliştirme sunucusunun kök URL'sini girin.",
   "be9c862bf6362cf6": "index.html dosyasını içeren bir derleme klasörünün tam yolunu girin.",
   "2fcf62b16083c240": "Ön yüz tercihi kaydedilemedi",
@@ -30,30 +20,16 @@
   "542df728e6d87def": "Güncellemeler için sürümler sayfasını kontrol edin.",
   "c53bda742e62e95f": "Sürümleri aç",
   "d23471b4cf1b8ab7": "Kuruluşunuzun yönetilen politikası Bud Code uygulamasının başlamasını engelledi. Aşağıdaki ayrıntıları BT yöneticinize gönderin.",
-  "6f76b17e82bf1050": [
-    "Arka arkaya ",
-    ["count"],
-    " başlatma hatasının ardından Güvenli Mod etkin",
-    ["_gt_1"],
-    "."
-  ],
+  "6f76b17e82bf1050": ["Arka arkaya ", ["count"], " başlatma hatasının ardından Güvenli Mod etkin", ["_gt_1"], "."],
   "4b99117c06a10209": ["Sürüm ", ["version"], ". Günlükler: ", ["logDir"]],
-  "1bcc81b928a5c9ce": [
-    "Sürüm ",
-    ["version"],
-    ". Bud Code arka planda yeniden deniyor. Günlükler: ",
-    ["logDir"]
-  ],
+  "1bcc81b928a5c9ce": ["Sürüm ", ["version"], ". Bud Code arka planda yeniden deniyor. Günlükler: ", ["logDir"]],
   "a443218474237f08": "Bud Code Güvenli Mod Kurtarma",
   "cf90cdb07c0b7ca4": "Bud Code başlatılamadı",
   "2a1bb6d6e945a5e9": "Ayrıntıları kopyala",
   "36376190a4b2e0fa": "Çık",
   "8ac85f6f6b935f15": "Sunucu herhangi bir çıktı yazmadı.",
-  "32166c6d939ac7db": [
-    "Bud Code arka arkaya ",
-    ["count"],
-    " kez başlatılamadı ve Güvenli Modda açıldı."
-  ],
+  "32166c6d939ac7db": ["Bud Code arka arkaya ", ["count"], " kez başlatılamadı ve Güvenli Modda açıldı."],
+  "7ac6c5e098aabe51": "wslpath timed out waiting for WSL to respond.",
   "1690015a14f9452f": "Bud Code'un bu sürümü veritabanının geçiş geçmişini desteklemiyor. Veritabanına en son yazan derlemeyi kullanın veya uyumlu bir güncelleme yükleyin.",
   "4f12f349194f1c68": "WSL arka ucu hâlâ kullanılamıyor",
   "27ff954ff0cfbde7": "Bud Code bu başlatmada Windows arka ucunu kullanacak ve uygulama bir sonraki açılışında WSL'yi yeniden deneyecek.",
@@ -65,26 +41,8 @@
     ["flag"],
     "` parametresini geçirin. Ardından Bud Code'u yeniden açın. Ayrıca ayrı bir T3CODE_HOME ayarlayıp çalışan sunucuyla eşleştirebilirsiniz."
   ],
-  "da9407212671f103": [
-    "Bud Code arka plan hizmeti bu T3 ana dizinini kullanıyor (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ", sürüm ",
-    ["version"],
-    "). `",
-    ["command"],
-    "` komutuyla durdurup Bud Code'u yeniden açın. Ayrıca ayrı bir T3CODE_HOME ayarlayıp çalışan sunucuyla eşleştirebilirsiniz."
-  ],
-  "27213b9e6799c763": [
-    "Bud Code arka plan hizmeti bu T3 ana dizinini kullanıyor (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    "). `",
-    ["command"],
-    "` komutuyla durdurup Bud Code'u yeniden açın. Ayrıca ayrı bir T3CODE_HOME ayarlayıp çalışan sunucuyla eşleştirebilirsiniz."
-  ],
+  "da9407212671f103": ["Bud Code arka plan hizmeti bu T3 ana dizinini kullanıyor (PID ", ["pid"], ", port ", ["port"], ", sürüm ", ["version"], "). `", ["command"], "` komutuyla durdurup Bud Code'u yeniden açın. Ayrıca ayrı bir T3CODE_HOME ayarlayıp çalışan sunucuyla eşleştirebilirsiniz."],
+  "27213b9e6799c763": ["Bud Code arka plan hizmeti bu T3 ana dizinini kullanıyor (PID ", ["pid"], ", port ", ["port"], "). `", ["command"], "` komutuyla durdurup Bud Code'u yeniden açın. Ayrıca ayrı bir T3CODE_HOME ayarlayıp çalışan sunucuyla eşleştirebilirsiniz."],
   "4108ceda5e534331": [
     "Başka bir Bud Code sunucusu (örneğin `t3 serve` veya SSH üzerinden başlatılan biri) bu T3 ana dizinini kullanıyor (PID ",
     ["pid"],
@@ -203,17 +161,7 @@
   "2a45333e3f3c3b86": ["Bud Code ", ["version"], " zaten indiriliyor."],
   "ff98238d55935e08": "Güncelleme denetimi başarısız oldu",
   "fd5639b545281ae6": "Güncellemeler denetlenemedi.",
-  "e370358afa225f8f": [
-    "Bu ",
-    ["build"],
-    " derlemesi kendi başına ",
-    ["saved"],
-    " kanalından güncellenemez. Güncelleme kanalını yeniden ",
-    ["build"],
-    " olarak değiştirin veya ",
-    ["saved"],
-    " kanalına geçişi yeniden denemek için Güncelleme kanalının yanındaki İncele seçeneğini kullanın."
-  ],
+  "e370358afa225f8f": ["Bu ", ["build"], " derlemesi kendi başına ", ["saved"], " kanalından güncellenemez. Güncelleme kanalını yeniden ", ["build"], " olarak değiştirin veya ", ["saved"], " kanalına geçişi yeniden denemek için Güncelleme kanalının yanındaki İncele seçeneğini kullanın."],
   "1f5f812f6dfbddce": "Bilinmeyen bir hata oluştu. Lütfen daha sonra tekrar deneyin.",
   "21f3082feec7a4a3": "Güncelleme yapılamıyor",
   "f50c240922fc42a6": "Otomatik güncellemeler şu anda kullanılamıyor.",
@@ -259,12 +207,7 @@
   "3bf41a2e7adc1067": ["Bilgisayar araçlarını incele: ", ["tool"]],
   "0b6a070ceb65ffdc": "Bilgisayar araçlarını incele",
   "0494261ea79254a0": "Bilgisayar işlemini onayla",
-  "6f1dad441fdc09db": [
-    ["server"],
-    " üzerindeki ",
-    ["agent"],
-    " bu bilgisayarda bir işlem çalıştırmak istiyor."
-  ],
+  "6f1dad441fdc09db": [["server"], " üzerindeki ", ["agent"], " bu bilgisayarda bir işlem çalıştırmak istiyor."],
   "1b724aa461039271": "Reddet",
   "a4620bf76d66be52": "İzin ver",
   "bb83060b761c8f25": "Her zaman izin ver",

@@ -1,15 +1,13 @@
-import {
-  HtmlPreviewColor,
-  WS_METHODS,
-  type EnvironmentId,
-  type OpenBotChannelThread,
-  type PreviewTakeover,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OpenBotChannelThread } from "@t3tools/contracts/openbotChannels";
+import { HtmlPreviewColor, type PreviewTakeover } from "@t3tools/contracts/preview";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { HtmlRenderTheme } from "@t3tools/shared/htmlRender";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {

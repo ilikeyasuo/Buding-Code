@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { channelMessageCopyText } from "@t3tools/shared/openbotChannelCitations";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
 import { msg } from "gt-i18n";

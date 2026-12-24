@@ -1,5 +1,6 @@
 import type { SDKModel } from "@cursor/sdk";
-import { ProviderSessionId, ThreadId, type ServerProviderModel } from "@t3tools/contracts";
+import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import type { ProviderWorkflowMedia } from "@t3tools/provider-core/server/driver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";

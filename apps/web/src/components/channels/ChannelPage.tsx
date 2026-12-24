@@ -1,6 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { trackOpenBotChannelRead } from "@t3tools/client-runtime/state/thread-status";
-import { AuthAccessWriteScope, ThreadId } from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import type {
@@ -9,10 +10,11 @@ import type {
   NativeScrollEvent,
   NativeSyntheticEvent,
 } from "@legendapp/list/react";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  type AssistantCitation,
-  type ChatAttachment,
-  type EnvironmentId,
   OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
   OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
   OPENBOT_LOCAL_MEMBER_ID,
@@ -21,7 +23,6 @@ import {
   type OpenBotChannelFolderChange,
   type OpenBotChannelTask,
   type OpenBotChannelTaskWait,
-  type OpenBotBot,
   type OpenBotChannelMessage,
   type OpenBotChannelPage,
   type OpenBotChannelTaskAction,
@@ -29,9 +30,10 @@ import {
   openBotChannelActiveRuns,
   openBotChannelWorkerIds,
   openBotDictatedReply,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-tag-references";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import {
   ClockIcon,

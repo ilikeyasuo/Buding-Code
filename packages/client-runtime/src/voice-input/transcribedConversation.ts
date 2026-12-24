@@ -2,9 +2,11 @@ import {
   isOwnOpenBotMessage,
   openBotDictatedReply,
   type OpenBotChannelPage,
-  type ReadAloudSettings,
-} from "@t3tools/contracts";
-import { AsyncResult, type Atom, type AtomRegistry } from "effect/reactivity";
+} from "@t3tools/contracts/openbotChannels";
+import type { ReadAloudSettings } from "@t3tools/contracts/readAloud";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg, type M } from "gt-i18n";
 import type { createReadAloudController } from "../readAloud.ts";
 import type { EnvironmentThreadStructure } from "../state/models.ts";

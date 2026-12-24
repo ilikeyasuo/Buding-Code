@@ -1,4 +1,6 @@
-import type { EnvironmentId, OpenBotBot, OpenBotChannelSummary } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotChannelSummary } from "@t3tools/contracts/openbotChannels";
 
 const WATCH_PROTOCOL_VERSION = 1;
 

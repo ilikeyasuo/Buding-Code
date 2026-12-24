@@ -1,4 +1,4 @@
-import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts";
+import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { resolveEffectiveReadAloudSettings } from "../../speech/dictatedBotReply";
 import {

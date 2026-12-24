@@ -5,17 +5,17 @@ import {
   useRoute,
   type RouteProp,
 } from "@react-navigation/native";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthAccessWriteScope,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN,
-  type EnvironmentId,
   type OpenBotChannel,
   type OpenBotChannelRetryRule,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { channelBrowserKey, channelBrowserOf } from "@t3tools/shared/openbotChannelPresentation";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT } from "gt-react-native";
 import { Fragment, useRef, useState } from "react";
 import { Pressable, type ScrollViewInstance, TextInput, View } from "react-native";

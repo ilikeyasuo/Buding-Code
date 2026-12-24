@@ -1,18 +1,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  type ChatAttachment,
-  EnvironmentId,
-  type ModelSelection,
-  type OrchestrationV2TurnItem,
-  OpenBotBotError,
-  ProjectId,
-  type ProjectTrackedFolder,
-  ProviderInstanceId,
-  type ServerProvider,
-  type ServerSettings,
-  type ServerSettingsPatch,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OpenBotBotError } from "@t3tools/contracts/openbot";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings, ServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

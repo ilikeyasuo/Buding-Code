@@ -1,18 +1,16 @@
-import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
 import { useEnvironmentScope } from "../../state/server.ts";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import { MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  ChatAttachmentId,
-  MessageId,
   isOwnOpenBotMessage,
-  type AssistantCitation,
-  type ChatAttachment,
-  type EnvironmentId,
-  type OpenBotBot,
   type OpenBotChannelDecisionRoute,
   type OpenBotChannelMessage,
   type OpenBotChannelRoutineRunStatus,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import {
   assistantCitationLabel,
   assistantCitationsToPlainText,

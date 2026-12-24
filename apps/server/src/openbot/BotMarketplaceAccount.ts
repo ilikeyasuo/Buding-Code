@@ -1,5 +1,8 @@
 import * as Hex from "effect/encoding/Hex";
-import type { OpenBotMarketplaceInput, OpenBotMarketplaceResult } from "@t3tools/contracts";
+import type {
+  OpenBotMarketplaceInput,
+  OpenBotMarketplaceResult,
+} from "@t3tools/contracts/openbotMarketplace";
 import {
   AccountAccessTokens,
   CentralAuthOperationError,

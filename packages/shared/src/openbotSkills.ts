@@ -3,7 +3,7 @@ import type {
   OpenBotSkillChange,
   OpenBotSkillText,
   OpenBotSkillRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
 
 export type SkillDraft = OpenBotSkillText & { name: string; source?: OpenBotSkillRef };
 export const emptySkill: SkillDraft = { name: "", description: "", instructions: "" };

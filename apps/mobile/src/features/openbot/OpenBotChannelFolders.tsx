@@ -6,15 +6,15 @@ import {
   hostFolderTarget,
 } from "@t3tools/client-runtime/state/filesystem";
 import { ensureBrowseDirectoryPath } from "@t3tools/client-runtime/state/projects";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthFilesystemReadScope,
   openBotFolderOwner,
-  type EnvironmentId,
   type OpenBotFolderOwner,
   type OpenBotChannelFolderChange,
   type OpenBotChannelFolderList,
   type OpenBotChannelFolderInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { T, useGT, Var } from "gt-react-native";
 import { useState } from "react";
 import { TextInput, View } from "react-native";

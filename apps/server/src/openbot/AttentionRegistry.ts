@@ -1,10 +1,8 @@
-import type {
-  OpenBotAskUiRequest,
-  OpenBotEmailPendingConfirmation,
-  OpenBotMobileBridgeRequest,
-  OpenBotNearSignRequest,
-  OpenBotVaultSecretRequest,
-} from "@t3tools/contracts";
+import type { OpenBotAskUiRequest } from "@t3tools/contracts/openbotAskUi";
+import type { OpenBotEmailPendingConfirmation } from "@t3tools/contracts/openbotEmail";
+import type { OpenBotNearSignRequest } from "@t3tools/contracts/openbotExtensions";
+import type { OpenBotMobileBridgeRequest } from "@t3tools/contracts/openbotMobileBridge";
+import type { OpenBotVaultSecretRequest } from "@t3tools/contracts/openbotVault";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

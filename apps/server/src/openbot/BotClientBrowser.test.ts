@@ -1,20 +1,20 @@
 import * as NodeEvents from "node:events";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { AuthAccessReadScope, AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { OPENBOT_LOCAL_MEMBER_ID } from "@t3tools/contracts/openbotChannels";
 import {
-  AuthAccessReadScope,
-  AuthAccessWriteScope,
-  AuthSessionId,
   CLIENT_BROWSER_LIMITS,
-  OPENBOT_LOCAL_MEMBER_ID,
   type OpenBotClientBrowserCommand,
   type OpenBotClientBrowserPendingCommand,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotClientBrowser";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import { HttpRouter, type HttpServerRequest } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestClock from "effect/testing/TestClock";

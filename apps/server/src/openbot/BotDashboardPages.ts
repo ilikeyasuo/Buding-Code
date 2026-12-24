@@ -1,4 +1,4 @@
-import { OpenBotChannelError } from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   DASHBOARD_PAGE_PROTECTED_TITLE,
   DASHBOARD_PAGE_TOOL_DESCRIPTION,
@@ -40,7 +40,7 @@ import type {
   OpenBotDashboardPageAction,
   OpenBotDashboardPageList,
   OpenBotDashboardPageResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotDashboardPages";
 
 export type DashboardPageToolResponse = Effect.Success<ReturnType<typeof runDashboardPageTool>>;
 

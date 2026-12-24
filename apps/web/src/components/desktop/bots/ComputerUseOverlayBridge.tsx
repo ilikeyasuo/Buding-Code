@@ -2,8 +2,9 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION,
   type DesktopBotDisplay,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+} from "@t3tools/contracts/ipc";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useState } from "react";
 

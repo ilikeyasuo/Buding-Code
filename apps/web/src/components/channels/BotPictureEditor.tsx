@@ -1,9 +1,5 @@
-import type {
-  EnvironmentId,
-  OpenBotAvatarHue,
-  OpenBotAvatarImage,
-  OpenBotBot,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotAvatarHue, OpenBotAvatarImage, OpenBotBot } from "@t3tools/contracts/openbot";
 import { T, useGT } from "gt-react";
 import { PencilIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 import { useRef, useState } from "react";

@@ -2,8 +2,10 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { RuntimeMode } from "@t3tools/contracts";
-import { Argument, Command, Flag } from "effect/cli";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 import { channelLines, type ChannelView } from "../openbot/OpenBotAdmin.ts";
 import { projectLocationFlags } from "./config.ts";

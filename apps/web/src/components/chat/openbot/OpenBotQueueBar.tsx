@@ -5,13 +5,13 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import type {
-  EnvironmentId,
-  OpenBotBot,
   OpenBotQueueAttachment,
   OpenBotQueueItem,
   OpenBotQueueSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotRuntime";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowDownIcon,

@@ -3,7 +3,7 @@ import {
   type OpenBotWrappedDaypart,
   type OpenBotWrappedProfileKind,
   type OpenBotWrappedSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotWrapped";
 import { msg, type Msg } from "gt-i18n";
 
 export interface WrappedDaypartStat {

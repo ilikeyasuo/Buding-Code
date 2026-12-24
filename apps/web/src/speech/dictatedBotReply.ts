@@ -1,12 +1,9 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { followDictatedReply } from "@t3tools/client-runtime/voice-input";
-import type {
-  EnvironmentId,
-  MessageId,
-  ReadAloudSettings,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ReadAloudSettings } from "@t3tools/contracts/readAloud";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getClientSettings } from "../hooks/useSettings";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment } from "../state/server";

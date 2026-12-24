@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, OpenBotChannelSummary, OpenBotOrgMember } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotChannelSummary } from "@t3tools/contracts/openbotChannels";
+import type { OpenBotOrgMember } from "@t3tools/contracts/openbotExtensions";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { useNavigate, useParams } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
-import { T, useGT, Var } from "gt-react";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { ChevronDownIcon, UsersIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -11,7 +13,7 @@ import { cn } from "../../lib/utils";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatRelativeTime } from "../../timestampFormat";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { MemberAvatar } from "../channels/ChannelAvatar";
 import { reportChannelFailure } from "../channels/ChannelDialog";
 import { SidebarGroup, useSidebarMobile } from "../ui/sidebar";
@@ -56,6 +58,7 @@ function EnvironmentPeopleRows({
     | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const params = useParams({ strict: false });
   const { isMobile, setOpenMobile } = useSidebarMobile();
@@ -180,7 +183,7 @@ function EnvironmentPeopleRows({
             const previewText = lastMessage
               ? expandChatTagReferences(lastMessage.text)
               : presenceLabel;
-            const timestamp = lastMessage ? (formatRelativeTime(lastMessage.at)?.value ?? "") : "";
+            const timestamp = lastMessage ? formatCompactRelativeTime(lastMessage.at, m) : "";
             const isOpening = openingMemberId === member.id;
             return (
               <li key={member.id}>

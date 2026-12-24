@@ -1,4 +1,4 @@
-import type { OpenBotCrmCustomer, OpenBotCrmPayment } from "@t3tools/contracts";
+import type { OpenBotCrmCustomer, OpenBotCrmPayment } from "@t3tools/contracts/openbotCrm";
 
 import type { CrmCustomerPatch, CrmPlanItem } from "./crmHelpers";
 

@@ -1,14 +1,16 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthAccessWriteScope,
   OPENBOT_BROWSER_EXTENSION_X_RULES_PATH,
-  OPENBOT_LOCAL_MEMBER_ID,
+  X_PAGE_RULES_DEFAULT,
+  xPageRulesHash,
+} from "@t3tools/contracts/openbotBrowserExtensionX";
+import { OPENBOT_LOCAL_MEMBER_ID } from "@t3tools/contracts/openbotChannels";
+import {
   OpenBotClientBrowserFailureCode,
   OpenBotClientBrowserResultData,
   OpenBotClientBrowserTab,
-  TrimmedNonEmptyString,
-  X_PAGE_RULES_DEFAULT,
-  xPageRulesHash,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotClientBrowser";
 import {
   WEBHOOK_DELIVERY_BODY_BYTES_LIMIT as maxBytes,
   WebhookProtocol as protocol,
@@ -27,12 +29,10 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { WebSocket as UndiciWebSocket } from "undici";
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
-import {
-  HttpIncomingMessage,
-  HttpRouter,
-  type HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
+import * as HttpRouter from "effect/http/HttpRouter";
+import type * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";

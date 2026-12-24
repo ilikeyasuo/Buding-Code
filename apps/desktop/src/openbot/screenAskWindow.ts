@@ -6,7 +6,7 @@ import type {
   DesktopScreenAskDraft,
   DesktopScreenAskFloatingReplyInput,
   DesktopScreenAskRepliesUpdate,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 import { Message, MessageFlag, MessageType, Variant, sessionBus, type MessageBus } from "dbus-next";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

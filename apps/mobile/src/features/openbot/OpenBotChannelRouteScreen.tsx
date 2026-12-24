@@ -6,16 +6,16 @@ import {
 } from "@legendapp/list/react-native";
 import { StackActions, useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import { trackOpenBotChannelRead } from "@t3tools/client-runtime/state/thread-status";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  AuthAccessWriteScope,
   OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
   isOwnOpenBotMessage,
   openBotChannelActiveRuns,
   openBotChannelWorkerIds,
-  type AssistantCitation,
-  type ChatAttachment,
-  type EnvironmentId,
-  type OpenBotBot,
   type OpenBotChannelPage,
   type OpenBotChannelMessage,
   type OpenBotChannelStepKind,
@@ -23,7 +23,7 @@ import {
   type OpenBotChannelTaskAction,
   type OpenBotChannelTaskWait,
   type OpenBotChannelWorkStep,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-tag-references";
 import {
@@ -33,7 +33,7 @@ import {
   channelTaskInstructionPreview,
   stoppedChannelTasks,
 } from "@t3tools/shared/openbotChannelPresentation";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, Var } from "gt-react-native";
 import {
   useEffect,
@@ -992,6 +992,10 @@ function ChannelView(props: {
     onPressPreview: setPreviewFile,
     onJumpToMessage: stableOnJumpToMessage,
   };
+  const windowsDrivePaths = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.windowsDrivePaths,
+  );
   const timelineContext: ChannelTimelineContextValue = {
     environmentId,
     canAdmin,
@@ -1002,6 +1006,7 @@ function ChannelView(props: {
     formatTime,
     onOpenLink: stableOnOpenLink,
     onSendCardReply: channel.archived ? undefined : stableOnSendCardReply,
+    windowsDrivePaths,
   };
 
   const marksKey = useMemo(

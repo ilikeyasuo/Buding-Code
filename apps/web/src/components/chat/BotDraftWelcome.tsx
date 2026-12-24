@@ -1,5 +1,7 @@
-import type { EnvironmentId, OpenBotBot, ScopedProjectRef } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useMessages } from "gt-react";
 import { ArrowUpRightIcon, ZapIcon } from "lucide-react";
 

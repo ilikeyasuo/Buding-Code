@@ -3,12 +3,9 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { followDictatedReply } from "@t3tools/client-runtime/voice-input";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type OpenBotBot,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import type { WorkflowCommand } from "@t3tools/shared/openbotWorkflowDraft";
 import {
   workflowNodeLabels,

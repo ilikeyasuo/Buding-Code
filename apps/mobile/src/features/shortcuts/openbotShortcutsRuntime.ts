@@ -1,6 +1,7 @@
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { EnvironmentId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { requireOptionalNativeModule, type NativeModule } from "expo";
 import type { Action } from "expo-quick-actions";
 import { getMessages, msg } from "gt-react-native";

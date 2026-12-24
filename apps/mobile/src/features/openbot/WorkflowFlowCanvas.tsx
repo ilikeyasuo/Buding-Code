@@ -1,4 +1,4 @@
-import type { OpenBotBot } from "@t3tools/contracts";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
   placeKeys,
   workflowFlowTree,

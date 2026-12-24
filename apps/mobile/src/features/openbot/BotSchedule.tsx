@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { minuteTick } from "@t3tools/client-runtime/clock";
-import type { EnvironmentId, OpenBotBot, OpenBotChannelSummary } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotChannelSummary } from "@t3tools/contracts/openbotChannels";
 import {
   calendarEntries,
   calendarLabels as labels,
@@ -10,7 +12,7 @@ import {
   type CalendarEntry,
   type CalendarSelection,
 } from "@t3tools/shared/openbotRoutineCalendar";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { msg, useMessages, useLocale } from "gt-react-native";
 import { View, Pressable } from "react-native";

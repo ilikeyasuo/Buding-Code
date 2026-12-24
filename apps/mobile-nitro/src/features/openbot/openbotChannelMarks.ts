@@ -1,4 +1,7 @@
-import type { OpenBotChannelMessage, OpenBotChannelPinnedMessage } from "@t3tools/contracts";
+import type {
+  OpenBotChannelMessage,
+  OpenBotChannelPinnedMessage,
+} from "@t3tools/contracts/openbotChannels";
 
 export const CHANNEL_QUICK_REACTIONS = ["👍", "❤️", "🎉", "👀", "🔥"] as const;
 

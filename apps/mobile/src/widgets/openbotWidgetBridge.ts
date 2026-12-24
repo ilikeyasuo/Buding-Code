@@ -1,12 +1,9 @@
-import {
-  ThreadId,
-  type EnvironmentId,
-  type OpenBotBot,
-  type OpenBotChannelSummary,
-  type OpenBotCustomWidget,
-} from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotChannelSummary } from "@t3tools/contracts/openbotChannels";
+import type { OpenBotCustomWidget } from "@t3tools/contracts/openbotWidgets";
 import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, type M } from "gt-react-native";
 
 import { environmentPresentations } from "../state/presentation";

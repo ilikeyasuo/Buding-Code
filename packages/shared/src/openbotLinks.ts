@@ -1,4 +1,4 @@
-import type { OpenBotMarketplaceInput } from "@t3tools/contracts";
+import type { OpenBotMarketplaceInput } from "@t3tools/contracts/openbotMarketplace";
 import {
   agentTemplateIdFromWebAppSearch,
   createAgentTemplateShareUrl,

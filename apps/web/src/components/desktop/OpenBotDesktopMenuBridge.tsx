@@ -1,4 +1,5 @@
-import type { DesktopNotificationClickEvent, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopNotificationClickEvent } from "@t3tools/contracts/ipc";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent } from "react";

@@ -9,19 +9,24 @@ import {
   resolveThreadListRowStatus,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
-  isListedThreadLineage,
-  isOpenBotWorkThreadId,
-  openBotChannelIsUnread,
   TrimmedNonEmptyString,
   type EnvironmentId,
-  type OpenBotBot,
-  type OpenBotChannelSummary,
-  type OpenBotUnreadMarker,
-  type PreviewTakeover,
   type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  isOpenBotWorkThreadId,
+  type OpenBotBot,
+  type OpenBotUnreadMarker,
+} from "@t3tools/contracts/openbot";
+import {
+  openBotChannelIsUnread,
+  type OpenBotChannelSummary,
+} from "@t3tools/contracts/openbotChannels";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
+import type { PreviewTakeover } from "@t3tools/contracts/preview";
 import { openBotFolderRows } from "@t3tools/shared/openbotChannelPresentation";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { openBotEnvironmentsAtom } from "../../../state/botProjects";
 import { environmentPresentations } from "../../../state/presentation";
 import { previewEnvironment } from "../../../state/preview";

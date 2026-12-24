@@ -1,12 +1,12 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotRoutineResultConnectionOption,
   OpenBotRoutineResultDelivery,
   OpenBotRoutineResultDeliveryReason,
   OpenBotRoutineResultDeliveryStatus,
   OpenBotRoutineResultDestination,
   OpenBotRoutineResultDestinationInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotRoutineResults";
 import { T, useGT, Var } from "gt-react";
 import { RotateCwIcon, SendIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useId, useState } from "react";

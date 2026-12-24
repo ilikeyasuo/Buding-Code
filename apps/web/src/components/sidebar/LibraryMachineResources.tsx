@@ -1,6 +1,11 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, HostPressureLevel, HostResourcesSnapshot } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  HostPressureLevel,
+  HostResourcesSnapshot,
+} from "@t3tools/contracts/resourceTelemetry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { Plural, T, Var, part, plural, useGT, useMessages } from "gt-react";
 import {
   CpuIcon,
@@ -17,7 +22,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { cn } from "../../lib/utils";
 import { environmentHostPressureAtom } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
-import { percentOf, summarizeHostStorage } from "../chat/ThreadDetailsMachineLoad.logic";
+import { percentOf, summarizeHostStorage } from "@t3tools/client-runtime/host-storage";
 import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
 

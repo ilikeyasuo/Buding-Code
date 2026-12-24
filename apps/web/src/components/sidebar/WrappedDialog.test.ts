@@ -1,11 +1,7 @@
-import {
-  EnvironmentId,
-  type OpenBotBot,
-  type OpenBotWrappedSummary,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotWrappedSummary } from "@t3tools/contracts/openbotWrapped";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { OpenBotEnvironment } from "../../state/botProjects";

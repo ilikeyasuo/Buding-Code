@@ -1,5 +1,7 @@
 import type { LegendListRef } from "@legendapp/list/react";
-import type { AssistantCitation, MessageId, ScopedThreadRef } from "@t3tools/contracts";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { type M, useMessages, msg } from "gt-react";
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import {
@@ -15,7 +17,7 @@ export const CITATION_HIGHLIGHT_FADE_MS = 450;
 export const CITATION_HIGHLIGHT_TOTAL_MS =
   1.5 * CITATION_PULSE_DURATION_MS + CITATION_HIGHLIGHT_HOLD_MS + CITATION_HIGHLIGHT_FADE_MS;
 export const CITATION_HIGHLIGHT_OPACITY = "--assistant-citation-highlight-opacity";
-export const CITATION_HIGHLIGHT_PEAK = 0.45;
+export const CITATION_HIGHLIGHT_PEAK = 1;
 export const CITATION_WHOLE_MESSAGE_HIGHLIGHT_PEAK = 0.16;
 const CITATION_HIGHLIGHT_NAME = "t3-assistant-citation";
 const CITATION_PULSE_ANIMATION_ID = "t3-assistant-citation-pulse";

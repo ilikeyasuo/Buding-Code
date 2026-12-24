@@ -1,4 +1,4 @@
-import { Option } from "effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 const AGENT_REQUESTS_STORAGE_KEY = "openbot:agent-requests";

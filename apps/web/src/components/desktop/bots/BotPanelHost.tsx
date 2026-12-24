@@ -1,7 +1,7 @@
 import { useParams } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { useEffect, useRef, useState } from "react";
-import type { DesktopBotScreens } from "@t3tools/contracts";
+import type { DesktopBotScreens } from "@t3tools/contracts/ipc";
 import { useLocalStorage } from "../../../hooks/useLocalStorage";
 import AgentDock from "./AgentDock";
 import { BrowserTakeoverCard } from "../../preview/BrowserTakeoverCard";

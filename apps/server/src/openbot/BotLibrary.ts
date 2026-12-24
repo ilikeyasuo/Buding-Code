@@ -1,8 +1,8 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect FileSystem does not expose statfs for disk capacity queries.
 import * as NodeFSP from "node:fs/promises";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   OPENBOT_LIBRARY_LIMITS,
-  OpenBotChannelError,
   OpenBotLibraryFileSource,
   OpenBotLibraryFolder,
   type OpenBotLibraryAction,
@@ -15,7 +15,7 @@ import {
   type OpenBotLibraryStorageBreakdown,
   type OpenBotStorageCategory,
   type OpenBotStorageOverview,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotLibrary";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

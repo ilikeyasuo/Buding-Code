@@ -1,19 +1,20 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { SecretRequestItem } from "@t3tools/client-runtime/secret-request";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type OpenBotBot,
-  type OpenBotChannelRetry,
-  type OpenBotChannelTask,
-  type OpenBotChannelThread,
-  type ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type {
+  OpenBotChannelRetry,
+  OpenBotChannelTask,
+  OpenBotChannelThread,
+} from "@t3tools/contracts/openbotChannels";
 import { channelTaskInlineInstruction } from "@t3tools/shared/openbotChannelPresentation";
 import { useParams } from "@tanstack/react-router";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useLocale, Var } from "gt-react";
 import { PaperclipIcon, PauseIcon, RotateCwIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -361,6 +362,7 @@ export function MemberRequest({
   const requests = usePendingThreadRequests({
     ...scope,
     serverProjection: projection?.projection ?? null,
+    pendingRequests: projection ? derivePendingThreadRequests(projection.projection) : null,
     composerDraftTarget: threadRef,
     setComposerDraftPrompt: (target, prompt) =>
       useComposerDraftStore.getState().setPrompt(target, prompt),

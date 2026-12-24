@@ -1,6 +1,6 @@
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   OPENBOT_WRAPPED_LIMITS,
-  OpenBotChannelError,
   type OpenBotWrappedBotMetric,
   type OpenBotWrappedDaypart,
   type OpenBotWrappedHeatmapDay,
@@ -14,7 +14,7 @@ import {
   openbotWrappedDayCount,
   openbotWrappedWeekCount,
   openbotWrappedWeekOf,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotWrapped";
 import type { OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -39,8 +39,12 @@ import {
   emptyOpenBotAnalyticsTotals,
   openbotAnalyticsDate,
   validateOpenBotAnalyticsRange,
-} from "@t3tools/contracts";
-import { parseRateTable, priceUsage, type RateTable } from "../usage/usagePricing.ts";
+} from "@t3tools/contracts/openbotAnalytics";
+import {
+  parseRateTable,
+  priceUsageWithCacheSavings,
+  type RateTable,
+} from "../usage/usagePricing.ts";
 
 export interface BotWrappedBot {
   readonly id: string;
@@ -418,7 +422,7 @@ function parseProviderTurnUsage(
 }
 
 function estimateUsageTokensCostUsd(model: string, tokens: OpenBotUsageTokens): number | null {
-  const priced = priceUsage(FALLBACK_RATE_TABLE, {
+  const priced = priceUsageWithCacheSavings(FALLBACK_RATE_TABLE, {
     model,
     totals: {
       uncachedInputTokens: tokens.uncachedInput ?? 0,

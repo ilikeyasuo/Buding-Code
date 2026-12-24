@@ -1,4 +1,4 @@
-import type { OpenBotDashboardPageSummary } from "@t3tools/contracts";
+import type { OpenBotDashboardPageSummary } from "@t3tools/contracts/openbotDashboardPages";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

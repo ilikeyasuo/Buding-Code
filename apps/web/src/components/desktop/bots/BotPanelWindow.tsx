@@ -1,4 +1,4 @@
-import type { DesktopBotScreens } from "@t3tools/contracts";
+import type { DesktopBotScreens } from "@t3tools/contracts/ipc";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useStableCallback } from "../../../hooks/useStableCallback";

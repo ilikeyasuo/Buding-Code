@@ -1,11 +1,11 @@
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import {
-  AuthSettingsWriteScope,
   PROJECT_SPACE_NAME_MAX_LENGTH,
   type ProjectSpace,
   type ProjectSpaceId,
   type ProjectSpaceSettings,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectSpaces";
 import {
   assignProjectsToSpace,
   createProjectSpace,
@@ -19,7 +19,7 @@ import {
 } from "@t3tools/client-runtime/state/project-spaces";
 import { supportsSharedSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";

@@ -5,7 +5,7 @@ import type {
   OpenBotCrmPayment,
   OpenBotCrmSource,
   OpenBotCrmTone,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotCrm";
 
 export type CrmPlanItem = OpenBotCrmCustomer["plans"][number];
 export type CrmSourceErrorCode = NonNullable<OpenBotCrmSource["errorCode"]>;

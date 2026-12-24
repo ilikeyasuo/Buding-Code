@@ -1,4 +1,7 @@
-import type { OpenBotSideQuestionInput, OpenBotSideQuestionTurn } from "@t3tools/contracts";
+import type {
+  OpenBotSideQuestionInput,
+  OpenBotSideQuestionTurn,
+} from "@t3tools/contracts/openbotRuntime";
 
 export const SIDE_QUESTION_CHAT_MESSAGES = 60;
 export const SIDE_QUESTION_TEXT_LIMIT = 16_000;

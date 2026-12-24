@@ -2,21 +2,12 @@
   "f4938d5bca22a1ce": "Bud Code kon niet worden gestart",
   "eb7a98801da6a8d7": "Deze T3-home is niet beschikbaar",
   "a296e790f9a214aa": ["Overschakelen naar ", ["requestedApp"], "?"],
-  "0ce4afa127b42905": [
-    "Door over te schakelen wordt ",
-    ["runningApp"],
-    " gesloten. Opdrachten in lokale terminals stoppen en actieve agents kunnen worden onderbroken."
-  ],
+  "0ce4afa127b42905": ["Door over te schakelen wordt ", ["runningApp"], " gesloten. Opdrachten in lokale terminals stoppen en actieve agents kunnen worden onderbroken."],
   "ca6445ddae9080f7": ["Wisselen naar ", ["requestedApp"]],
   "744985ab3a0d1e4e": "Annuleren",
   "a1f25b9eb19f653d": ["Kan niet overschakelen naar ", ["requestedApp"]],
   "e596d72661bcd5cc": "Controleer of de app nog is geïnstalleerd en of je toestemming hebt om deze te openen.",
-  "bc6141a0927f0417": [
-    ["runningApp"],
-    " wordt na dit bericht gesloten. Open ",
-    ["requestedApp"],
-    " zelf om door te gaan."
-  ],
+  "bc6141a0927f0417": [["runningApp"], " wordt na dit bericht gesloten. Open ", ["requestedApp"], " zelf om door te gaan."],
   "f0aae0299370cf86": "Voer de basis-URL in van een draaiende Bud Code-ontwikkelserver op dit apparaat, je LAN of je tailnet.",
   "be9c862bf6362cf6": "Voer het volledige pad in naar een buildmap die index.html bevat.",
   "2fcf62b16083c240": "Kan de frontendvoorkeur niet opslaan",
@@ -29,30 +20,16 @@
   "542df728e6d87def": "Bekijk de releasepagina voor updates.",
   "c53bda742e62e95f": "Releases openen",
   "d23471b4cf1b8ab7": "Het beheerde beleid van je organisatie heeft voorkomen dat Bud Code werd gestart. Stuur de onderstaande gegevens naar je IT-beheerder.",
-  "6f76b17e82bf1050": [
-    "Veilige modus actief na ",
-    ["count"],
-    " opeenvolgende opstartfouten",
-    ["_gt_1"],
-    "."
-  ],
+  "6f76b17e82bf1050": ["Veilige modus actief na ", ["count"], " opeenvolgende opstartfouten", ["_gt_1"], "."],
   "4b99117c06a10209": ["Versie ", ["version"], ". Logs: ", ["logDir"]],
-  "1bcc81b928a5c9ce": [
-    "Versie ",
-    ["version"],
-    ". Bud Code probeert het op de achtergrond opnieuw. Logs: ",
-    ["logDir"]
-  ],
+  "1bcc81b928a5c9ce": ["Versie ", ["version"], ". Bud Code probeert het op de achtergrond opnieuw. Logs: ", ["logDir"]],
   "a443218474237f08": "Bud Code-herstel in veilige modus",
   "cf90cdb07c0b7ca4": "Bud Code kon niet starten",
   "2a1bb6d6e945a5e9": "Details kopiëren",
   "36376190a4b2e0fa": "Stop",
   "8ac85f6f6b935f15": "De server heeft geen uitvoer geschreven.",
-  "32166c6d939ac7db": [
-    "Bud Code kon ",
-    ["count"],
-    " keer achter elkaar niet opstarten en is geopend in de veilige modus."
-  ],
+  "32166c6d939ac7db": ["Bud Code kon ", ["count"], " keer achter elkaar niet opstarten en is geopend in de veilige modus."],
+  "7ac6c5e098aabe51": "wslpath timed out waiting for WSL to respond.",
   "1690015a14f9452f": "Deze versie van Bud Code ondersteunt de migratiegeschiedenis van de database niet. Gebruik de build die het laatst naar de database heeft geschreven of installeer een compatibele update.",
   "4f12f349194f1c68": "WSL-backend is nog steeds niet beschikbaar",
   "27ff954ff0cfbde7": "Bud Code gebruikt de Windows-backend voor deze start en probeert WSL opnieuw wanneer de app de volgende keer start.",
@@ -64,26 +41,8 @@
     ["flag"],
     "` door aan elk commando. Open Bud Code daarna opnieuw. Je kunt ook een aparte T3CODE_HOME instellen en koppelen met de draaiende server."
   ],
-  "da9407212671f103": [
-    "De Bud Code-achtergrondservice gebruikt deze T3-home (PID ",
-    ["pid"],
-    ", poort ",
-    ["port"],
-    ", versie ",
-    ["version"],
-    "). Stop deze met `",
-    ["command"],
-    "` en open Bud Code opnieuw. Je kunt ook een aparte T3CODE_HOME instellen en koppelen met de draaiende server."
-  ],
-  "27213b9e6799c763": [
-    "De Bud Code-achtergrondservice gebruikt deze T3-home (PID ",
-    ["pid"],
-    ", poort ",
-    ["port"],
-    "). Stop deze met `",
-    ["command"],
-    "` en open Bud Code opnieuw. Je kunt ook een aparte T3CODE_HOME instellen en koppelen met de draaiende server."
-  ],
+  "da9407212671f103": ["De Bud Code-achtergrondservice gebruikt deze T3-home (PID ", ["pid"], ", poort ", ["port"], ", versie ", ["version"], "). Stop deze met `", ["command"], "` en open Bud Code opnieuw. Je kunt ook een aparte T3CODE_HOME instellen en koppelen met de draaiende server."],
+  "27213b9e6799c763": ["De Bud Code-achtergrondservice gebruikt deze T3-home (PID ", ["pid"], ", poort ", ["port"], "). Stop deze met `", ["command"], "` en open Bud Code opnieuw. Je kunt ook een aparte T3CODE_HOME instellen en koppelen met de draaiende server."],
   "4108ceda5e534331": [
     "Een andere Bud Code-server (bijvoorbeeld `t3 serve`, of een server gestart via SSH) gebruikt deze T3-home (PID ",
     ["pid"],
@@ -150,10 +109,7 @@
   "68efd8afc5acda41": "Toestaan",
   "b99b41c2bbd45a69": "Blokkeren",
   "50f30c68d9047924": [["origin"], " wil je locatie weten"],
-  "d2531b5fc19c58b3": [
-    ["origin"],
-    " wil tekst en afbeeldingen zien die naar het klembord zijn gekopieerd"
-  ],
+  "d2531b5fc19c58b3": [["origin"], " wil tekst en afbeeldingen zien die naar het klembord zijn gekopieerd"],
   "c612416a88807275": "Sta Bud Code toe in Systeeminstellingen › Privacy en beveiliging en start Bud Code daarna opnieuw op.",
   "3dc72d36f773ee32": "Verlaten",
   "21da1557b49dac2b": "Blijven",
@@ -205,17 +161,7 @@
   "2a45333e3f3c3b86": ["Bud Code ", ["version"], " wordt al gedownload."],
   "ff98238d55935e08": "Controleren op updates mislukt",
   "fd5639b545281ae6": "Kan niet controleren op updates.",
-  "e370358afa225f8f": [
-    "Deze ",
-    ["build"],
-    "-build kan niet zelfstandig updaten vanaf het ",
-    ["saved"],
-    "-kanaal. Zet het updatekanaal terug op ",
-    ["build"],
-    ", of gebruik Bekijken naast Updatekanaal om opnieuw te proberen over te schakelen naar ",
-    ["saved"],
-    "."
-  ],
+  "e370358afa225f8f": ["Deze ", ["build"], "-build kan niet zelfstandig updaten vanaf het ", ["saved"], "-kanaal. Zet het updatekanaal terug op ", ["build"], ", of gebruik Bekijken naast Updatekanaal om opnieuw te proberen over te schakelen naar ", ["saved"], "."],
   "1f5f812f6dfbddce": "Er is een onbekende fout opgetreden. Probeer het later opnieuw.",
   "21f3082feec7a4a3": "Updates niet beschikbaar",
   "f50c240922fc42a6": "Automatische updates zijn momenteel niet beschikbaar.",

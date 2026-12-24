@@ -3,7 +3,10 @@ import { isFrpConnectorToken } from "@t3tools/shared/frpConnectorToken";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import * as ManagedLimits from "../../policy/managedLimits.ts";
+import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as CloudManagedEndpointRuntime from "../ManagedEndpointRuntime.ts";
 import * as FrpEndpointRuntime from "./FrpEndpointRuntime.ts";
 
@@ -17,10 +20,13 @@ const isFrpConfig = (config: RelayManagedEndpointRuntimeConfig | null) =>
 const make = Effect.gen(function* () {
   const cloudflared = yield* CloudManagedEndpointRuntime.make;
   const frp = yield* FrpEndpointRuntime.make;
+  const connectAllowed = ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy);
+  const tunnelWanted = yield* SubscriptionRef.make(false);
 
   const applyConfig = Effect.fn("ManagedTunnelRuntime.applyConfig")(function* (
     config: RelayManagedEndpointRuntimeConfig | null,
   ) {
+    yield* SubscriptionRef.set(tunnelWanted, connectAllowed && config !== null);
     if (isFrpConfig(config)) {
       yield* cloudflared.applyConfig(null);
       return yield* frp.applyConfig(config);
@@ -53,6 +59,7 @@ const make = Effect.gen(function* () {
     }),
     restartConnector,
     tunnelConnected: Stream.merge(cloudflared.tunnelConnected, frp.tunnelConnected),
+    tunnelWanted: SubscriptionRef.changes(tunnelWanted),
     withLinkStateLock: cloudflared.withLinkStateLock,
   });
 });

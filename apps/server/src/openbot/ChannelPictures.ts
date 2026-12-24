@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import { OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX } from "@t3tools/contracts";
+import { OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX } from "@t3tools/contracts/openbotChannels";
 import { ChannelImages, channelFailure, isValidAvatarImage } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
 

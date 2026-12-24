@@ -1,16 +1,14 @@
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
+import { DEFAULT_MODEL_BY_PROVIDER } from "@t3tools/contracts/model";
 import {
-  CODEX_LIVE_VOICES,
-  CommandId,
-  DEFAULT_MODEL_BY_PROVIDER,
-  isListedThreadLineage,
   isOpenBotWorkThreadId,
-  MessageId,
   OpenBotBotError,
-  type CodexLiveVoice,
   type OpenBotVoiceInput,
   type OpenBotVoiceEvent,
-  type OrchestrationMessageContext,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
+import { CODEX_LIVE_VOICES, type CodexLiveVoice } from "@t3tools/contracts/readAloud";
 import { redactSecrets } from "@t3tools/openbot-vendor";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

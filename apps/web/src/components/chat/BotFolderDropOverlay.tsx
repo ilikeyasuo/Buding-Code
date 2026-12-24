@@ -1,11 +1,10 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_BOT_FOLDER_LIMIT,
-  type EnvironmentId,
   type OpenBotChannelFolderChange,
-  type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { T, useGT, Var } from "gt-react";
 import { FolderInputIcon, PaperclipIcon } from "lucide-react";
 import { useContext, useState, type DragEvent } from "react";

@@ -1,15 +1,15 @@
 import * as NodeModule from "node:module";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import {
-  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
-  OpenBotChannelError,
-  type OpenBotMeetAction,
-  type OpenBotMeetCall,
-  type OpenBotMeetCallStatus,
-  type OpenBotMeetModelSettings,
-  type OpenBotMeetResult,
-  type OpenBotMeetSnapshot,
-} from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotMeetAction,
+  OpenBotMeetCall,
+  OpenBotMeetCallStatus,
+  OpenBotMeetModelSettings,
+  OpenBotMeetResult,
+  OpenBotMeetSnapshot,
+} from "@t3tools/contracts/openbotMeet";
+import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
 import { redactRoutineError } from "@t3tools/openbot-vendor";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";

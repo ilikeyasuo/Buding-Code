@@ -5,18 +5,18 @@ import {
   removeSpeechSynthesisModel,
   getSpeechSynthesisModels,
 } from "@t3tools/client-runtime/voice-input";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import {
-  AuthSettingsWriteScope,
   CODEX_LIVE_VOICES,
   READ_ALOUD_LABELS,
   READ_ALOUD_SPEEDS,
   CloudSpeechSynthesisProvider,
   type ReadAloudSettings,
-  CLOUD_SPEECH_PROVIDER_NAMES,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/readAloud";
+import { CLOUD_SPEECH_PROVIDER_NAMES } from "@t3tools/contracts/speech";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { msg } from "gt-i18n";
 import { useEffect, useState, useSyncExternalStore } from "react";

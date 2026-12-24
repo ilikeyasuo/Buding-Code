@@ -1,4 +1,4 @@
-import type { OpenBotQueueItem, OpenBotQueueSnapshot } from "@t3tools/contracts";
+import type { OpenBotQueueItem, OpenBotQueueSnapshot } from "@t3tools/contracts/openbotRuntime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

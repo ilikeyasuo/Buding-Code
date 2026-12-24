@@ -1,10 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { MessageId, ThreadId, type EnvironmentId, type OpenBotBot } from "@t3tools/contracts";
+import { MessageId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";

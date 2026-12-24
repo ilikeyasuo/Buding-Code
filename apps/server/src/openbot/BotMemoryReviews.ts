@@ -1,4 +1,5 @@
-import { isOpenBotWorkThreadId, type ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isOpenBotWorkThreadId } from "@t3tools/contracts/openbot";
 import {
   acceptedSuggestion,
   SkillReviewResult,

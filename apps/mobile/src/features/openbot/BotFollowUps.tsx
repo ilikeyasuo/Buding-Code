@@ -1,9 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_ASSISTANCE_FREQUENCIES,
   OPENBOT_ASSISTANCE_OFFER_KINDS,
   OPENBOT_FOLLOW_UP_TOPICS,
-  type EnvironmentId,
   type OpenBotAssistanceFrequency,
   type OpenBotAssistanceOfferKind,
   type OpenBotAssistanceSettings,
@@ -14,8 +14,8 @@ import {
   type OpenBotFollowUpSettings,
   type OpenBotFollowUpState,
   type OpenBotFollowUpTopic,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotFollowUps";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { TextInput, View } from "react-native";

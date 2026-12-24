@@ -1,10 +1,10 @@
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import {
-  OpenBotChannelError,
-  type OpenBotApprovalAutomationAction,
-  type OpenBotApprovalAutomationResult,
-  type OpenBotApprovalAutomationSnapshot,
-} from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotApprovalAutomationAction,
+  OpenBotApprovalAutomationResult,
+  OpenBotApprovalAutomationSnapshot,
+} from "@t3tools/contracts/openbotRuntime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

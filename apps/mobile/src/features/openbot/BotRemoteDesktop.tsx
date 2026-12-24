@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   RemoteDesktopAction,
   RemoteDesktopActiveSession,
   RemoteDesktopAuthMode,
@@ -8,8 +8,8 @@ import type {
   RemoteDesktopFrame,
   RemoteDesktopTempCodeRotation,
   RemoteDeviceSummary,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/remoteDesktop";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { msg, useMessages } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";

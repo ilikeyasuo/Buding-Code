@@ -1,4 +1,7 @@
-import { PROJECT_SPACE_NAME_MAX_LENGTH, type ProjectSpaceId } from "@t3tools/contracts";
+import {
+  PROJECT_SPACE_NAME_MAX_LENGTH,
+  type ProjectSpaceId,
+} from "@t3tools/contracts/projectSpaces";
 import {
   assignProjectsToSpace,
   createProjectSpace,

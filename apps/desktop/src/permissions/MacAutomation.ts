@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- macOS Automation TCC prompts invoke osascript directly.
 import * as NodeChildProcess from "node:child_process";
-import type { MacAutomationResult, MacAutomationTarget } from "@t3tools/contracts";
+import type { MacAutomationResult, MacAutomationTarget } from "@t3tools/contracts/ipc";
 import * as Effect from "effect/Effect";
 
 import { makeComponentLogger } from "../app/DesktopObservability.ts";

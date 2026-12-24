@@ -1,8 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Slack/WhatsApp webhook HMAC verification requires node:crypto.
 import * as NodeCrypto from "node:crypto";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   OPENBOT_MESSAGING_STATUS_LIMIT,
-  OpenBotChannelError,
   type OpenBotDiscordRole,
   type OpenBotMessagingAction,
   type OpenBotMessagingAttachment,
@@ -18,7 +18,7 @@ import {
   type OpenBotWhatsAppGroup,
   type OpenBotWhatsAppMode,
   type OpenBotWhatsAppSender,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotIntegrations";
 import {
   INPUT_LIMITS,
   type MessagingDiscordMention,

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
-import { AuthProvidersManageScope, type OpenBotImportResult } from "@t3tools/contracts";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import type { OpenBotImportResult } from "@t3tools/contracts/openbotImport";
 import { BotImportSession } from "@t3tools/shared/openbotImport";
 import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {

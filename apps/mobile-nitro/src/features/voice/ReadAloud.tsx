@@ -4,7 +4,7 @@ import {
   createReadAloudController,
   readAloudButtonAction,
 } from "@t3tools/client-runtime/read-aloud";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import { msg } from "gt-i18n";
 import { useSyncExternalStore } from "react";

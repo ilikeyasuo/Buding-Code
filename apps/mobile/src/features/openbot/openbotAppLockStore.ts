@@ -1,4 +1,4 @@
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { requireOptionalNativeModule, type NativeModule } from "expo";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";

@@ -1,4 +1,4 @@
-import type { OpenBotSpreadsheetCellEdit } from "@t3tools/contracts";
+import type { OpenBotSpreadsheetCellEdit } from "@t3tools/contracts/openbotSpreadsheet";
 
 export interface CellCoord {
   readonly row: number;

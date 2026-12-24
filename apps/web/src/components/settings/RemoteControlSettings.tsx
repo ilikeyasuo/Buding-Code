@@ -3,10 +3,10 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   formatRemoteDesktopCode,
   normalizeRemoteDesktopCode,
-  type EnvironmentId,
   type RemoteDesktopAction,
   type RemoteDesktopAuthMode,
   type RemoteDesktopConnectionKind,
@@ -16,8 +16,8 @@ import {
   type RemoteDesktopTempCodeRotation,
   type RemoteDesktopTransportPreference,
   type RemoteDeviceSummary,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/remoteDesktop";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,
@@ -57,7 +57,7 @@ import { BotComputerUsePanel } from "./BotComputerUse";
 import { OpenBotClientComputerSettings } from "./OpenBotClientComputerSettings";
 import { isMacPlatform } from "../../lib/utils";
 import { readOpenBotDesktopBridge } from "../../openbotDesktopBridge";
-import type { MacAutomationResult, MacAutomationTarget } from "@t3tools/contracts";
+import type { MacAutomationResult, MacAutomationTarget } from "@t3tools/contracts/ipc";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";

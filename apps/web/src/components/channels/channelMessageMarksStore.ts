@@ -1,9 +1,9 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotChannelMessageMarks,
   OpenBotChannelPage,
   OpenBotChannelPinnedMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { create } from "zustand";
 
 export interface ChannelPinnedMessage {

@@ -1,11 +1,10 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  type ProjectSpace,
-  type ProjectSpaceId,
-  type ProjectSpaceSettings,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type {
+  ProjectSpace,
+  ProjectSpaceId,
+  ProjectSpaceSettings,
+} from "@t3tools/contracts/projectSpaces";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

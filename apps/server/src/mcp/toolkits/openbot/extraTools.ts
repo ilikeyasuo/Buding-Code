@@ -1,18 +1,17 @@
+import { ProjectId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { isOpenBotWorkThreadId } from "@t3tools/contracts/openbot";
+import { OpenBotAskUiValue } from "@t3tools/contracts/openbotAskUi";
+import { OPENBOT_LOCAL_MEMBER_ID } from "@t3tools/contracts/openbotChannels";
 import {
   isOpenBotSettingLinkId,
-  isOpenBotWorkThreadId,
-  OPENBOT_LOCAL_MEMBER_ID,
   OPENBOT_SETTING_LINK_ROUTES,
   OPENBOT_SETTING_LINK_SCOPES,
   openbotSettingLinkItemType,
-  OpenBotAskUiValue,
   OpenBotSettingLinkChatCard,
   OpenBotSettingLinkIdSchema,
-  OrchestratorMcpFailure,
-  ProjectId,
-  TrimmedNonEmptyString,
   type OpenBotSettingLinkId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotSettingLinks";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Random from "effect/Random";
@@ -26,10 +25,14 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
-import { mcpServerVariableRecord } from "@t3tools/contracts";
+import { mcpServerVariableRecord } from "@t3tools/contracts/agentTools";
 import { redactSecrets, type ChannelMessage } from "@t3tools/openbot-vendor";
 import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
 import * as ServerConfig from "../../../config.ts";

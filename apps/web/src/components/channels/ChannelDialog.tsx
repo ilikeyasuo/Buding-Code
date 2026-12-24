@@ -5,17 +5,17 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  type EnvironmentId,
   OPENBOT_CHANNEL_INSTRUCTIONS_MAX_LENGTH,
   OPENBOT_CHANNEL_NAME_MAX_LENGTH,
   OPENBOT_CHANNEL_TITLE_MAX_LENGTH,
-  type OpenBotBot,
   type OpenBotChannel,
   type OpenBotChannelDraft,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getMessages, msg, T, useGT, Var } from "gt-react";
 import { CrownIcon, XIcon } from "lucide-react";
 import { useId, useState } from "react";

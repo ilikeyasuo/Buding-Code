@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotAskUiAutoAnswer,
   OpenBotAskUiButton,
   OpenBotAskUiChoiceOption,
@@ -9,9 +9,8 @@ import type {
   OpenBotAskUiRequest,
   OpenBotAskUiResponder,
   OpenBotAskUiValue,
-  ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotAskUi";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Haptics from "expo-haptics";
 import { msg, useMessages } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";

@@ -4,18 +4,17 @@ import {
   openBotDirectThreads,
   openBotReadState,
 } from "@t3tools/client-runtime/state/thread-status";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { OpenBotBot, OpenBotUnreadChange } from "@t3tools/contracts/openbot";
+import type { OpenBotAgentTask } from "@t3tools/contracts/openbotAgentTasks";
 import {
-  AuthAccessWriteScope,
   OPENBOT_FOLDER_LEVELS,
   openBotChannelIsUnread,
   openBotChannelReadAll,
-  type OpenBotAgentTask,
-  type OpenBotBot,
   type OpenBotChannelSummary,
   type OpenBotSidebarAction,
   type OpenBotSidebarPin,
-  type OpenBotUnreadChange,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { channelMessageCopyText } from "@t3tools/shared/openbotChannelCitations";
 import {
@@ -31,7 +30,7 @@ import {
   type OpenBotFolder,
 } from "@t3tools/shared/openbotChannelPresentation";
 import { openBotMarketLink, type OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navigation";

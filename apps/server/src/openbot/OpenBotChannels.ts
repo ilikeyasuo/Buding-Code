@@ -37,7 +37,8 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Mime from "effect/http/Mime";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -74,32 +75,33 @@ import {
 } from "../provider/ClaudeModelCatalog.ts";
 import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
+import { McpServerName } from "@t3tools/contracts/agentTools";
+import { ProjectId, type RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ChatAttachmentId,
-  isOpenBotWorkThreadId,
-  McpServerName,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
+import type { SelectProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { isOpenBotWorkThreadId, type OpenBotAvatarHue } from "@t3tools/contracts/openbot";
+import {
   OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN,
   OPENBOT_LOCAL_MEMBER_ID,
-  type OpenBotAvatarHue,
   OpenBotChannelError,
-  type OpenBotContextAction,
-  type OpenBotContextResult,
-  type OpenBotContextState,
-  type OpenBotSideQuestionInput,
-  type OpenBotSideQuestionResult,
-  type OpenBotWorkflowGraph,
-  ProjectId,
-  type RuntimeRequestId,
-  ThreadId,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-  type SelectProviderOptionDescriptor,
-  type ServerSettingsError,
-  type ModelSelection,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotContextAction,
+  OpenBotContextResult,
+  OpenBotContextState,
+  OpenBotSideQuestionInput,
+  OpenBotSideQuestionResult,
+} from "@t3tools/contracts/openbotRuntime";
+import type { OpenBotWorkflowGraph } from "@t3tools/contracts/openbotWorkflows";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { DirectEndpoints } from "../environment/DirectEndpoints.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";

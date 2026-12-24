@@ -2,13 +2,13 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   type EnvironmentId,
   MessageId,
-  type OpenBotConversationSearchHit,
-  type OpenBotLibraryEntry,
   ScheduledTaskId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OpenBotConversationSearchHit } from "@t3tools/contracts/openbot";
+import type { OpenBotLibraryEntry } from "@t3tools/contracts/openbotLibrary";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   BellIcon,
@@ -52,7 +52,7 @@ import type { OpenBotEnvironment } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { openBotDialog } from "../BotDialog";
 import { useOpenBotMessage } from "../chat/citationProcedure";
 import { useBotDirectMessages } from "../sidebar/botDirectMessages";
@@ -1479,7 +1479,7 @@ export function OpenBotGlobalSearchContent({
                     </span>
                     {hit.createdAt ? (
                       <span className="shrink-0 text-xs text-muted-foreground">
-                        {formatRelativeTimeLabel(hit.createdAt, undefined, m)}
+                        {formatRelativeTimeLabel(hit.createdAt, m)}
                       </span>
                     ) : null}
                   </div>

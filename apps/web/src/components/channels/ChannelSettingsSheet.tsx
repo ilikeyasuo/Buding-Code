@@ -1,20 +1,19 @@
 import { useAtomValue } from "@effect/atom-react";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  AuthAccessWriteScope,
-  type EnvironmentId,
-  GEMINI_DECISION_MODEL_ID,
   OPENBOT_CHANNEL_INSTRUCTIONS_MAX_LENGTH,
   OPENBOT_CHANNEL_NAME_MAX_LENGTH,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN,
   OPENBOT_CHANNEL_TITLE_MAX_LENGTH,
-  type OpenBotBot,
   type OpenBotChannel,
   type OpenBotChannelDraft,
   type OpenBotChannelRetryRule,
-  textGeneratorForSelection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
+import { GEMINI_DECISION_MODEL_ID, textGeneratorForSelection } from "@t3tools/contracts/settings";
 import { channelBrowserKey, channelBrowserOf } from "@t3tools/shared/openbotChannelPresentation";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react";

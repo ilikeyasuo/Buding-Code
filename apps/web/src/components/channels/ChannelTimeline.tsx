@@ -6,17 +6,16 @@ import {
   type MaintainScrollAtEndOptions,
 } from "@legendapp/list/react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import { OPENBOT_MESSAGE_REACTIONS, type OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  AuthAccessWriteScope,
-  type ContextMenuItem,
-  type EnvironmentId,
   isOwnOpenBotMessage,
-  OPENBOT_MESSAGE_REACTIONS,
-  type OpenBotBot,
   type OpenBotChannelDecisionRoute,
   type OpenBotChannelMessage,
   type OpenBotChannelRoutineRunStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
 import { Plural, T, useGT, useLocale, Var } from "gt-react";
@@ -134,6 +133,7 @@ export interface ChannelTimelineProps {
 
 interface ChannelTimelineRowContextValue {
   readonly environmentId: EnvironmentId;
+  readonly windowsDrivePaths: boolean | undefined;
   readonly archived: boolean;
   readonly canAdmin: boolean;
   readonly canSend: boolean;
@@ -429,6 +429,7 @@ const ChannelTimelineRow = memo(function ChannelTimelineRow(props: ChannelTimeli
             canSend={ctx.canSend}
             canDeleteMessage={ctx.canDeleteMessage}
             environmentId={ctx.environmentId}
+            windowsDrivePaths={ctx.windowsDrivePaths}
             entry={row.entry}
             continued={row.continued}
             quoted={props.quoted}
@@ -462,6 +463,10 @@ export const ChannelTimeline = memo(function ChannelTimeline(props: ChannelTimel
   const canDeleteMessage = useAtomValue(
     serverEnvironment.deleteOpenBotChannelMessage.permissionAtom(environmentId),
   );
+  const windowsDrivePaths = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.windowsDrivePaths,
+  );
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { open: openBotDm } = useBotDirectMessages();
   const statusLabel = useRunStatusLabel();
@@ -475,6 +480,7 @@ export const ChannelTimeline = memo(function ChannelTimeline(props: ChannelTimel
   const messagesById = new Map(props.messages.map((entry) => [entry.id, entry]));
   const rowContext: ChannelTimelineRowContextValue = {
     environmentId,
+    windowsDrivePaths,
     archived: props.archived,
     canAdmin,
     canSend,
@@ -814,6 +820,7 @@ function MessageRow(props: {
   readonly canSend: boolean;
   readonly canDeleteMessage: boolean;
   readonly environmentId: EnvironmentId;
+  readonly windowsDrivePaths: boolean | undefined;
   readonly entry: OpenBotChannelMessage;
   readonly continued: boolean;
   readonly quoted: OpenBotChannelMessage | undefined;
@@ -1115,7 +1122,12 @@ function MessageRow(props: {
         <>
           {reactionPopover}
           {entry.author.kind == "agent" && !streaming && message.text.trim().length > 0 ? (
-            <ReadAloudButton id={channelReadAloudId(entry)} text={message.text} />
+            <ReadAloudButton
+              id={channelReadAloudId(entry)}
+              text={message.text}
+              environmentId={props.environmentId}
+              windowsDrivePaths={props.windowsDrivePaths}
+            />
           ) : null}
           {copyText.length > 0 ? (
             <MessageCopyButton text={copyText} size="icon-xs" variant="ghost" />
@@ -1204,7 +1216,12 @@ function MessageRow(props: {
             </Button>
           ) : null}
           {entry.author.kind == "agent" && !streaming && message.text.trim().length > 0 ? (
-            <ReadAloudButton id={channelReadAloudId(entry)} text={message.text} />
+            <ReadAloudButton
+              id={channelReadAloudId(entry)}
+              text={message.text}
+              environmentId={props.environmentId}
+              windowsDrivePaths={props.windowsDrivePaths}
+            />
           ) : null}
           {copyText.length > 0 ? (
             <MessageCopyButton text={copyText} size="icon-xs" variant="ghost" />

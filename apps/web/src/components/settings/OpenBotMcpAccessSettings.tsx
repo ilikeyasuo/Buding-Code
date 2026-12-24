@@ -1,16 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_OPENBOT_MCP_SERVER_ACCESS,
   OPENBOT_MCP_ACCESS_ACTIONS,
   OPENBOT_MCP_SERVER_ACCESS_LEVELS,
-  type EnvironmentId,
   type OpenBotMcpAccessConnection,
   type OpenBotMcpAccessPermissionAction,
   type OpenBotMcpServerAccess,
   type OpenBotMcpServerAccessLevel,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotMcpAccess";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   CopyIcon,

@@ -1,11 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import { MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  MessageId,
   OPENBOT_ASSISTANCE_FREQUENCIES,
   OPENBOT_ASSISTANCE_OFFER_KINDS,
   OPENBOT_FOLLOW_UP_SOURCES,
   OPENBOT_FOLLOW_UP_TOPICS,
-  type EnvironmentId,
   type OpenBotAssistanceFrequency,
   type OpenBotAssistanceIssue,
   type OpenBotAssistanceOffer,
@@ -20,10 +19,10 @@ import {
   type OpenBotFollowUpSource,
   type OpenBotFollowUpState,
   type OpenBotFollowUpTopic,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotFollowUps";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,

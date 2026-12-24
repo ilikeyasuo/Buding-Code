@@ -1,15 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import type {
-  EnvironmentId,
   OpenBotAgentBrowserProfile,
-  OpenBotBot,
   OpenBotBrowserProfile,
   OpenBotBrowserProfilesAction,
-  OpenBotClientBrowserAction,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotBrowserProfiles";
+import type { OpenBotClientBrowserAction } from "@t3tools/contracts/openbotClientBrowser";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";

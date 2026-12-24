@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { OPENBOT_GOOGLE_APPS, type EnvironmentId, type OpenBotGoogleApp } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OPENBOT_GOOGLE_APPS, type OpenBotGoogleApp } from "@t3tools/contracts/openbotGoogleApps";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,

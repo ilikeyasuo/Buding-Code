@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  AuthFilesystemReadScope,
-  type EnvironmentId,
-  type OpenBotWorkflowFileAction,
-  type OpenBotWorkflowFileResult,
-} from "@t3tools/contracts";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OpenBotWorkflowFileAction,
+  OpenBotWorkflowFileResult,
+} from "@t3tools/contracts/openbotWorkflowFiles";
 import {
   WORKFLOW_ASSET_TYPES,
   WORKFLOW_PICTURE_TYPES,

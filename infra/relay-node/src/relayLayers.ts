@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/effect-fn-opportunity -- constant stand-ins for hosted-only services.
+import * as Aead from "effect/crypto/Aead";
 import * as Digest from "effect/crypto/Digest";
 import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -36,6 +37,7 @@ import * as EnvironmentLinks from "t3code-relay/src/environments/EnvironmentLink
 import * as EnvironmentPublishSignatures from "t3code-relay/src/environments/EnvironmentPublishSignatures.ts";
 import * as HostRequests from "t3code-relay/src/environments/HostRequests.ts";
 import * as ManagedEndpointAllocations from "t3code-relay/src/environments/ManagedEndpointAllocations.ts";
+import * as ManagedEndpointConnectorTokens from "t3code-relay/src/environments/ManagedEndpointConnectorTokens.ts";
 import * as ManagedEndpointReaper from "t3code-relay/src/environments/ManagedEndpointReaper.ts";
 import * as ManagedEndpointReleaseQueue from "t3code-relay/src/environments/ManagedEndpointReleaseQueue.ts";
 import * as ManagedTunnelLimits from "t3code-relay/src/environments/ManagedTunnelLimits.ts";
@@ -53,6 +55,7 @@ import type { CloudMintKeyPair } from "./keys.ts";
 import * as OidcIdentityVerifier from "./OidcIdentityVerifier.ts";
 
 const layerWebcrypto = Layer.mergeAll(
+  Aead.layerWebCrypto,
   Digest.layerWebCrypto,
   Mac.layerWebCrypto,
   Signature.layerWebCrypto,
@@ -73,6 +76,9 @@ export const relayConfiguration = (settings: RelayNodeSettings, keys: CloudMintK
     cloudMintPublicKey: keys.publicKeyPem,
     managedEndpointBaseDomain: settings.tunnelDomain,
     managedEndpointNamespace: settings.namespace,
+    managedEndpointConnectorTokenKey: Redacted.make(
+      `managed-endpoint-connector-token:${keys.privateKeyPem}`,
+    ),
   });
 
 /** Every environment and device of an account is allowed; the hosted cap is a plan limit. */
@@ -105,6 +111,7 @@ const layerNoPushQueues = Layer.mergeAll(
 
 /** Host requests match approvals by verified email; without that directory none match. */
 const layerNoAccountAddresses = Layer.succeed(HostRequests.AccountAddresses, {
+  listDigests: () => Effect.succeed([]),
   verifiedDigests: () => Effect.succeed([]),
 });
 
@@ -224,6 +231,7 @@ export const layerRuntime = (settings: RelayNodeSettings, keys: CloudMintKeyPair
           CloudflareApiPause.layer,
           EnvironmentLinks.layer,
           ManagedEndpointAllocations.layer,
+          ManagedEndpointConnectorTokens.layer,
           layerUnlimitedTunnels,
         ),
       ),

@@ -1,21 +1,23 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import {
-  type OpenBotDashboardAction,
-  type OpenBotDashboardCard,
-  type OpenBotDashboardPage,
-  type OpenBotDashboardPageAction,
-  type OpenBotDashboardPageIcon,
-  type OpenBotDashboardPageSummary,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import type {
+  OpenBotDashboardAction,
+  OpenBotDashboardCard,
+} from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotDashboardPage,
+  OpenBotDashboardPageAction,
+  OpenBotDashboardPageIcon,
+  OpenBotDashboardPageSummary,
+} from "@t3tools/contracts/openbotDashboardPages";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   dashboardActions,
   dashboardPrompt,
   dashboardStatus,
 } from "@t3tools/shared/openbotDashboard";
 import { dashboardChart } from "@t3tools/shared/openbotDashboardChart";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { part, plural, T, useGT, useLocale, useMessages } from "gt-react";
 import {
   AppWindowIcon,

@@ -10,7 +10,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type * as NodeTls from "node:tls";
 import * as NodeURL from "node:url";
-import { OpenBotChannelError } from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import { ChannelViewer } from "./AgentAccessStore.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -31,12 +31,14 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
+import { McpServerName, type McpServerConfig } from "@t3tools/contracts/agentTools";
+import type { OpenBotServerAuditEntry } from "@t3tools/contracts/openbotAdminPolicies";
+import type { OpenBotClientComputerSnapshot } from "@t3tools/contracts/openbotClientComputer";
+import type { OpenBotComputerUseSnapshot } from "@t3tools/contracts/openbotComputerUse";
 import {
-  McpServerName,
   OpenBotBackgroundProcess,
   type OpenBotBackgroundProcessStatus,
   OpenBotCatalogPlugin,
-  type OpenBotClientComputerSnapshot,
   type OpenBotComputerActivityActionEntry,
   type OpenBotComputerActivityAgentSummary,
   type OpenBotComputerActivityClientDevice,
@@ -45,7 +47,6 @@ import {
   type OpenBotComputerActivityReport,
   type OpenBotComputerActivityScreenshotMeta,
   type OpenBotComputerActivitySession,
-  type OpenBotComputerUseSnapshot,
   type OpenBotExtensionsAction,
   type OpenBotExtensionsResult,
   type OpenBotExtensionsSnapshot,
@@ -76,9 +77,7 @@ import {
   type OpenBotRemoteDesktopSetupTarget,
   type OpenBotRemoteDesktopSnapshot,
   type OpenBotRemoteDesktopTestStatus,
-  type OpenBotServerAuditEntry,
-  type McpServerConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotExtensions";
 import { redactSecrets } from "@t3tools/openbot-vendor";
 import {
   NEAR_PASSKEY_WALLET_ORIGIN,

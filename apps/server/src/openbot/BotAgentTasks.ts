@@ -1,15 +1,15 @@
-import {
-  OpenBotChannelError,
-  type OpenBotAgentTask,
-  type OpenBotAgentTaskAction,
-  type OpenBotAgentTaskMessage,
-  type OpenBotAgentTaskOrigin,
-  type OpenBotAgentTaskOutcome,
-  type OpenBotAgentTaskReadState,
-  type OpenBotAgentTaskResult,
-  type OpenBotAgentTaskState,
-  type OpenBotAgentTasksSnapshot,
-} from "@t3tools/contracts";
+import type {
+  OpenBotAgentTask,
+  OpenBotAgentTaskAction,
+  OpenBotAgentTaskMessage,
+  OpenBotAgentTaskOrigin,
+  OpenBotAgentTaskOutcome,
+  OpenBotAgentTaskReadState,
+  OpenBotAgentTaskResult,
+  OpenBotAgentTaskState,
+  OpenBotAgentTasksSnapshot,
+} from "@t3tools/contracts/openbotAgentTasks";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import { INPUT_LIMITS, type OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";

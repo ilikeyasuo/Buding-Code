@@ -1,14 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
   OPENBOT_GOOGLE_APPS,
-  type EnvironmentId,
-  type OpenBotBot,
   type OpenBotGoogleApp,
   type OpenBotGoogleAppPermission,
   type OpenBotGoogleAppsAction,
   type OpenBotGoogleAppsAgentPermissions,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotGoogleApps";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useMessages } from "gt-react-native";
 import { Fragment, useState } from "react";
 import { TextInput, View } from "react-native";

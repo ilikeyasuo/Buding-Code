@@ -1,14 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotAskUiButton,
   OpenBotAskUiChoiceOption,
   OpenBotAskUiConfirmField,
   OpenBotAskUiField,
   OpenBotAskUiRequest,
-  ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotAskUi";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, Var } from "gt-react";
 import {
   AlertTriangleIcon,

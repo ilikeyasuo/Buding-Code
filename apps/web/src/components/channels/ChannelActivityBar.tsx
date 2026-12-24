@@ -1,10 +1,10 @@
-import {
-  type EnvironmentId,
-  type OpenBotBot,
-  type OpenBotChannelStepKind,
-  type OpenBotChannelThread,
-  type OpenBotChannelWorkStep,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type {
+  OpenBotChannelStepKind,
+  OpenBotChannelThread,
+  OpenBotChannelWorkStep,
+} from "@t3tools/contracts/openbotChannels";
 import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import {

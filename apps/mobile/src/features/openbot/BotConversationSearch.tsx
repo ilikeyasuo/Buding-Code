@@ -1,8 +1,5 @@
-import {
-  type EnvironmentId,
-  type OpenBotBot,
-  type OpenBotConversationSearchHit,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot, OpenBotConversationSearchHit } from "@t3tools/contracts/openbot";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, TextInput, View } from "react-native";

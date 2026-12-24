@@ -1,11 +1,11 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OpenBotBotError,
-  ThreadId,
   type OpenBotSkillChange,
   type OpenBotSkillRef,
   type OpenBotSkills,
-  type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import {
   type ChannelHooks,
   type ConversationMessage,

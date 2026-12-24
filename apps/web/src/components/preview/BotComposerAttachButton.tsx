@@ -1,16 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  INCOGNITO_BROWSER_PROFILE_ID,
   PreviewTeachResult,
-  type ModelSelection,
   type PreviewTeachCommand,
   type PreviewTeachStep,
-  type ProjectId,
-  type RuntimeMode,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/preview";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";

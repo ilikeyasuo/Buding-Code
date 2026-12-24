@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   isOpenBotSettingLinkId,
   OPENBOT_SETTING_LINK_ROUTES,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotSettingLinks";
 import type {
   OpenBotBrowserSecretCardData,
   OpenBotChartCardData,

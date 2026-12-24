@@ -1,10 +1,7 @@
-import {
-  type ModelSelection,
-  type OrchestrationV2ProviderTurn,
-  RunId,
-  ThreadId,
-  type UsageModelPriceOverride,
-} from "@t3tools/contracts";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ProviderTurn } from "@t3tools/contracts/orchestrationV2";
+import type { UsageModelPriceOverride } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -17,7 +14,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import {
   createOverrideRateTable,
   parseRateTable,
-  priceUsage,
+  priceUsageWithCacheSavings,
   type PricedRecord,
   type RateTable,
 } from "../usage/usagePricing.ts";
@@ -209,10 +206,10 @@ export function estimateProviderTurnsCostUsd(
   for (const turn of providerTurns) {
     const record = toPricedRecord(turn, fallbackModel);
     if (record === null) continue;
-    const primary = priceUsage(rateTable, record, overrides);
+    const primary = priceUsageWithCacheSavings(rateTable, record, overrides);
     const priced =
       primary.costSource === "unpriced" && rateTable !== FALLBACK_RATE_TABLE
-        ? priceUsage(FALLBACK_RATE_TABLE, record, overrides)
+        ? priceUsageWithCacheSavings(FALLBACK_RATE_TABLE, record, overrides)
         : primary;
     if (priced.costSource === "unpriced") {
       sawUnpricedUsage = true;

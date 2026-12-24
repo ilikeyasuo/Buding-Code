@@ -7,6 +7,8 @@ import {
 } from "@t3tools/shared/frpConnectorToken";
 import { formatHostForUrl } from "@t3tools/shared/hostClassification";
 import { isLoopbackHost } from "@t3tools/shared/preview";
+import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -17,6 +19,7 @@ import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -24,6 +27,7 @@ import * as ServerConfig from "../../config.ts";
 import * as ManagedLimits from "../../policy/managedLimits.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import type {
+  CloudManagedEndpointRecoveryRequest,
   CloudManagedEndpointRuntime,
   CloudManagedEndpointRuntimeStatus,
   ConnectorFacts,
@@ -98,8 +102,28 @@ export const make = Effect.gen(function* () {
   const connectAllowed = ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy);
 
   const activeRef = yield* Ref.make<ActiveFrpc | null>(null);
+  const desiredConfigKeyRef = yield* Ref.make<string | null>(null);
+  const connectedOrConfiguredAtRef = yield* Ref.make(0);
+  const tunnelWanted = yield* SubscriptionRef.make(false);
   const restartDelay = yield* Ref.make<Duration.Duration>(Duration.zero);
-  const recoveryRequests = yield* Queue.sliding<RelayManagedEndpointRuntimeConfig>(1);
+  const recoveryRequests = yield* Queue.sliding<CloudManagedEndpointRecoveryRequest>(1);
+  let nextRejection = yield* Deferred.make<void>();
+  let pending: CloudManagedEndpointRecoveryRequest | undefined;
+  const offerRecovery = (config: RelayManagedEndpointRuntimeConfig, rejected = false) =>
+    Effect.sync(() => {
+      if (rejected) {
+        Deferred.doneUnsafe(nextRejection, Effect.void);
+        nextRejection = Deferred.makeUnsafe<void>();
+      }
+      pending = {
+        config,
+        tunnelRejected:
+          rejected ||
+          (pending?.tunnelRejected === true && configKeyOf(pending.config) === configKeyOf(config)),
+        nextRejection: Deferred.await(nextRejection),
+      };
+      Queue.offerUnsafe(recoveryRequests, pending);
+    });
   const tunnelConnections = yield* Queue.sliding<void>(1);
   const readinessChanges = yield* Queue.sliding<void>(1);
   const reconcileLock = yield* Semaphore.make(1);
@@ -124,6 +148,13 @@ export const make = Effect.gen(function* () {
         switch (classifyFrpcOutput(line)) {
           case "connected":
             return Ref.set(active.connected, true).pipe(
+              Effect.andThen(
+                Clock.currentTimeMillis.pipe(
+                  Effect.flatMap((now) =>
+                    Ref.update(connectedOrConfiguredAtRef, (at) => Math.max(at, now)),
+                  ),
+                ),
+              ),
               Effect.andThen(Ref.set(restartDelay, Duration.zero)),
               Effect.andThen(Queue.offer(tunnelConnections, undefined)),
               Effect.andThen(Queue.offer(readinessChanges, undefined)),
@@ -143,7 +174,7 @@ export const make = Effect.gen(function* () {
                       Effect.andThen(
                         Effect.logWarning("The relay refused this tunnel; requesting a new one"),
                       ),
-                      Effect.andThen(Queue.offer(recoveryRequests, active.config)),
+                      Effect.andThen(offerRecovery(active.config, true)),
                     ),
               ),
             );
@@ -259,6 +290,12 @@ export const make = Effect.gen(function* () {
     const config = connectAllowed ? requested : null;
     return yield* reconcileLock.withPermit(
       Effect.gen(function* () {
+        const nextKey = config === null ? null : configKeyOf(config);
+        const previousKey = yield* Ref.getAndSet(desiredConfigKeyRef, nextKey);
+        if (previousKey !== nextKey) {
+          yield* Ref.set(connectedOrConfiguredAtRef, yield* Clock.currentTimeMillis);
+        }
+        yield* SubscriptionRef.set(tunnelWanted, config !== null);
         if (config === null) {
           yield* stopActive;
           return { status: "disabled" } satisfies CloudManagedEndpointRuntimeStatus;
@@ -302,6 +339,7 @@ export const make = Effect.gen(function* () {
       hostname: active.token.hostname,
       origin: `http://${formatHostForUrl(active.token.localHost)}:${active.token.localPort}`,
       protocol: null,
+      connectedOrConfiguredAt: Ref.get(connectedOrConfiguredAtRef),
     } satisfies ConnectorFacts;
   });
 
@@ -324,14 +362,21 @@ export const make = Effect.gen(function* () {
     inspectConnector,
     isActive: Ref.get(activeRef).pipe(Effect.map((active) => active !== null)),
     readinessChanged: Stream.fromQueue(readinessChanges),
-    recoveryRequests: Stream.fromQueue(recoveryRequests),
+    recoveryRequests: Stream.fromQueue(recoveryRequests).pipe(
+      Stream.tap((request) =>
+        Effect.sync(() => {
+          if (pending === request) pending = undefined;
+        }),
+      ),
+    ),
     requestRecovery: Effect.fn("FrpEndpointRuntime.requestRecovery")(function* (
       config: RelayManagedEndpointRuntimeConfig,
     ) {
-      yield* Queue.offer(recoveryRequests, config);
+      yield* offerRecovery(config);
     }),
     restartConnector,
     tunnelConnected: Stream.fromQueue(tunnelConnections),
+    tunnelWanted: SubscriptionRef.changes(tunnelWanted),
   } satisfies Omit<CloudManagedEndpointRuntime["Service"], "withLinkStateLock"> & {
     readonly isActive: Effect.Effect<boolean>;
   };

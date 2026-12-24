@@ -1,12 +1,14 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  isListedThreadLineage,
   isOpenBotWorkThreadId,
   type OpenBotUnreadMarker,
-  type OpenBotChannelReadInput,
-  type OpenBotChannelSummary,
   type OpenBotBot,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
+import type {
+  OpenBotChannelReadInput,
+  OpenBotChannelSummary,
+} from "@t3tools/contracts/openbotChannels";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
 import { hasUnseenRunFailure } from "./threadSettled.ts";
 

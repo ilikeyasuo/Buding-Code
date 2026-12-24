@@ -1,17 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   AGENT_SKILL_TARGETS,
-  AuthFilesystemReadScope,
-  AuthSettingsWriteScope,
-  OPENBOT_SKILL_LEARNING_MODES,
   type AgentSkillTargetId,
   type AgentSkillTargetInfo,
-  type EnvironmentId,
   type InstalledAgentSkill,
   type OnlineAgentSkillItem,
   type OnlineRepoSkillSummary,
-  type OpenBotBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentSkills";
+import { AuthFilesystemReadScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import { OPENBOT_SKILL_LEARNING_MODES } from "@t3tools/contracts/settings";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,

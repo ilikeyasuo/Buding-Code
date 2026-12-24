@@ -10,18 +10,15 @@ import {
   useRoute,
   type RouteProp,
 } from "@react-navigation/native";
+import { AuthFilesystemReadScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthFilesystemReadScope,
-  AuthSettingsWriteScope,
-  MessageId,
   OPENBOT_BACKUP_MODEL_LIMIT,
   OPENBOT_BOT_NAME_MAX_LENGTH,
   OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL,
   OPENBOT_INSTRUCTIONS_MAX_LENGTH,
-  OPENBOT_POOL_STRATEGIES,
   OPENBOT_TASK_LIMITS,
   openBotAccountGroups,
-  type EnvironmentId,
   type OpenBotAgentMemoryMode,
   type OpenBotBackupModels,
   type OpenBotBot,
@@ -29,8 +26,8 @@ import {
   type OpenBotGithubSkills,
   type OpenBotProfileDraft,
   type OpenBotRunSettings,
-  type ServerSettingsPatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
+import { OPENBOT_POOL_STRATEGIES, type ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { openBotCopyName, openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
 import {
   profileAppearance,
@@ -45,7 +42,7 @@ import {
   type SkillAction,
   type SkillDraft,
 } from "@t3tools/shared/openbotSkills";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, Var } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, type ScrollViewInstance, TextInput, View } from "react-native";

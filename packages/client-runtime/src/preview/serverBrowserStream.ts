@@ -6,7 +6,7 @@ import {
   type PreviewStreamHostSetup,
   type PreviewTeachCommand,
   type PreviewViewportSetting,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/preview";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 

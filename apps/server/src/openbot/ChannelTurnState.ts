@@ -1,8 +1,8 @@
 import type {
   OpenBotChannelStepStatus,
   OpenBotChannelWorkStep,
-  OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotChannels";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { collectToolFilePaths, dynamicToolTitle } from "@t3tools/shared/toolActivity";
 import { channelFailure, type ChannelService } from "@t3tools/openbot-vendor";
 import * as DateTime from "effect/DateTime";

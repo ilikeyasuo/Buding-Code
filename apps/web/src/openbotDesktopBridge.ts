@@ -10,8 +10,8 @@ import type {
   DesktopWindowAppearanceState,
   MacAutomationResult,
   MacAutomationTarget,
-  OpenBotClientComputerCommand,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
+import type { OpenBotClientComputerCommand } from "@t3tools/contracts/openbotClientComputer";
 import { useEffect, useState } from "react";
 
 import { useStableCallback } from "./hooks/useStableCallback";

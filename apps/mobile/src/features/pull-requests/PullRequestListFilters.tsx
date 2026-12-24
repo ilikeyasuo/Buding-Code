@@ -4,7 +4,7 @@ import { Platform, ScrollView } from "react-native";
 import type { MenuProps } from "../../components/ui/Menu.types";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { sectionProjectsBySpace } from "@t3tools/client-runtime/state/project-spaces";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
 import { useMobileProjectSpaceSettings } from "../home/projectSpaces";
 import {

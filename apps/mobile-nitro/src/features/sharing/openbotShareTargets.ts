@@ -1,13 +1,9 @@
 import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
 import { runAtomCommand, atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
-import type {
-  ChatAttachment,
-  EnvironmentId,
-  ProjectId,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 
 import { m } from "../../i18n/messages.ts";

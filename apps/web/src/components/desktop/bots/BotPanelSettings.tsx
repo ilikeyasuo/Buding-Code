@@ -1,4 +1,5 @@
-import type { DesktopBotScreens, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopBotScreens } from "@t3tools/contracts/ipc";
 import { useGT } from "gt-react";
 import { useEnvironments } from "../../../state/environments";
 import { Button } from "../../ui/button";

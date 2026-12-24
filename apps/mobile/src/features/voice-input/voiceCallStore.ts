@@ -4,8 +4,8 @@ import {
   createTranscribedConversation,
   type ConversationInput,
 } from "@t3tools/client-runtime/voice-input";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 import { requestRecordingPermissionsAsync } from "expo-audio";
 import * as SecureStore from "expo-secure-store";
 

@@ -1,4 +1,5 @@
-import type { EnvironmentId, OpenBotSidebarAction } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotSidebarAction } from "@t3tools/contracts/openbotChannels";
 import {
   openBotFolderTargets,
   openBotSidebarFolders,

@@ -1,17 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  AuthFilesystemReadScope,
-  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-  type EnvironmentId,
-  type OpenBotBot,
-  type OpenBotChannelSummary,
-  type OpenBotWorkflowConcurrencyMode,
-  type OpenBotWorkflowDetail,
-  type OpenBotWorkflowQueuePage,
-  type OpenBotWorkflowResult,
-  type OpenBotWorkflowRuns,
-  type OpenBotWorkflowFileResult,
-} from "@t3tools/contracts";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts/chatAttachment";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
+import type { OpenBotChannelSummary } from "@t3tools/contracts/openbotChannels";
+import type { OpenBotWorkflowFileResult } from "@t3tools/contracts/openbotWorkflowFiles";
+import type {
+  OpenBotWorkflowConcurrencyMode,
+  OpenBotWorkflowDetail,
+  OpenBotWorkflowQueuePage,
+  OpenBotWorkflowResult,
+  OpenBotWorkflowRuns,
+} from "@t3tools/contracts/openbotWorkflows";
 import {
   ADD_KEYS,
   WORKFLOW_PORTS,
@@ -65,7 +65,7 @@ import {
   switchDraftKind,
   webhookMessages as wh,
 } from "@t3tools/shared/openbotRoutineSchedule";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";

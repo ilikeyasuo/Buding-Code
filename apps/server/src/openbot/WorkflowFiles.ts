@@ -1,8 +1,8 @@
-import {
-  OpenBotChannelError,
-  type OpenBotWorkflowFileAction,
-  type OpenBotWorkflowFileResult,
-} from "@t3tools/contracts";
+import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
+import type {
+  OpenBotWorkflowFileAction,
+  OpenBotWorkflowFileResult,
+} from "@t3tools/contracts/openbotWorkflowFiles";
 import {
   ATTACHMENT_LIMITS,
   createWorkflowFileExporter,

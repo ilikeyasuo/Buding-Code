@@ -4,6 +4,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_ENTERPRISE_QUOTA_LIMITS,
   DEFAULT_PERSONAL_QUOTA_LIMITS,
@@ -13,12 +14,11 @@ import {
   type DeviceManagementSnapshot,
   type DeviceQuotaMetric,
   type DeviceRemoteAccessPolicy,
-  type EnvironmentId,
   type ManagedDeviceRecord,
   type ManagedLoginClientSurface,
   type ManagedLoginSession,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/deviceManagement";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   BotIcon,

@@ -1,21 +1,24 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
-  EnvironmentId,
   OpenBotChannelMessage,
   OpenBotChannelTask,
   OpenBotChannelTaskWait,
   OpenBotChannelWorkStep,
+} from "@t3tools/contracts/openbotChannels";
+import type {
   OpenBotContextAction,
   OpenBotContextResult,
   OpenBotQueueAction,
   OpenBotQueueItem,
   OpenBotSideQuestionTurn,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotRuntime";
 import { T3UIKit } from "app-t3uikit";
 import * as DateTime from "effect/DateTime";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { renderRoot, Text, TextInput, View, ViewController } from "nitro-ui-renderer";
 import { useEffect, useState } from "react";

@@ -1,13 +1,13 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  type EnvironmentId,
-  type ModelSelection,
   OPENBOT_AVATAR_HUES,
   OPENBOT_TASK_LIMITS,
   type OpenBotAvatarHue,
   type OpenBotProfileDraft,
   type OpenBotRunSettings,
-  type OpenBotSettingLinkId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbot";
+import type { OpenBotSettingLinkId } from "@t3tools/contracts/openbotSettingLinks";
 import type { ProfileAppearance } from "@t3tools/shared/openbotProfile";
 import { T, useGT } from "gt-react";
 import { ShuffleIcon } from "lucide-react";

@@ -1,20 +1,24 @@
 import type * as NodeSqlite from "node:sqlite";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { SelectProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  isProviderAvailable,
   isOpenBotPlanAccount,
-  type ModelSelection,
   type OpenBotAvatarHue,
   type OpenBotBackupModels,
   type OpenBotRunSettings,
   OPENBOT_DEFAULT_TASK_LIMIT,
-  ProjectId,
-  resolveProjectProviderInstanceEnabled,
-  type RuntimeMode,
+} from "@t3tools/contracts/openbot";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
+  isProviderAvailable,
   type ServerProvider,
   type ServerProviderModel,
-  type SelectProviderOptionDescriptor,
+} from "@t3tools/contracts/server";
+import {
+  resolveProjectProviderInstanceEnabled,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import {

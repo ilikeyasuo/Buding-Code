@@ -3,13 +3,14 @@ import {
   openBotDirectThreads,
   openBotReadState,
 } from "@t3tools/client-runtime/state/thread-status";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotBot } from "@t3tools/contracts/openbot";
 import {
-  EnvironmentId,
   openBotChannelReadAll,
-  type OpenBotBot,
   type OpenBotChannelSummary,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+} from "@t3tools/contracts/openbotChannels";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { requireOptionalNativeModule, type NativeModule } from "expo";
 import { getLocale } from "gt-react-native";
 import { AppState, Platform } from "react-native";

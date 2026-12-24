@@ -2,7 +2,7 @@ import type {
   ProjectSpace,
   ProjectSpaceAssignment,
   ProjectSpaceSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectSpaces";
 
 // Ties keep the existing entry so replaying an identical write is a no-op.
 const newer = <T extends { readonly updatedAt: string }>(current: T | undefined, incoming: T) =>

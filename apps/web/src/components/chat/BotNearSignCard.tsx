@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, OpenBotNearSignRequest } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenBotNearSignRequest } from "@t3tools/contracts/openbotExtensions";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { CheckIcon, ExternalLinkIcon, ShieldCheckIcon, WalletIcon, XIcon } from "lucide-react";
 import { useState } from "react";

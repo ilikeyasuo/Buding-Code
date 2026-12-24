@@ -1,9 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OpenBotWorkflowDetail,
   OpenBotWorkflowResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotWorkflows";
 import {
   ROUTINE_DRAFT_KINDS,
   ROUTINE_KINDS,
@@ -32,7 +32,7 @@ import {
   type WorkflowGraph,
   type WorkflowNode,
 } from "@t3tools/shared/openbotWorkflows";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,

@@ -8,8 +8,8 @@ import {
   LIVE_VOICE_ORIGIN,
   type ConversationInput,
 } from "@t3tools/client-runtime/voice-input";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { AppState, BackHandler, View } from "react-native";

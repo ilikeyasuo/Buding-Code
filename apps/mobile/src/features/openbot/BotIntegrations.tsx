@@ -1,9 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_MAX_GITHUB_ACCOUNTS,
   OPENBOT_MESSAGING_STATUS_KEYS,
   normalizeOpenBotWhatsAppFailureNoticeLanguage,
-  type EnvironmentId,
   type OpenBotDiscordRole,
   type OpenBotMessagingConnection,
   type OpenBotMessagingHistoryEntry,
@@ -13,8 +13,8 @@ import {
   type OpenBotMessagingStatusTexts,
   type OpenBotWhatsAppGroup,
   type OpenBotWhatsAppMode,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/openbotIntegrations";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useMessages } from "gt-react-native";
 import { Fragment, useState } from "react";
 import { Pressable, TextInput, View } from "react-native";

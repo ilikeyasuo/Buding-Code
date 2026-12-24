@@ -1,4 +1,7 @@
-import type { OpenBotDashboardAction, OpenBotDashboardCard as Card } from "@t3tools/contracts";
+import type {
+  OpenBotDashboardAction,
+  OpenBotDashboardCard as Card,
+} from "@t3tools/contracts/openbotChannels";
 import { DASHBOARD_SIZES, dashboardSizeFits } from "@t3tools/openbot-vendor/dashboard";
 import * as DateTime from "effect/DateTime";
 import { msg, type M } from "gt-i18n";

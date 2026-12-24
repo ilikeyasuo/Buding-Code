@@ -1,4 +1,4 @@
-import type { DesktopWindowAppearanceState } from "@t3tools/contracts";
+import type { DesktopWindowAppearanceState } from "@t3tools/contracts/ipc";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

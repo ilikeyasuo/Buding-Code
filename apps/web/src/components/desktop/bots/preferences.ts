@@ -1,4 +1,5 @@
-import type { DesktopBotDisplay, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopBotDisplay } from "@t3tools/contracts/ipc";
 import * as Schema from "effect/Schema";
 import { useLocalStorage } from "../../../hooks/useLocalStorage";
 

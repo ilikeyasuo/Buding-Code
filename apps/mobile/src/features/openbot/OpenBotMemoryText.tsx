@@ -1,8 +1,6 @@
 import { useState } from "react";
-import {
-  OPENBOT_BOT_MEMORY_MAX_LENGTH,
-  OPENBOT_CHANNEL_MEMORY_MAX_LENGTH,
-} from "@t3tools/contracts";
+import { OPENBOT_BOT_MEMORY_MAX_LENGTH } from "@t3tools/contracts/openbot";
+import { OPENBOT_CHANNEL_MEMORY_MAX_LENGTH } from "@t3tools/contracts/openbotChannels";
 import { TextInput, View } from "react-native";
 import { useGT } from "gt-react-native";
 import { AppText as Text } from "../../components/ui/AppText";

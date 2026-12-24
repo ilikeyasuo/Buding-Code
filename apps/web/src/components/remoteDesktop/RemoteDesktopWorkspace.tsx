@@ -7,9 +7,9 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopRemoteDesktopDisplayInfo } from "@t3tools/contracts/ipc";
 import type {
-  DesktopRemoteDesktopDisplayInfo,
-  EnvironmentId,
   RemoteDesktopAction,
   RemoteDesktopActionResult,
   RemoteDesktopActiveSession,
@@ -19,8 +19,8 @@ import type {
   RemoteDesktopSessionMode,
   RemoteDesktopSignalEnvelope,
   RemoteDesktopTransport,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/remoteDesktop";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowLeftIcon,

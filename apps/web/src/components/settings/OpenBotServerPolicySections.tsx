@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OPENBOT_AGENT_DEFAULT_CHOICES,
   OPENBOT_AGENT_DEFAULT_SETTING_KEYS,
@@ -11,7 +12,6 @@ import {
   OPENBOT_DEFAULT_MEDIA_APPROVAL_CREDITS,
   OPENBOT_MEDIA_APPROVAL_CREDITS_MAX,
   OPENBOT_MEDIA_APPROVAL_CREDITS_MIN,
-  type EnvironmentId,
   type OpenBotAgentDefaultChoice,
   type OpenBotAgentDefaultSetting,
   type OpenBotAgentDefaultsOverview,
@@ -21,9 +21,9 @@ import {
   type OpenBotContextCompactionSize,
   type OpenBotContextCompactionSizeProvider,
   type OpenBotMediaApprovalCreditsSetting,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/openbotAdminPolicies";
 import { Link } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT } from "gt-react";
 import {
   BotIcon,

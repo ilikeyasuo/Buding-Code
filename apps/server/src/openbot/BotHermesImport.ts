@@ -1,12 +1,8 @@
-import {
-  OPENBOT_LOCAL_MEMBER_ID,
-  OpenBotBotError,
-  suggestMcpServerName,
-  type McpServerTransport,
-  type OpenBotImportInput,
-  type OpenBotImportResult,
-  type ServerSettings,
-} from "@t3tools/contracts";
+import { suggestMcpServerName, type McpServerTransport } from "@t3tools/contracts/agentTools";
+import { OpenBotBotError } from "@t3tools/contracts/openbot";
+import { OPENBOT_LOCAL_MEMBER_ID } from "@t3tools/contracts/openbotChannels";
+import type { OpenBotImportInput, OpenBotImportResult } from "@t3tools/contracts/openbotImport";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import {
   HermesImportService,
   INPUT_LIMITS,
