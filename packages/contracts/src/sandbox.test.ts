@@ -245,6 +245,14 @@ describe("sandbox and sharing contracts", () => {
     });
     expect(configInput.credential).toBeNull();
 
+    const clearConfigInput = decodeGitConfigInput({
+      userName: null,
+      userEmail: null,
+      credential: null,
+    });
+    expect(clearConfigInput.userName).toBeNull();
+    expect(clearConfigInput.userEmail).toBeNull();
+
     expect(
       Exit.isSuccess(
         decodeProjectCloneStartExit({

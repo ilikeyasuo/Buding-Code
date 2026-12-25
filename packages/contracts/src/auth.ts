@@ -199,6 +199,7 @@ export const AuthModelAllowlistEntry = Schema.Struct({
 });
 export type AuthModelAllowlistEntry = typeof AuthModelAllowlistEntry.Type;
 
+/** Fail-closed allowlist: a `null` policy is unrestricted, while empty `allowedModels` or `models` denies all. */
 export const AuthModelPolicy = Schema.Struct({
   allowedModels: Schema.Array(AuthModelAllowlistEntry),
 });

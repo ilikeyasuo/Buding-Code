@@ -233,8 +233,8 @@ export const ProjectGitCredentialInput = Schema.Union([
 export type ProjectGitCredentialInput = typeof ProjectGitCredentialInput.Type;
 
 export const ProjectGitConfigInput = Schema.Struct({
-  userName: Schema.optionalKey(TrimmedNonEmptyString),
-  userEmail: Schema.optionalKey(TrimmedNonEmptyString),
+  userName: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  userEmail: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   credential: Schema.optionalKey(Schema.NullOr(ProjectGitCredentialInput)),
 });
 export type ProjectGitConfigInput = typeof ProjectGitConfigInput.Type;

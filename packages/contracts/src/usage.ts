@@ -7,6 +7,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+import { SandboxId } from "./sandbox.ts";
 
 /** Bump for incompatible UsageSummary changes; skipped unknown array variants need no bump. */
 export const USAGE_CONTRACT_VERSION = 6 as const;
@@ -200,7 +201,7 @@ export type UsageSharedLinkModelEntry = typeof UsageSharedLinkModelEntry.Type;
 export const UsageSharedLinkEntry = Schema.Struct({
   pairingLinkId: TrimmedNonEmptyString,
   label: Schema.NullOr(TrimmedNonEmptyString),
-  sandboxId: Schema.optionalKey(TrimmedNonEmptyString),
+  sandboxId: Schema.optionalKey(SandboxId),
   sandboxName: Schema.optionalKey(TrimmedNonEmptyString),
   status: UsageSharedLinkStatus,
   totals: UsageTokenTotals,
