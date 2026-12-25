@@ -647,7 +647,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sandbox-admin-token-" });
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "bud-sandbox-admin-token-" });
         const token = "sandbox-admin-secret-token-with-enough-entropy-123456";
         const tokenFile = `${dir}/.sandbox-admin-token`;
         yield* fs.writeFileString(tokenFile, `${token}\n`, { mode: 0o600 });

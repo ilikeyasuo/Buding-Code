@@ -280,7 +280,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     Effect.gen(function* () {
       const { join } = yield* Path.Path;
       const baseDir = join(NodeOS.tmpdir(), "t3-cli-config-sandbox-admin");
-      const tokenFile = "/var/lib/t3-sandbox/userdata/.sandbox-admin-token";
+      const tokenFile = "/var/lib/bud-sandbox/userdata/.sandbox-admin-token";
       const resolved = yield* resolveServerConfig(
         {
           mode: Option.some("web" as const),

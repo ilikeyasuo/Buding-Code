@@ -42,6 +42,7 @@ import {
   createSandboxEnvironmentAtoms,
   deriveModelOptions,
   findFirstAllowedFallbackModel,
+  groupModelOptions,
   isSharedRestrictedEnvironment,
   isSharedRestrictedSession,
   keysFromModelPolicy,
@@ -242,6 +243,71 @@ describe("sandbox model policy helpers", () => {
     expect([...keysFromModelPolicy(policy, options)]).toEqual([options[0]!.key]);
     expect(countAllowedModels(policy)).toBe(1);
     expect(countAllowedModels(undefined)).toBeNull();
+  });
+
+  it("groups models by family/subProvider and detects reasoning effort support", () => {
+    const options = deriveModelOptions([
+      {
+        driver: ProviderDriverKind.make("antigravity"),
+        instanceId: ProviderInstanceId.make("ag-1"),
+        modelCapabilityProfiles: {
+          "thinking-profile": [
+            {
+              id: "thought_level",
+              label: "Thinking",
+              type: "select",
+              role: "reasoning",
+              options: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+        },
+        models: [
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            isDefault: true,
+            capabilities: { optionProfileId: "thinking-profile" },
+          },
+          {
+            slug: "claude-sonnet-4-6",
+            name: "Claude Sonnet 4.6",
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "reasoning",
+                  label: "Reasoning",
+                  type: "select",
+                  role: "reasoning",
+                  options: [{ id: "high", label: "High" }],
+                },
+              ],
+            },
+          },
+          {
+            slug: "custom-model",
+            name: "Custom Model",
+            subProvider: "Vertex",
+            capabilities: null,
+          },
+        ],
+      },
+    ]);
+
+    expect(
+      options.map((option) => [option.group, Boolean(option.supportsReasoningEffort)]),
+    ).toEqual([
+      ["Gemini", true],
+      ["Claude", true],
+      ["Vertex", false],
+    ]);
+    expect(groupModelOptions(options).map((group) => [group.name, group.options.length])).toEqual([
+      ["Gemini", 1],
+      ["Claude", 1],
+      ["Vertex", 1],
+    ]);
   });
 });
 

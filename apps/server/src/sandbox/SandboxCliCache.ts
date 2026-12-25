@@ -139,7 +139,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => null));
     if (existingTarget === version) return;
     const tempLinkPath = path.join(antigravityCacheDir, `.current.${NodeCrypto.randomUUID()}.tmp`);
-    // Relative target keeps `current` valid both on the host and inside the read-only /opt/t3-cli mount.
+    // Relative target keeps `current` valid both on the host and inside the read-only /opt/bud-cli mount.
     yield* fs.symlink(version, tempLinkPath).pipe(
       Effect.andThen(fs.rename(tempLinkPath, currentLinkPath)),
       Effect.onError(() => fs.remove(tempLinkPath).pipe(Effect.ignore)),

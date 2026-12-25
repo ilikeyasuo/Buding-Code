@@ -47,7 +47,7 @@ const makeCacheHarness = (input: {
   Effect.gen(function* () {
     const serverConfigLayer = input.baseDir
       ? ServerConfig.layerTest(process.cwd(), input.baseDir)
-      : ServerConfig.layerTest(process.cwd(), { prefix: "t3-sandbox-cli-cache-" });
+      : ServerConfig.layerTest(process.cwd(), { prefix: "bud-sandbox-cli-cache-" });
     const context = yield* Layer.build(
       SandboxCliCache.layer.pipe(
         Layer.provideMerge(serverConfigLayer),
@@ -136,7 +136,7 @@ describe("SandboxCliCache", () => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const baseDir = yield* fs.realPath(
-          yield* fs.makeTempDirectoryScoped({ prefix: "t3-sandbox-cli-cache-bad-" }),
+          yield* fs.makeTempDirectoryScoped({ prefix: "bud-sandbox-cli-cache-bad-" }),
         );
         const rootDir = path.join(baseDir, "userdata", "sandboxes", "cli-cache", "antigravity");
         const previousDir = path.join(rootDir, "1.5.3");

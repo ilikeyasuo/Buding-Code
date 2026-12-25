@@ -20,6 +20,7 @@ import {
   AlertTriangleIcon,
   CheckIcon,
   CopyIcon,
+  Link2Icon,
   PencilIcon,
   PlayIcon,
   RefreshCwIcon,
@@ -52,6 +53,11 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import {
+  ShareSessionDialog,
+  ShareSessionDialogView,
+  type ShareSessionDialogActions,
+} from "../chat/ShareSessionDialog";
 import { formatAccessTimestamp } from "./ConnectionsSettings.logic";
 import {
   SandboxCollaboratorDialog,
@@ -79,6 +85,8 @@ const AUTH_BADGE_VARIANT = {
 } as const satisfies Record<SandboxAuthSyncStatus, "success" | "info" | "warning" | "error">;
 
 export interface SandboxSettingsPermissions {
+  readonly canCreate?: boolean | undefined;
+  readonly canCreateGrant?: boolean | undefined;
   readonly canRename: boolean;
   readonly canStart: boolean;
   readonly canStop: boolean;
@@ -151,6 +159,10 @@ function SandboxSettingsPageConnected(props: {
   const sandboxes = listResult._tag === "Success" ? listResult.value : [];
 
   const permissions: SandboxSettingsPermissions = {
+    canCreate: useAtomValue(sandboxEnvironment.create.permissionAtom(environmentId)),
+    canCreateGrant: useAtomValue(
+      sandboxEnvironment.createCollaboratorGrant.permissionAtom(environmentId),
+    ),
     canRename: useAtomValue(sandboxEnvironment.rename.permissionAtom(environmentId)),
     canStart: useAtomValue(sandboxEnvironment.start.permissionAtom(environmentId)),
     canStop: useAtomValue(sandboxEnvironment.stop.permissionAtom(environmentId)),
@@ -295,6 +307,11 @@ export function SandboxSettingsView(props: {
     readonly permissions: SandboxCollaboratorPermissions;
     readonly actions: SandboxCollaboratorActions;
   };
+  readonly createSharePreview?: {
+    readonly isSignedIn: boolean;
+    readonly getRelayAccessToken: () => Promise<string | undefined>;
+    readonly actions: ShareSessionDialogActions;
+  };
 }) {
   const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
@@ -305,6 +322,7 @@ export function SandboxSettingsView(props: {
   const [renameDraft, setRenameDraft] = useState("");
   const [busySandboxId, setBusySandboxId] = useState<SandboxId | null>(null);
 
+  const [createShareOpen, setCreateShareOpen] = useState(false);
   const [collaboratorSandbox, setCollaboratorSandbox] = useState<SandboxSummary | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
     readonly kind: "delete" | "reset";
@@ -389,6 +407,9 @@ export function SandboxSettingsView(props: {
   };
 
   const dockerUnavailable = health !== null && !health.available;
+  const canOpenCreateShare =
+    (permissions.canCreateGrant ?? true) &&
+    (sandboxes.length > 0 || (permissions.canCreate ?? true));
 
   return (
     <SettingsPageContainer>
@@ -423,41 +444,61 @@ export function SandboxSettingsView(props: {
 
       <SettingsSection
         title={gt`Shared sessions`}
-        description={gt`Manage isolated shared sessions on ${{ machine: props.environmentLabel }}. Right-click any thread and choose Share session to create a link.`}
+        description={gt`Create isolated shared containers on ${{ machine: props.environmentLabel }} and generate share links. Collaborators work inside the container and cannot read local files on this computer.`}
         headerAction={
-          props.candidates.length > 1 ? (
-            <Select
-              value={environmentId}
-              onValueChange={(value) => {
-                if (value) props.onSelectEnvironment(EnvironmentId.make(value));
-              }}
-              items={props.candidates.map((candidate) => ({
-                value: candidate.environmentId,
-                label: candidate.label,
-              }))}
+          <div className="flex flex-wrap items-center gap-2">
+            {props.candidates.length > 1 ? (
+              <Select
+                value={environmentId}
+                onValueChange={(value) => {
+                  if (value) props.onSelectEnvironment(EnvironmentId.make(value));
+                }}
+                items={props.candidates.map((candidate) => ({
+                  value: candidate.environmentId,
+                  label: candidate.label,
+                }))}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Host environment`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectPopup>
+                  {props.candidates.map((candidate) => (
+                    <SelectItem key={candidate.environmentId} value={candidate.environmentId}>
+                      {candidate.label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            ) : null}
+            <Button
+              type="button"
+              size="sm"
+              disabled={!canOpenCreateShare || dockerUnavailable}
+              onClick={() => setCreateShareOpen(true)}
             >
-              <SelectTrigger size="sm" aria-label={gt`Host environment`}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup>
-                {props.candidates.map((candidate) => (
-                  <SelectItem key={candidate.environmentId} value={candidate.environmentId}>
-                    {candidate.label}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          ) : undefined
+              <Link2Icon />
+              <T>Create share link</T>
+            </Button>
+          </div>
         }
       >
         {sandboxes.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 rounded-xl border p-8 text-center">
+          <div className="flex flex-col items-center gap-3 rounded-xl border p-8 text-center">
             <p className="max-w-md text-muted-foreground text-sm">
               <T>
-                No shared sessions yet. Right-click any thread in the sidebar and choose Share
-                session to create one.
+                No shared spaces yet. Create a share link to spin up an isolated container on your
+                domain, or right-click any thread to share it with its conversation history.
               </T>
             </p>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!canOpenCreateShare || dockerUnavailable}
+              onClick={() => setCreateShareOpen(true)}
+            >
+              <Link2Icon />
+              <T>Create share link</T>
+            </Button>
           </div>
         ) : (
           <div className="flex flex-col gap-3">
@@ -577,7 +618,15 @@ export function SandboxSettingsView(props: {
                     </div>
                   </div>
 
-                  <div className="grid gap-2 text-muted-foreground text-xs sm:grid-cols-3">
+                  <div className="grid gap-2 text-muted-foreground text-xs sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-medium text-foreground">
+                        <T>Container</T>
+                      </span>
+                      <code dir="ltr" className="truncate font-mono">
+                        {sandbox.containerName}
+                      </code>
+                    </div>
                     <div className="flex items-center gap-1.5">
                       <span className="font-medium text-foreground">
                         <T>URL</T>
@@ -718,6 +767,30 @@ export function SandboxSettingsView(props: {
           </div>
         )}
       </SettingsSection>
+
+      {createShareOpen ? (
+        props.createSharePreview ? (
+          <ShareSessionDialogView
+            open
+            onOpenChange={(open) => {
+              if (!open) setCreateShareOpen(false);
+            }}
+            isSignedIn={props.createSharePreview.isSignedIn}
+            getRelayAccessToken={props.createSharePreview.getRelayAccessToken}
+            health={health}
+            spaces={sandboxes}
+            providers={props.providers}
+            canCreateSpace={permissions.canCreate ?? true}
+            canCreateGrant={permissions.canCreateGrant ?? true}
+            actions={props.createSharePreview.actions}
+          />
+        ) : (
+          <ShareSessionDialog
+            environmentId={environmentId}
+            onClose={() => setCreateShareOpen(false)}
+          />
+        )
+      ) : null}
 
       {collaboratorSandbox ? (
         props.collaboratorPreview ? (

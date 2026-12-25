@@ -115,14 +115,14 @@ describe("DockerCliAdapter", () => {
 
         const created = yield* adapter.createAndStartContainer({
           sandboxId: "sb-1",
-          containerName: "t3-sandbox-sb-1",
+          containerName: "bud-sandbox-sb-1",
           loopbackPort: 43123,
           mounts: baseMounts,
         });
 
         expect(created).toEqual({
           containerId: "abc123def456",
-          containerName: "t3-sandbox-sb-1",
+          containerName: "bud-sandbox-sb-1",
           sandboxId: "sb-1",
         });
         expect(commands).toHaveLength(1);
@@ -131,23 +131,23 @@ describe("DockerCliAdapter", () => {
         expect(args.slice(0, 2)).toEqual(["run", "-d"]);
 
         expect(args).toContain("--name");
-        expect(args[args.indexOf("--name") + 1]).toBe("t3-sandbox-sb-1");
+        expect(args[args.indexOf("--name") + 1]).toBe("bud-sandbox-sb-1");
 
         expect(args).toContain("--restart");
         expect(args[args.indexOf("--restart") + 1]).toBe("unless-stopped");
 
         expect(args).toContain("--label");
-        expect(args[args.indexOf("--label") + 1]).toBe("t3.sandbox.id=sb-1");
+        expect(args[args.indexOf("--label") + 1]).toBe("bud.sandbox.id=sb-1");
 
         expect(args).toContain("-p");
         expect(args[args.indexOf("-p") + 1]).toBe("127.0.0.1:43123:3773");
 
         const mounts = args.flatMap((arg, index) => (arg === "--mount" ? [args[index + 1]!] : []));
         expect(mounts).toEqual([
-          `type=bind,source=${baseMounts.userdataDir},target=/var/lib/t3-sandbox/userdata`,
+          `type=bind,source=${baseMounts.userdataDir},target=/var/lib/bud-sandbox/userdata`,
           `type=bind,source=${baseMounts.workspacesDir},target=/workspaces`,
-          `type=bind,source=${baseMounts.toolchainsDir},target=/var/lib/t3-sandbox/toolchains`,
-          `type=bind,source=${baseMounts.cliCacheDir},target=/opt/t3-cli,readonly`,
+          `type=bind,source=${baseMounts.toolchainsDir},target=/var/lib/bud-sandbox/toolchains`,
+          `type=bind,source=${baseMounts.cliCacheDir},target=/opt/bud-cli,readonly`,
         ]);
 
         const envArgs = args.flatMap((arg, index) => (arg === "-e" ? [args[index + 1]!] : []));
@@ -156,12 +156,12 @@ describe("DockerCliAdapter", () => {
         expect(envArgs).toContain("AGY_ACP_FORCE_FILE_STORAGE=1");
         expect(envArgs).toContain("AGY_CLI_DISABLE_AUTO_UPDATE=true");
         expect(envArgs).toContain("SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0");
-        expect(envArgs).toContain("HOME=/var/lib/t3-sandbox/userdata/home");
-        expect(envArgs).toContain("T3CODE_HOME=/var/lib/t3-sandbox");
+        expect(envArgs).toContain("HOME=/var/lib/bud-sandbox/userdata/home");
+        expect(envArgs).toContain("T3CODE_HOME=/var/lib/bud-sandbox");
         expect(envArgs).toContain("T3CODE_HOST=0.0.0.0");
         expect(envArgs).toContain("T3CODE_PORT=3773");
         expect(envArgs).toContain("T3CODE_NO_BROWSER=1");
-        expect(envArgs).toContain("MISE_DATA_DIR=/var/lib/t3-sandbox/toolchains");
+        expect(envArgs).toContain("MISE_DATA_DIR=/var/lib/bud-sandbox/toolchains");
         expect(envArgs).toContain("T3_SANDBOX_WORKSPACES_ROOT=/workspaces");
         expect(envArgs).toContain("HTTP_PROXY=http://127.0.0.1:7890");
         expect(envArgs).toContain("HTTPS_PROXY=https://proxy.example.com:8443");
@@ -184,7 +184,7 @@ describe("DockerCliAdapter", () => {
 
         yield* adapter.createAndStartContainer({
           sandboxId: "sb-2",
-          containerName: "t3-sandbox-sb-2",
+          containerName: "bud-sandbox-sb-2",
           loopbackPort: 43124,
           mounts: baseMounts,
           env: {
@@ -226,7 +226,7 @@ describe("DockerCliAdapter", () => {
       const exit = yield* adapter
         .createAndStartContainer({
           sandboxId: "sb-bad",
-          containerName: "t3-sandbox-sb-bad",
+          containerName: "bud-sandbox-sb-bad",
           loopbackPort: 43125,
           mounts: { ...baseMounts, ...override },
         })
@@ -258,7 +258,7 @@ describe("DockerCliAdapter", () => {
       const exit = yield* adapter
         .createAndStartContainer({
           sandboxId: "sb-symlink",
-          containerName: "t3-sandbox-sb-symlink",
+          containerName: "bud-sandbox-sb-symlink",
           loopbackPort: 43126,
           mounts: {
             userdataDir: path.join(safeRoot, "userdata"),
@@ -300,7 +300,7 @@ describe("DockerCliAdapter", () => {
       const danglingExit = yield* adapter
         .createAndStartContainer({
           sandboxId: "sb-dangling",
-          containerName: "t3-sandbox-sb-dangling",
+          containerName: "bud-sandbox-sb-dangling",
           loopbackPort: 43127,
           mounts: {
             userdataDir: path.join(safeRoot, "userdata"),
@@ -315,7 +315,7 @@ describe("DockerCliAdapter", () => {
       const loopExit = yield* adapter
         .createAndStartContainer({
           sandboxId: "sb-loop",
-          containerName: "t3-sandbox-sb-loop",
+          containerName: "bud-sandbox-sb-loop",
           loopbackPort: 43128,
           mounts: {
             userdataDir: path.join(safeRoot, "userdata"),
@@ -339,7 +339,7 @@ describe("DockerCliAdapter", () => {
       const exit = yield* adapter
         .createAndStartContainer({
           sandboxId: "sb-port",
-          containerName: "t3-sandbox-sb-port",
+          containerName: "bud-sandbox-sb-port",
           loopbackPort: 0,
           mounts: baseMounts,
         })
@@ -384,12 +384,12 @@ describe("DockerCliAdapter", () => {
       const existing = yield* makeAdapter({
         onCommand: () => makeHandle({ exitCode: 0 }),
       });
-      expect(yield* existing.adapter.ensureImage({ image: "t3-sandbox:test" })).toEqual({
-        image: "t3-sandbox:test",
+      expect(yield* existing.adapter.ensureImage({ image: "bud-sandbox:test" })).toEqual({
+        image: "bud-sandbox:test",
         built: false,
       });
       expect(existing.commands).toEqual([
-        { command: "docker", args: ["image", "inspect", "t3-sandbox:test"] },
+        { command: "docker", args: ["image", "inspect", "bud-sandbox:test"] },
       ]);
 
       const contextDir = path.resolve(".");
@@ -402,16 +402,16 @@ describe("DockerCliAdapter", () => {
       });
       expect(
         yield* missing.adapter.ensureImage({
-          image: "t3-sandbox:test",
+          image: "bud-sandbox:test",
           contextDir,
           dockerfilePath: "infra/sandbox/Dockerfile",
         }),
-      ).toEqual({ image: "t3-sandbox:test", built: true });
+      ).toEqual({ image: "bud-sandbox:test", built: true });
       expect(missing.commands).toEqual([
-        { command: "docker", args: ["image", "inspect", "t3-sandbox:test"] },
+        { command: "docker", args: ["image", "inspect", "bud-sandbox:test"] },
         {
           command: "docker",
-          args: ["build", "-t", "t3-sandbox:test", "-f", dockerfilePath, contextDir],
+          args: ["build", "-t", "bud-sandbox:test", "-f", dockerfilePath, contextDir],
         },
       ]);
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -421,41 +421,41 @@ describe("DockerCliAdapter", () => {
     Effect.gen(function* () {
       const row = JSON.stringify({
         ID: "a1b2c3d4",
-        Names: "t3-sandbox-sb-1",
-        Image: "t3-sandbox:node22-bookworm-slim",
+        Names: "bud-sandbox-sb-1",
+        Image: "bud-sandbox:node22-bookworm-slim",
         State: "running",
         Status: "Up 2 minutes",
         Ports: "127.0.0.1:43123->3773/tcp",
-        Labels: "com.example=1,t3.sandbox.id=sb-1",
+        Labels: "com.example=1,bud.sandbox.id=sb-1",
       });
       const { adapter, commands } = yield* makeAdapter({
         onCommand: (cmd) =>
           cmd.args[0] === "ps" ? makeHandle({ stdout: `${row}\n` }) : makeHandle({ exitCode: 0 }),
       });
 
-      yield* adapter.stopContainer("t3-sandbox-sb-1");
-      yield* adapter.restartContainer("t3-sandbox-sb-1");
-      yield* adapter.removeContainer("t3-sandbox-sb-1", { force: true });
+      yield* adapter.stopContainer("bud-sandbox-sb-1");
+      yield* adapter.restartContainer("bud-sandbox-sb-1");
+      yield* adapter.removeContainer("bud-sandbox-sb-1", { force: true });
       const containers = yield* adapter.inspectSandboxContainers();
 
       expect(containers).toEqual([
         {
           containerId: "a1b2c3d4",
-          containerName: "t3-sandbox-sb-1",
+          containerName: "bud-sandbox-sb-1",
           sandboxId: "sb-1",
-          image: "t3-sandbox:node22-bookworm-slim",
+          image: "bud-sandbox:node22-bookworm-slim",
           state: "running",
           status: "Up 2 minutes",
           ports: "127.0.0.1:43123->3773/tcp",
         },
       ]);
       expect(commands).toEqual([
-        { command: "docker", args: ["stop", "t3-sandbox-sb-1"] },
-        { command: "docker", args: ["restart", "t3-sandbox-sb-1"] },
-        { command: "docker", args: ["rm", "--force", "t3-sandbox-sb-1"] },
+        { command: "docker", args: ["stop", "bud-sandbox-sb-1"] },
+        { command: "docker", args: ["restart", "bud-sandbox-sb-1"] },
+        { command: "docker", args: ["rm", "--force", "bud-sandbox-sb-1"] },
         {
           command: "docker",
-          args: ["ps", "-a", "--filter", "label=t3.sandbox.id", "--format", "{{json .}}"],
+          args: ["ps", "-a", "--filter", "label=bud.sandbox.id", "--format", "{{json .}}"],
         },
       ]);
     }),

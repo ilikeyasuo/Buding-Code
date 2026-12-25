@@ -55,7 +55,7 @@ describe("sandbox and sharing contracts", () => {
     const record = decodeRecord({
       id: "sbx-1",
       name: "Shared Dev",
-      containerName: "t3-sandbox-sbx-1",
+      containerName: "bud-sandbox-sbx-1",
       loopbackPort: 14773,
       tunnelUrl: "https://demo.trycloudflare.com",
       customHttpsUrl: null,

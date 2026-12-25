@@ -864,7 +864,7 @@ describe("assertSandboxFilesystemBrowseAllowed", () => {
 
         const collabScopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
         for (const partialPath of [
-          "/var/lib/t3-sandbox/userdata",
+          "/var/lib/bud-sandbox/userdata",
           "/etc",
           path.join(workspacesRoot, "..", "outside"),
           escapeLink,

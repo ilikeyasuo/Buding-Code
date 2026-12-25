@@ -102,7 +102,7 @@ function generateAdminToken(): string {
 }
 
 function containerNameForSandbox(sandboxId: SandboxId): string {
-  return `t3-sandbox-${sandboxId}`;
+  return `bud-sandbox-${sandboxId}`;
 }
 
 function dockerHealthDetail(health: DockerCliAdapter.DockerHealthStatus): string | null {

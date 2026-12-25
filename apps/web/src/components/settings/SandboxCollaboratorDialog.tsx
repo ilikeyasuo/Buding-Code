@@ -32,7 +32,6 @@ import { sandboxEnvironment } from "../../state/sandbox";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Checkbox } from "../ui/checkbox";
 import {
   Dialog,
   DialogDescription,
@@ -46,6 +45,7 @@ import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { SandboxModelPicker } from "./SandboxModelPicker";
 
 const EXPIRY_OPTIONS = [
   { value: "4", hours: 4 },
@@ -59,10 +59,6 @@ function formatGrantExpiry(value: DateTime.Utc): string {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(DateTime.toDate(value));
-}
-
-function modelCheckboxId(prefix: string, scope: string, key: string): string {
-  return `${prefix}-${scope}-${encodeURIComponent(key)}`;
 }
 
 function formatSessionDevice(
@@ -258,13 +254,6 @@ export function SandboxCollaboratorDialogView(props: {
           ? gt`Never`
           : gt`24 hours`;
 
-  const toggleModelKey = (target: Set<string>, key: string, checked: boolean) => {
-    const next = new Set(target);
-    if (checked) next.add(key);
-    else next.delete(key);
-    return next;
-  };
-
   const handleCreateGrant = async () => {
     if (!canCreateGrant || creating || selectedModelKeys.size === 0) return;
     setCreating(true);
@@ -395,79 +384,13 @@ export function SandboxCollaboratorDialogView(props: {
                 </div>
               </div>
 
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2">
-                  <Label>
-                    <T>Allowed models</T>
-                  </Label>
-                  {modelOptions.length > 0 ? (
-                    <div className="flex items-center gap-1">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        disabled={!canCreateGrant}
-                        onClick={() =>
-                          setSelectedModelKeysOverride(
-                            new Set(modelOptions.map((option) => option.key)),
-                          )
-                        }
-                      >
-                        <T>All</T>
-                      </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        disabled={!canCreateGrant}
-                        onClick={() => setSelectedModelKeysOverride(new Set())}
-                      >
-                        <T>None</T>
-                      </Button>
-                    </div>
-                  ) : null}
-                </div>
-                {modelOptions.length === 0 ? (
-                  <p className="text-muted-foreground text-xs">
-                    <T>No Antigravity models are currently reported on this environment.</T>
-                  </p>
-                ) : (
-                  <div className="grid max-h-40 gap-2 overflow-y-auto rounded-md border p-2.5 sm:grid-cols-2">
-                    {modelOptions.map((option) => {
-                      const checked = selectedModelKeys.has(option.key);
-                      const checkboxId = modelCheckboxId(idPrefix, "create", option.key);
-                      return (
-                        <label
-                          key={option.key}
-                          htmlFor={checkboxId}
-                          className="flex cursor-pointer items-center gap-2 text-sm"
-                        >
-                          <Checkbox
-                            id={checkboxId}
-                            checked={checked}
-                            disabled={!canCreateGrant}
-                            onCheckedChange={(value) =>
-                              setSelectedModelKeysOverride((current) =>
-                                toggleModelKey(
-                                  current ?? new Set(modelOptions.map((item) => item.key)),
-                                  option.key,
-                                  Boolean(value),
-                                ),
-                              )
-                            }
-                          />
-                          <span className="truncate">{option.label}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-                {modelOptions.length > 0 && selectedModelKeys.size === 0 ? (
-                  <p role="alert" className="text-warning-foreground text-xs">
-                    <T>Select at least one model to avoid denying all models.</T>
-                  </p>
-                ) : null}
-              </div>
+              <SandboxModelPicker
+                options={modelOptions}
+                selectedKeys={selectedModelKeys}
+                onChange={(nextKeys) => setSelectedModelKeysOverride(nextKeys)}
+                disabled={!canCreateGrant || creating}
+                scopeKey="create"
+              />
 
               {formError ? (
                 <p className="text-destructive-foreground text-xs">{formError}</p>
@@ -592,40 +515,16 @@ export function SandboxCollaboratorDialogView(props: {
                           </div>
                         </div>
                         {isEditing ? (
-                          <div className="flex flex-col gap-2 rounded-md border bg-muted/20 p-3">
-                            <div className="grid max-h-36 gap-2 overflow-y-auto sm:grid-cols-2">
-                              {modelOptions.map((option) => {
-                                const checked = editingKeys.has(option.key);
-                                const editId = modelCheckboxId(
-                                  idPrefix,
-                                  `edit-${session.sessionId}`,
-                                  option.key,
-                                );
-                                return (
-                                  <label
-                                    key={option.key}
-                                    htmlFor={editId}
-                                    className="flex cursor-pointer items-center gap-2 text-xs"
-                                  >
-                                    <Checkbox
-                                      id={editId}
-                                      checked={checked}
-                                      onCheckedChange={(value) =>
-                                        setEditingKeys((current) =>
-                                          toggleModelKey(current, option.key, Boolean(value)),
-                                        )
-                                      }
-                                    />
-                                    <span className="truncate">{option.label}</span>
-                                  </label>
-                                );
-                              })}
-                            </div>
-                            {modelOptions.length > 0 && editingKeys.size === 0 ? (
-                              <p role="alert" className="text-warning-foreground text-xs">
-                                <T>Select at least one model to avoid denying all models.</T>
-                              </p>
-                            ) : null}
+                          <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-3">
+                            <SandboxModelPicker
+                              options={modelOptions}
+                              selectedKeys={editingKeys}
+                              onChange={setEditingKeys}
+                              disabled={!canUpdatePolicy || isBusy}
+                              compact
+                              showReasoningHint={false}
+                              scopeKey={`edit-${session.sessionId}`}
+                            />
                             <div className="flex justify-end gap-2">
                               <Button
                                 type="button"

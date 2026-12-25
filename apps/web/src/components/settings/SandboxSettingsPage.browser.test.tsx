@@ -29,7 +29,7 @@ const sandboxId = SandboxId.make("sbx-1");
 const sampleSandbox: SandboxSummary = {
   id: sandboxId,
   name: "Frontend Sandbox",
-  containerName: "t3-sbx-1",
+  containerName: "bud-sandbox-sbx-1",
   loopbackPort: 4210,
   tunnelUrl: "https://sbx-1.trycloudflare.com",
   customHttpsUrl: null,
@@ -60,8 +60,27 @@ const sampleProviders: readonly ServerProvider[] = [
     slashCommands: [],
     skills: [],
     models: [
-      { slug: "gemini-2.5-pro", name: "Gemini 2.5 Pro", isCustom: false, capabilities: null },
+      {
+        slug: "gemini-2.5-pro",
+        name: "Gemini 2.5 Pro",
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "thought_level",
+              label: "Thinking",
+              type: "select",
+              role: "reasoning",
+              options: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+        },
+      },
       { slug: "gemini-2.5-flash", name: "Gemini 2.5 Flash", isCustom: false, capabilities: null },
+      { slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", isCustom: false, capabilities: null },
     ],
   },
 ];
@@ -278,8 +297,31 @@ describe("SandboxSettingsView", () => {
       .toBeVisible();
   });
 
-  it("shows empty state guidance without a standalone create button on the Settings page", async () => {
+  it("lets owners create a shared container and link directly from the Settings page without a source thread", async () => {
     const actions = makeActions();
+    const createSpace = vi.fn(async () => ({ _tag: "Success" as const, value: sampleSandbox }));
+    const createGrant = vi.fn(async () => ({
+      _tag: "Success" as const,
+      value: {
+        sandboxId,
+        pairingLinkId: "link-direct",
+        credential: "tok-direct",
+        pairingUrl: "https://sbx-1.buding-code.dingdingzi.top:18443/pair#token=tok-direct",
+        label: "Team",
+        expiresAt: DateTime.makeUnsafe("2026-12-26T10:00:00.000Z"),
+        maxSessionExpiresAt: null,
+        scopes: ["orchestration:read" as const, "orchestration:operate" as const],
+        modelPolicy: {
+          allowedModels: [
+            {
+              providerKind: ProviderDriverKind.make("antigravity"),
+              models: ["gemini-2.5-pro", "gemini-2.5-flash", "claude-sonnet-4-6"],
+            },
+          ],
+        },
+      },
+    }));
+
     await using _screen = await render(
       <SandboxSettingsView
         environmentId={envId}
@@ -295,13 +337,45 @@ describe("SandboxSettingsView", () => {
         providers={sampleProviders}
         permissions={fullPermissions}
         actions={actions}
+        createSharePreview={{
+          isSignedIn: true,
+          getRelayAccessToken: async () => "oidc-token-direct",
+          actions: {
+            checkHealth: vi.fn(async () => undefined),
+            createSpace,
+            startSpace: vi.fn(async () => true),
+            recreateSpace: vi.fn(async () => true),
+            createGrant,
+          },
+        }}
       />,
     );
 
-    await expect.element(page.getByText(/Right-click any thread/i).first()).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: /Create share link/i }).first());
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog).toBeVisible();
+    await expect.element(dialog.getByText(/Create shared session link/i)).toBeVisible();
+    await expect.element(dialog.getByText(/reasoning effort/i)).toBeVisible();
+    await expect.element(dialog.getByText("Gemini", { exact: true })).toBeVisible();
+    await expect.element(dialog.getByText("Claude", { exact: true })).toBeVisible();
+    await expect.element(dialog.getByText("Reasoning")).toBeVisible();
+
+    await dialog.getByRole("textbox", { name: /Shared space name/i }).fill("For Teammates");
+    await dialog.getByRole("textbox", { name: /Label/i }).fill("Team");
+    await userEvent.click(dialog.getByRole("button", { name: /Create share link/i }));
+
+    expect(createSpace).toHaveBeenCalledWith({
+      name: "For Teammates",
+      relayAccessToken: "oidc-token-direct",
+    });
+    expect(createGrant).toHaveBeenCalledWith(
+      expect.not.objectContaining({ sourceThreadId: expect.anything() }),
+    );
     await expect
-      .element(page.getByRole("button", { name: /Create share link|Create Sandbox/i }))
-      .not.toBeInTheDocument();
+      .element(
+        dialog.getByText("https://sbx-1.buding-code.dingdingzi.top:18443/pair#token=tok-direct"),
+      )
+      .toBeVisible();
   });
 
   it("ShareSessionDialogView auto-creates a shared space on demand, copies the thread, and supports Never expiry", async () => {

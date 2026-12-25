@@ -9,6 +9,7 @@ import {
   type SessionGrantInput,
   sessionGrantsScope,
 } from "@t3tools/contracts/auth";
+import type { ModelCapabilities, ModelCapabilityProfiles } from "@t3tools/contracts/model";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
@@ -124,12 +125,59 @@ export interface SandboxModelOption {
   readonly instanceId: ProviderInstanceId;
   readonly slug: string;
   readonly label: string;
+  readonly group: string | null;
+  readonly isDefault?: boolean | undefined;
+  readonly supportsReasoningEffort?: boolean | undefined;
+}
+
+export interface SandboxModelGroup {
+  readonly name: string | null;
+  readonly options: ReadonlyArray<SandboxModelOption>;
 }
 
 export interface SandboxModelProviderInput {
   readonly driver: ProviderDriverKind;
   readonly instanceId: ProviderInstanceId;
-  readonly models: ReadonlyArray<{ readonly slug: string; readonly name: string }>;
+  readonly modelCapabilityProfiles?: ModelCapabilityProfiles | undefined;
+  readonly models: ReadonlyArray<{
+    readonly slug: string;
+    readonly name: string;
+    readonly subProvider?: string | undefined;
+    readonly isDefault?: boolean | undefined;
+    readonly capabilities?: ModelCapabilities | null | undefined;
+  }>;
+}
+
+function inferModelGroup(model: SandboxModelProviderInput["models"][number]): string | null {
+  const explicit = model.subProvider?.trim();
+  if (explicit) return explicit;
+  const text = `${model.name} ${model.slug}`;
+  if (/\bclaude\b/i.test(text)) return "Claude";
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model family brand name
+  if (/\bgemini\b/i.test(text)) return "Gemini";
+  if (/\b(?:gpt|o[134]|codex|openai)\b/i.test(text)) return "OpenAI";
+  if (/\b(?:grok|xai)\b/i.test(text)) return "Grok";
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model family brand name
+  if (/\borchestrator\b/i.test(text)) return "Orchestrator";
+  return null;
+}
+
+function modelSupportsReasoningEffort(
+  model: SandboxModelProviderInput["models"][number],
+  profiles: ModelCapabilityProfiles | undefined,
+): boolean {
+  const capabilities = model.capabilities;
+  if (!capabilities) return false;
+  const descriptors =
+    capabilities.optionDescriptors ??
+    (capabilities.optionProfileId ? profiles?.[capabilities.optionProfileId] : undefined);
+  if (!descriptors) return false;
+  return descriptors.some(
+    (descriptor) =>
+      descriptor.type === "select" &&
+      descriptor.role === "reasoning" &&
+      descriptor.options.length > 0,
+  );
 }
 
 export function deriveModelOptions(
@@ -140,16 +188,41 @@ export function deriveModelOptions(
   const options: SandboxModelOption[] = [];
   for (const provider of source) {
     for (const model of provider.models) {
+      const supportsReasoningEffort = modelSupportsReasoningEffort(
+        model,
+        provider.modelCapabilityProfiles,
+      );
       options.push({
         key: `${provider.driver}\u0000${provider.instanceId}\u0000${model.slug}`,
         providerKind: provider.driver,
         instanceId: provider.instanceId,
         slug: model.slug,
         label: model.name || model.slug,
+        group: inferModelGroup(model),
+        ...(model.isDefault ? { isDefault: true } : {}),
+        ...(supportsReasoningEffort ? { supportsReasoningEffort: true } : {}),
       });
     }
   }
   return options;
+}
+
+export function groupModelOptions(
+  options: ReadonlyArray<SandboxModelOption>,
+): readonly SandboxModelGroup[] {
+  const groups = new Map<string | null, SandboxModelOption[]>();
+  for (const option of options) {
+    let bucket = groups.get(option.group);
+    if (!bucket) {
+      bucket = [];
+      groups.set(option.group, bucket);
+    }
+    bucket.push(option);
+  }
+  return [...groups.entries()].map(([name, groupedOptions]) => ({
+    name,
+    options: groupedOptions,
+  }));
 }
 
 export function buildModelPolicyFromKeys(

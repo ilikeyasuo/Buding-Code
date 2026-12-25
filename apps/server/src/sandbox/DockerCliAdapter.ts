@@ -11,17 +11,17 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-export const SANDBOX_LABEL_KEY = "t3.sandbox.id";
+export const SANDBOX_LABEL_KEY = "bud.sandbox.id";
 export const SANDBOX_CONTAINER_PORT = 3773;
-export const DEFAULT_SANDBOX_IMAGE = "t3-sandbox:node22-bookworm-slim";
+export const DEFAULT_SANDBOX_IMAGE = "bud-sandbox:node22-bookworm-slim";
 export const SANDBOX_CONTAINER_PATHS = {
-  t3Home: "/var/lib/t3-sandbox",
-  userdata: "/var/lib/t3-sandbox/userdata",
-  home: "/var/lib/t3-sandbox/userdata/home",
-  adminTokenFile: "/var/lib/t3-sandbox/userdata/.sandbox-admin-token",
+  t3Home: "/var/lib/bud-sandbox",
+  userdata: "/var/lib/bud-sandbox/userdata",
+  home: "/var/lib/bud-sandbox/userdata/home",
+  adminTokenFile: "/var/lib/bud-sandbox/userdata/.sandbox-admin-token",
   workspaces: "/workspaces",
-  toolchains: "/var/lib/t3-sandbox/toolchains",
-  cliCache: "/opt/t3-cli",
+  toolchains: "/var/lib/bud-sandbox/toolchains",
+  cliCache: "/opt/bud-cli",
 } as const;
 
 const REQUIRED_CONTAINER_ENV: ReadonlyArray<readonly [string, string]> = [

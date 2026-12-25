@@ -17,6 +17,7 @@ import type {
 } from "@t3tools/contracts/sandbox";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
+import * as Atom from "effect/reactivity/Atom";
 import { AlertTriangleIcon, CheckIcon, CopyIcon, Link2Icon, RefreshCwIcon } from "lucide-react";
 import { T, Var, useGT, useMessages } from "gt-react";
 import { useId, useState } from "react";
@@ -29,9 +30,9 @@ import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { DialogWindow } from "../DialogWindow";
+import { SandboxModelPicker } from "../settings/SandboxModelPicker";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Checkbox } from "../ui/checkbox";
 import {
   Dialog,
   DialogDescription,
@@ -58,6 +59,8 @@ const EXPIRY_OPTIONS = [
 
 const selectThreadTitle = (thread: EnvironmentThreadStructure | null) =>
   thread?.projection.thread.title ?? null;
+
+const NULL_THREAD_ATOM = Atom.make<EnvironmentThreadStructure | null>(null);
 
 function formatGrantExpiry(value: DateTime.Utc): string {
   return new Intl.DateTimeFormat(undefined, {
@@ -96,21 +99,27 @@ export function ShareSessionDialogHost() {
   const close = () => shareSessionDialog.close(request);
   return (
     <DialogWindow key={request.id} onWindowClosed={close}>
-      <ShareSessionDialog threadRef={request.threadRef} onClose={close} />
+      <ShareSessionDialog
+        environmentId={request.threadRef.environmentId}
+        threadRef={request.threadRef}
+        onClose={close}
+      />
     </DialogWindow>
   );
 }
 
-function ShareSessionDialog(props: {
-  readonly threadRef: ScopedThreadRef;
+export function ShareSessionDialog(props: {
+  readonly environmentId: ScopedThreadRef["environmentId"];
+  readonly threadRef?: ScopedThreadRef | undefined;
   readonly onClose: () => void;
 }) {
   const m = useMessages();
   const { isSignedIn, getToken } = useAuth();
-  const { environmentId, threadId } = props.threadRef;
+  const environmentId = props.threadRef?.environmentId ?? props.environmentId;
+  const threadId = props.threadRef?.threadId;
 
   const threadTitle = useAtomValue(
-    environmentThreadDetails.quietThreadAtom(props.threadRef),
+    props.threadRef ? environmentThreadDetails.quietThreadAtom(props.threadRef) : NULL_THREAD_ATOM,
     selectThreadTitle,
   );
   const healthResult = useAtomValue(sandboxEnvironment.health({ environmentId, input: {} }));
@@ -202,8 +211,8 @@ function ShareSessionDialog(props: {
 export function ShareSessionDialogView(props: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly threadId: ScopedThreadRef["threadId"];
-  readonly threadTitle: string | null;
+  readonly threadId?: ScopedThreadRef["threadId"] | undefined;
+  readonly threadTitle?: string | null | undefined;
   readonly isSignedIn: boolean;
   readonly getRelayAccessToken: () => Promise<string | undefined>;
   readonly health: SandboxDockerHealth | null;
@@ -259,13 +268,6 @@ export function ShareSessionDialogView(props: {
         : value === "never"
           ? gt`Never`
           : gt`24 hours`;
-
-  const toggleModelKey = (target: Set<string>, key: string, checked: boolean) => {
-    const next = new Set(target);
-    if (checked) next.add(key);
-    else next.delete(key);
-    return next;
-  };
 
   const effectiveTarget =
     spaceTarget === NEW_SHARED_SPACE_TARGET ||
@@ -353,7 +355,7 @@ export function ShareSessionDialogView(props: {
       ...(trimmedLabel.length > 0 ? { label: trimmedLabel } : {}),
       modelPolicy: buildModelPolicyFromKeys(selectedModelKeys, modelOptions),
       expiresInHours: hours,
-      sourceThreadId: props.threadId,
+      ...(props.threadId ? { sourceThreadId: props.threadId } : {}),
     });
     setCreating(false);
     if (grantResult._tag === "Failure") {
@@ -372,18 +374,26 @@ export function ShareSessionDialogView(props: {
       <DialogPopup className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>
-            <T>Share session</T>
+            {props.threadId ? <T>Share session</T> : <T>Create shared session link</T>}
           </DialogTitle>
           <DialogDescription>
-            {props.threadTitle ? (
-              <T>
-                Copies messages from <Var>{props.threadTitle}</Var> into an isolated shared space on
-                your domain. Local files on this computer are never exposed.
-              </T>
+            {props.threadId ? (
+              props.threadTitle ? (
+                <T>
+                  Copies messages from <Var>{props.threadTitle}</Var> into an isolated shared space
+                  on your domain. Local files on this computer are never exposed.
+                </T>
+              ) : (
+                <T>
+                  Copies this conversation into an isolated shared space on your domain. Local files
+                  on this computer are never exposed.
+                </T>
+              )
             ) : (
               <T>
-                Copies this conversation into an isolated shared space on your domain. Local files
-                on this computer are never exposed.
+                Starts an isolated shared container on your domain and creates a share link.
+                Collaborators can clone their own repositories and start threads inside the
+                container without accessing files on this computer.
               </T>
             )}
           </DialogDescription>
@@ -474,7 +484,7 @@ export function ShareSessionDialogView(props: {
               </div>
             ) : null}
 
-            {creatingNewSpace && props.spaces.length > 0 ? (
+            {creatingNewSpace ? (
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor={`${idPrefix}-space-name`}>
                   <T>Shared space name</T>
@@ -530,79 +540,13 @@ export function ShareSessionDialogView(props: {
               </div>
             </div>
 
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <Label>
-                  <T>Allowed models</T>
-                </Label>
-                {modelOptions.length > 0 ? (
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      disabled={creating}
-                      onClick={() =>
-                        setSelectedModelKeysOverride(
-                          new Set(modelOptions.map((option) => option.key)),
-                        )
-                      }
-                    >
-                      <T>All</T>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      disabled={creating}
-                      onClick={() => setSelectedModelKeysOverride(new Set())}
-                    >
-                      <T>None</T>
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-              {modelOptions.length === 0 ? (
-                <p className="text-muted-foreground text-xs">
-                  <T>No Antigravity models are currently reported on this environment.</T>
-                </p>
-              ) : (
-                <div className="grid max-h-40 gap-2 overflow-y-auto rounded-md border p-2.5 sm:grid-cols-2">
-                  {modelOptions.map((option) => {
-                    const checked = selectedModelKeys.has(option.key);
-                    const checkboxId = `${idPrefix}-model-${encodeURIComponent(option.key)}`;
-                    return (
-                      <label
-                        key={option.key}
-                        htmlFor={checkboxId}
-                        className="flex cursor-pointer items-center gap-2 text-sm"
-                      >
-                        <Checkbox
-                          id={checkboxId}
-                          checked={checked}
-                          disabled={creating}
-                          onCheckedChange={(value) =>
-                            setSelectedModelKeysOverride((current) =>
-                              toggleModelKey(
-                                current ?? new Set(modelOptions.map((item) => item.key)),
-                                option.key,
-                                Boolean(value),
-                              ),
-                            )
-                          }
-                        />
-                        <span className="truncate">{option.label}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-              {modelOptions.length > 0 && selectedModelKeys.size === 0 ? (
-                <p role="alert" className="text-warning-foreground text-xs">
-                  <T>Select at least one model to avoid denying all models.</T>
-                </p>
-              ) : null}
-            </div>
+            <SandboxModelPicker
+              options={modelOptions}
+              selectedKeys={selectedModelKeys}
+              onChange={(nextKeys) => setSelectedModelKeysOverride(nextKeys)}
+              disabled={creating}
+              scopeKey="share"
+            />
 
             {formError ? <p className="text-destructive-foreground text-xs">{formError}</p> : null}
 

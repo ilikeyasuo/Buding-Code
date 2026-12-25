@@ -95,7 +95,7 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sandbox-manager-test-" });
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "bud-sandbox-manager-test-" });
   const homeDir = path.join(root, "home");
   const baseDir = path.join(root, "t3");
   const hostTokenPath = path.join(homeDir, ".gemini", "antigravity-acp", "antigravity-oauth-token");
@@ -469,7 +469,7 @@ describe("SandboxManager", () => {
         };
         expect(settings.environmentName).toBe("Alice Sandbox");
         expect(settings.providerInstances?.antigravity?.config?.binaryPath).toBe(
-          "/opt/t3-cli/antigravity/current/antigravity",
+          "/opt/bud-cli/antigravity/current/antigravity",
         );
 
         expect(harness.state.createdSpecs).toHaveLength(1);
@@ -480,7 +480,7 @@ describe("SandboxManager", () => {
           cliCacheDir: harness.cliCacheMountDir,
         });
         expect(harness.state.createdSpecs[0]!.env?.T3CODE_SANDBOX_ADMIN_TOKEN_FILE).toBe(
-          "/var/lib/t3-sandbox/userdata/.sandbox-admin-token",
+          "/var/lib/bud-sandbox/userdata/.sandbox-admin-token",
         );
         expect(harness.state.createdSpecs[0]!.env?.T3CODE_DEV_AUTH_TOKEN).toBeUndefined();
         expect(harness.state.bridgeOrder.slice(0, 2)).toEqual(["waitForReady", "setDisplayName"]);
