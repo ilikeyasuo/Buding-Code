@@ -7,7 +7,11 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 
-import { AuthClientMetadata, AuthEnvironmentScopes } from "@t3tools/contracts/auth";
+import {
+  AuthClientMetadata,
+  AuthEnvironmentScopes,
+  AuthModelPolicy,
+} from "@t3tools/contracts/auth";
 
 import {
   type AuthPairingLinkRepositoryError,
@@ -41,6 +45,8 @@ export const AuthPairingLinkRecord = Schema.Struct({
   requiresConnectApproval: SqliteFlag,
   connectApproved: SqliteFlag,
   requestedClient: Schema.NullOr(Schema.fromJsonString(AuthClientMetadata)),
+  modelPolicy: Schema.NullOr(Schema.fromJsonString(AuthModelPolicy)),
+  maxSessionExpiresAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 });
 export type AuthPairingLinkRecord = typeof AuthPairingLinkRecord.Type;
 
@@ -53,6 +59,8 @@ export const CreateAuthPairingLinkInput = Schema.Struct({
   label: Schema.NullOr(Schema.String),
   proofKeyThumbprint: Schema.NullOr(Schema.String),
   requiresConnectApproval: Schema.optionalKey(Schema.Boolean),
+  modelPolicy: Schema.optionalKey(Schema.NullOr(AuthModelPolicy)),
+  maxSessionExpiresAt: Schema.optionalKey(Schema.NullOr(Schema.DateTimeUtcFromString)),
   createdAt: Schema.DateTimeUtcFromString,
   expiresAt: Schema.DateTimeUtcFromString,
 });
@@ -131,6 +139,8 @@ const AuthPairingLinkRawDbRow = Schema.Struct({
   requiresConnectApproval: Schema.Unknown,
   connectApproved: Schema.Unknown,
   requestedClient: Schema.Unknown,
+  modelPolicy: Schema.Unknown,
+  maxSessionExpiresAt: Schema.Unknown,
 });
 
 const decodeAuthPairingLinkDbRow = Schema.decodeUnknownEffect(AuthPairingLinkRecord);
@@ -202,6 +212,8 @@ export const make = Effect.gen(function* () {
           label,
           proof_key_thumbprint,
           requires_connect_approval,
+          model_policy_json,
+          max_session_expires_at,
           created_at,
           expires_at,
           consumed_at,
@@ -216,6 +228,8 @@ export const make = Effect.gen(function* () {
           ${input.label},
           ${input.proofKeyThumbprint},
           ${input.requiresConnectApproval ? 1 : 0},
+          ${input.modelPolicy != null ? JSON.stringify(input.modelPolicy) : null},
+          ${input.maxSessionExpiresAt ?? null},
           ${input.createdAt},
           ${input.expiresAt},
           NULL,
@@ -243,6 +257,7 @@ export const make = Effect.gen(function* () {
           AND revoked_at IS NULL
           AND consumed_at IS NULL
           AND expires_at > ${now}
+          AND (max_session_expires_at IS NULL OR max_session_expires_at > ${now})
           AND (
             subject NOT LIKE ${`${MCP_APPROVAL_SUBJECT_PREFIX}%`}
             OR subject = ${allowedSubject ?? null}
@@ -286,7 +301,9 @@ export const make = Effect.gen(function* () {
             SELECT 1 FROM auth_connect_devices
             WHERE auth_connect_devices.proof_key_thumbprint = auth_pairing_links.proof_key_thumbprint
           ) AS "connectApproved",
-          requested_client_json AS "requestedClient"
+          requested_client_json AS "requestedClient",
+          model_policy_json AS "modelPolicy",
+          max_session_expires_at AS "maxSessionExpiresAt"
       `,
   });
 
@@ -312,7 +329,9 @@ export const make = Effect.gen(function* () {
             SELECT 1 FROM auth_connect_devices
             WHERE auth_connect_devices.proof_key_thumbprint = auth_pairing_links.proof_key_thumbprint
           ) AS "connectApproved",
-          requested_client_json AS "requestedClient"
+          requested_client_json AS "requestedClient",
+          model_policy_json AS "modelPolicy",
+          max_session_expires_at AS "maxSessionExpiresAt"
         FROM auth_pairing_links
         WHERE revoked_at IS NULL
           AND consumed_at IS NULL
@@ -364,7 +383,9 @@ export const make = Effect.gen(function* () {
             SELECT 1 FROM auth_connect_devices
             WHERE auth_connect_devices.proof_key_thumbprint = auth_pairing_links.proof_key_thumbprint
           ) AS "connectApproved",
-          requested_client_json AS "requestedClient"
+          requested_client_json AS "requestedClient",
+          model_policy_json AS "modelPolicy",
+          max_session_expires_at AS "maxSessionExpiresAt"
         FROM auth_pairing_links
         WHERE credential = ${credential}
       `,
@@ -388,7 +409,9 @@ export const make = Effect.gen(function* () {
         SELECT 1 FROM auth_connect_devices
         WHERE auth_connect_devices.proof_key_thumbprint = auth_pairing_links.proof_key_thumbprint
       ) AS "connectApproved",
-      requested_client_json AS "requestedClient"
+      requested_client_json AS "requestedClient",
+      model_policy_json AS "modelPolicy",
+      max_session_expires_at AS "maxSessionExpiresAt"
     FROM auth_pairing_links
   `;
 
@@ -402,6 +425,7 @@ export const make = Effect.gen(function* () {
           AND revoked_at IS NULL
           AND consumed_at IS NULL
           AND expires_at > ${now}
+          AND (max_session_expires_at IS NULL OR max_session_expires_at > ${now})
       `,
   });
 

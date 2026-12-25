@@ -1,7 +1,9 @@
-import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
+import { AuthStandardClientScopes, type AuthModelPolicy } from "@t3tools/contracts/auth";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -238,5 +240,61 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PairingGrantStor
         expect(yield* Queue.take(changes)).toEqual({ type: "pairingLinkRemoved", id: issued.id });
       }
     }).pipe(Effect.scoped, Effect.provide(layerPairingGrantStore())),
+  );
+
+  it.effect(
+    "persists collaborator modelPolicy and maxSessionExpiresAt and clamps link expiry",
+    () =>
+      Effect.gen(function* () {
+        const grants = yield* PairingGrantStore.PairingGrantStore;
+        const changes = yield* Queue.unbounded<PairingGrantStore.BootstrapCredentialChange>();
+        yield* grants.streamChanges.pipe(
+          Stream.runForEach((change) => Queue.offer(changes, change)),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const now = yield* DateTime.now;
+        const maxSessionExpiresAt = DateTime.toUtc(DateTime.add(now, { hours: 2 }));
+        const modelPolicy: AuthModelPolicy = {
+          allowedModels: [
+            { providerKind: ProviderDriverKind.make("claudeAgent"), models: ["claude-sonnet-4-6"] },
+          ],
+        };
+
+        const issued = yield* grants.issueOneTimeToken({
+          subject: "collaborator",
+          ttl: Duration.hours(24),
+          modelPolicy,
+          maxSessionExpiresAt,
+        });
+        expect(issued.expiresAt.epochMilliseconds).toBe(maxSessionExpiresAt.epochMilliseconds);
+        expect(issued.modelPolicy).toEqual(modelPolicy);
+        expect(issued.maxSessionExpiresAt?.epochMilliseconds).toBe(
+          maxSessionExpiresAt.epochMilliseconds,
+        );
+
+        const event = yield* Queue.take(changes);
+        expect(event.type).toBe("pairingLinkUpserted");
+        if (event.type !== "pairingLinkUpserted") throw new Error("Expected pairingLinkUpserted");
+        expect(event.pairingLink.modelPolicy).toEqual(modelPolicy);
+        expect(event.pairingLink.maxSessionExpiresAt?.epochMilliseconds).toBe(
+          maxSessionExpiresAt.epochMilliseconds,
+        );
+
+        const listed = (yield* grants.listActive()).find((link) => link.id === issued.id);
+        expect(listed?.modelPolicy).toEqual(modelPolicy);
+        expect(listed?.maxSessionExpiresAt?.epochMilliseconds).toBe(
+          maxSessionExpiresAt.epochMilliseconds,
+        );
+
+        const consumed = yield* grants.consume(issued.credential);
+        expect(consumed.id).toBe(issued.id);
+        expect(consumed.modelPolicy).toEqual(modelPolicy);
+        expect(consumed.maxSessionExpiresAt?.epochMilliseconds).toBe(
+          maxSessionExpiresAt.epochMilliseconds,
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.merge(layerPairingGrantStore(), TestClock.layer())),
+      ),
   );
 });

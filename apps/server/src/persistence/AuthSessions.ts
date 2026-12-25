@@ -10,6 +10,7 @@ import * as SqlSchema from "effect/sql/SqlSchema";
 import {
   AuthClientMetadataDeviceType,
   AuthEnvironmentScopes,
+  AuthModelPolicy,
   ServerAuthSessionMethod,
 } from "@t3tools/contracts/auth";
 import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
@@ -42,6 +43,9 @@ export const AuthSessionRecord = Schema.Struct({
   lastConnectedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   revokedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   proofKeyThumbprint: Schema.NullOr(Schema.String),
+  modelPolicy: Schema.NullOr(AuthModelPolicy),
+  maxSessionExpiresAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  pairingLinkId: Schema.NullOr(Schema.String),
 });
 export type AuthSessionRecord = typeof AuthSessionRecord.Type;
 
@@ -54,8 +58,17 @@ export const CreateAuthSessionInput = Schema.Struct({
   issuedAt: Schema.DateTimeUtcFromString,
   expiresAt: Schema.DateTimeUtcFromString,
   proofKeyThumbprint: Schema.optionalKey(Schema.String),
+  modelPolicy: Schema.optionalKey(Schema.NullOr(AuthModelPolicy)),
+  maxSessionExpiresAt: Schema.optionalKey(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  pairingLinkId: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type CreateAuthSessionInput = typeof CreateAuthSessionInput.Type;
+
+export const UpdateAuthSessionModelPolicyInput = Schema.Struct({
+  sessionId: AuthSessionId,
+  modelPolicy: Schema.NullOr(AuthModelPolicy),
+});
+export type UpdateAuthSessionModelPolicyInput = typeof UpdateAuthSessionModelPolicyInput.Type;
 
 export const CreateReplacingActiveAuthSessionInput = Schema.Struct({
   session: CreateAuthSessionInput,
@@ -134,6 +147,9 @@ export class AuthSessionRepository extends Context.Service<
     readonly extend: (
       input: ExtendAuthSessionInput,
     ) => Effect.Effect<boolean, AuthSessionRepositoryError>;
+    readonly updateModelPolicy: (
+      input: UpdateAuthSessionModelPolicyInput,
+    ) => Effect.Effect<boolean, AuthSessionRepositoryError>;
     readonly revokeAllExcept: (
       input: RevokeOtherAuthSessionsInput,
     ) => Effect.Effect<ReadonlyArray<AuthSessionId>, AuthSessionRepositoryError>;
@@ -165,6 +181,9 @@ const AuthSessionDbRow = Schema.Struct({
   lastConnectedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   revokedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   proofKeyThumbprint: Schema.NullOr(Schema.String),
+  modelPolicy: Schema.NullOr(Schema.fromJsonString(AuthModelPolicy)),
+  maxSessionExpiresAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  pairingLinkId: Schema.NullOr(Schema.String),
 });
 
 const AuthSessionRawDbRow = Schema.Struct({
@@ -183,6 +202,9 @@ const AuthSessionRawDbRow = Schema.Struct({
   lastConnectedAt: Schema.Unknown,
   revokedAt: Schema.Unknown,
   proofKeyThumbprint: Schema.Unknown,
+  modelPolicy: Schema.Unknown,
+  maxSessionExpiresAt: Schema.Unknown,
+  pairingLinkId: Schema.Unknown,
 });
 
 const decodeAuthSessionDbRow = Schema.decodeUnknownEffect(AuthSessionDbRow);
@@ -206,6 +228,9 @@ function toAuthSessionRecord(row: typeof AuthSessionDbRow.Type): AuthSessionReco
     lastConnectedAt: row.lastConnectedAt,
     revokedAt: row.revokedAt,
     proofKeyThumbprint: row.proofKeyThumbprint,
+    modelPolicy: row.modelPolicy,
+    maxSessionExpiresAt: row.maxSessionExpiresAt,
+    pairingLinkId: row.pairingLinkId,
   };
 }
 
@@ -247,7 +272,10 @@ export const make = Effect.gen(function* () {
           issued_at,
           expires_at,
           revoked_at,
-          proof_key_thumbprint
+          proof_key_thumbprint,
+          model_policy_json,
+          max_session_expires_at,
+          pairing_link_id
         )
         VALUES (
           ${input.sessionId},
@@ -263,7 +291,10 @@ export const make = Effect.gen(function* () {
           ${input.issuedAt},
           ${input.expiresAt},
           NULL,
-          ${input.proofKeyThumbprint ?? null}
+          ${input.proofKeyThumbprint ?? null},
+          ${input.modelPolicy != null ? JSON.stringify(input.modelPolicy) : null},
+          ${input.maxSessionExpiresAt ?? null},
+          ${input.pairingLinkId ?? null}
         )
         ${ignoreExisting ? sql`ON CONFLICT(session_id) DO NOTHING` : sql``}
       `,
@@ -291,7 +322,10 @@ export const make = Effect.gen(function* () {
           expires_at AS "expiresAt",
           last_connected_at AS "lastConnectedAt",
           revoked_at AS "revokedAt",
-          proof_key_thumbprint AS "proofKeyThumbprint"
+          proof_key_thumbprint AS "proofKeyThumbprint",
+          model_policy_json AS "modelPolicy",
+          max_session_expires_at AS "maxSessionExpiresAt",
+          pairing_link_id AS "pairingLinkId"
         FROM auth_sessions
         WHERE session_id = ${sessionId}
       `,
@@ -336,9 +370,13 @@ export const make = Effect.gen(function* () {
           expires_at AS "expiresAt",
           last_connected_at AS "lastConnectedAt",
           revoked_at AS "revokedAt",
-          proof_key_thumbprint AS "proofKeyThumbprint"
+          proof_key_thumbprint AS "proofKeyThumbprint",
+          model_policy_json AS "modelPolicy",
+          max_session_expires_at AS "maxSessionExpiresAt",
+          pairing_link_id AS "pairingLinkId"
         FROM auth_sessions
         WHERE revoked_at IS NULL
+          AND (max_session_expires_at IS NULL OR max_session_expires_at > ${now})
           AND (expires_at > ${now} OR ${sql.in("session_id", connectedSessionIds)})
         ORDER BY issued_at DESC, session_id DESC
       `,
@@ -374,11 +412,29 @@ export const make = Effect.gen(function* () {
     execute: ({ sessionId, expiresAt, now, onlyIfExpiresBy }) =>
       sql`
         UPDATE auth_sessions
-        SET expires_at = ${expiresAt}
+        SET expires_at = CASE
+          WHEN max_session_expires_at IS NOT NULL AND ${expiresAt} > max_session_expires_at
+            THEN max_session_expires_at
+          ELSE ${expiresAt}
+        END
         WHERE session_id = ${sessionId}
           AND revoked_at IS NULL
           AND expires_at > ${now}
+          AND (max_session_expires_at IS NULL OR max_session_expires_at > ${now})
           AND (${onlyIfExpiresBy ?? null} IS NULL OR expires_at <= ${onlyIfExpiresBy ?? null})
+        RETURNING session_id AS "sessionId"
+      `,
+  });
+
+  const updateModelPolicyRows = SqlSchema.findAll({
+    Request: UpdateAuthSessionModelPolicyInput,
+    Result: Schema.Struct({ sessionId: AuthSessionId }),
+    execute: ({ sessionId, modelPolicy }) =>
+      sql`
+        UPDATE auth_sessions
+        SET model_policy_json = ${modelPolicy != null ? JSON.stringify(modelPolicy) : null}
+        WHERE session_id = ${sessionId}
+          AND revoked_at IS NULL
         RETURNING session_id AS "sessionId"
       `,
   });
@@ -543,6 +599,18 @@ export const make = Effect.gen(function* () {
       Effect.map((rows) => rows.length > 0),
     );
 
+  const updateModelPolicy: AuthSessionRepository["Service"]["updateModelPolicy"] = (input) =>
+    updateModelPolicyRows(input).pipe(
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "AuthSessionRepository.updateModelPolicy:query",
+          "AuthSessionRepository.updateModelPolicy:decodeRows",
+          { sessionId: input.sessionId },
+        ),
+      ),
+      Effect.map((rows) => rows.length > 0),
+    );
+
   const revokeAllExcept: AuthSessionRepository["Service"]["revokeAllExcept"] = (input) =>
     revokeOtherSessionRows(input).pipe(
       Effect.mapError(
@@ -600,6 +668,7 @@ export const make = Effect.gen(function* () {
     listActive,
     revoke,
     extend,
+    updateModelPolicy,
     revokeAllExcept,
     setLastConnectedAt,
     getProofKeyThumbprint,

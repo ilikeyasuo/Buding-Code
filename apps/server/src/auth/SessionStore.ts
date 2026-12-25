@@ -6,6 +6,7 @@ import {
   type AuthClientMetadata,
   type AuthClientSession,
   type AuthEnvironmentScope,
+  type AuthModelPolicy,
   type ServerAuthSessionMethod,
 } from "@t3tools/contracts/auth";
 import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
@@ -51,6 +52,9 @@ export interface IssuedSession {
   readonly expiresAt: DateTime.DateTime;
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly proofKeyThumbprint?: string;
+  readonly modelPolicy?: AuthModelPolicy;
+  readonly maxSessionExpiresAt?: DateTime.Utc;
+  readonly pairingLinkId?: string;
 }
 
 export interface VerifiedSession {
@@ -65,6 +69,9 @@ export interface VerifiedSession {
   readonly runtimeModeCeiling?: RuntimeMode;
   /** An MCP client that is another Bud Code environment's peer link. */
   readonly peerLink?: true;
+  readonly modelPolicy?: AuthModelPolicy;
+  readonly maxSessionExpiresAt?: DateTime.Utc;
+  readonly pairingLinkId?: string;
 }
 
 export interface VerifiedWebSocketTicket extends VerifiedSession {
@@ -79,6 +86,11 @@ export type SessionCredentialChange =
   | {
       readonly type: "clientRemoved";
       readonly sessionId: AuthSessionId;
+    }
+  | {
+      readonly type: "sessionPolicyUpdated";
+      readonly sessionId: AuthSessionId;
+      readonly modelPolicy: AuthModelPolicy | null;
     };
 
 export class MalformedSessionTokenError extends Schema.TaggedError<MalformedSessionTokenError>()(
@@ -379,6 +391,18 @@ export class ProofKeySessionsError extends Schema.TaggedError<ProofKeySessionsEr
   }
 }
 
+export class SessionPolicyUpdateError extends Schema.TaggedError<SessionPolicyUpdateError>()(
+  "SessionPolicyUpdateError",
+  {
+    sessionId: AuthSessionId,
+    ...sessionCredentialInternalErrorContext,
+  },
+) {
+  override get message(): string {
+    return "Failed to update session model policy.";
+  }
+}
+
 export const SessionCredentialInternalError = Schema.Union([
   SessionClaimsEncodingError,
   SessionCredentialIssueError,
@@ -389,6 +413,7 @@ export const SessionCredentialInternalError = Schema.Union([
   SessionRevocationError,
   OtherSessionsRevocationError,
   ProofKeySessionsError,
+  SessionPolicyUpdateError,
 ]);
 export type SessionCredentialInternalError = typeof SessionCredentialInternalError.Type;
 
@@ -412,6 +437,9 @@ export class SessionStore extends Context.Service<
       readonly proofKeyThumbprint?: string;
       readonly runtimeModeCeiling?: RuntimeMode;
       readonly peerLink?: boolean;
+      readonly modelPolicy?: AuthModelPolicy;
+      readonly maxSessionExpiresAt?: DateTime.Utc;
+      readonly pairingLinkId?: string;
       readonly replaceActiveForSubjectAndMethod?: boolean;
       readonly replaceSessionId?: AuthSessionId;
       /** Keeps the session alive this long past each renewal; `ttl` then bounds only the token. */
@@ -447,6 +475,10 @@ export class SessionStore extends Context.Service<
       expiresAt: DateTime.Utc,
       step: Duration.Duration,
     ) => Effect.Effect<Option.Option<DateTime.Utc>, SessionCredentialInternalError>;
+    readonly updateModelPolicy: (
+      sessionId: AuthSessionId,
+      modelPolicy: AuthModelPolicy | null,
+    ) => Effect.Effect<boolean, SessionCredentialInternalError>;
     readonly issueWebSocketToken: (
       sessionId: AuthSessionId,
       input?: {
@@ -559,6 +591,25 @@ function toAuthClientSession(input: Omit<AuthClientSession, "current">): AuthCli
   };
 }
 
+function clampExpiry(
+  expiresAt: DateTime.DateTime,
+  maxSessionExpiresAt: DateTime.Utc | null,
+): DateTime.DateTime {
+  return maxSessionExpiresAt !== null &&
+    maxSessionExpiresAt.epochMilliseconds < expiresAt.epochMilliseconds
+    ? maxSessionExpiresAt
+    : expiresAt;
+}
+
+function clampUtcExpiry(
+  expiresAt: DateTime.Utc,
+  maxSessionExpiresAt: DateTime.Utc | null,
+): DateTime.Utc {
+  return maxSessionExpiresAt !== null && DateTime.isGreaterThan(expiresAt, maxSessionExpiresAt)
+    ? maxSessionExpiresAt
+    : expiresAt;
+}
+
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const serverConfig = yield* ServerConfig.ServerConfig;
@@ -632,6 +683,12 @@ const make = Effect.gen(function* () {
     const connectedSessions = yield* Ref.get(connectedSessionsRef);
     const connected = connectedSessions.has(row.value.sessionId);
     const now = yield* DateTime.now;
+    if (
+      row.value.maxSessionExpiresAt !== null &&
+      row.value.maxSessionExpiresAt.epochMilliseconds <= now.epochMilliseconds
+    ) {
+      return Option.none<AuthClientSession>();
+    }
     if (!connected && row.value.expiresAt.epochMilliseconds <= now.epochMilliseconds) {
       return Option.none<AuthClientSession>();
     }
@@ -643,12 +700,17 @@ const make = Effect.gen(function* () {
         method: row.value.method,
         client: toClientMetadata(row.value.client),
         issuedAt: row.value.issuedAt,
-        expiresAt: row.value.expiresAt,
+        expiresAt: clampUtcExpiry(row.value.expiresAt, row.value.maxSessionExpiresAt),
         lastConnectedAt: row.value.lastConnectedAt,
         connected,
         ...(row.value.proofKeyThumbprint
           ? { proofKeyThumbprint: row.value.proofKeyThumbprint }
           : {}),
+        ...(row.value.modelPolicy !== null ? { modelPolicy: row.value.modelPolicy } : {}),
+        ...(row.value.maxSessionExpiresAt !== null
+          ? { maxSessionExpiresAt: row.value.maxSessionExpiresAt }
+          : {}),
+        ...(row.value.pairingLinkId !== null ? { pairingLinkId: row.value.pairingLinkId } : {}),
       }),
     );
   });
@@ -739,12 +801,19 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((cause) => new SessionCredentialIssueError({ cause }))),
       );
       const issuedAt = yield* DateTime.now;
-      const expiresAt = DateTime.add(issuedAt, {
-        milliseconds: Duration.toMillis(input?.ttl ?? DEFAULT_SESSION_TTL),
-      });
-      const sessionExpiresAt = input?.renewalWindow
-        ? DateTime.add(issuedAt, { milliseconds: Duration.toMillis(input.renewalWindow) })
-        : expiresAt;
+      const maxSessionExpiresAt = input?.maxSessionExpiresAt ?? null;
+      const expiresAt = clampUtcExpiry(
+        DateTime.add(issuedAt, {
+          milliseconds: Duration.toMillis(input?.ttl ?? DEFAULT_SESSION_TTL),
+        }),
+        maxSessionExpiresAt,
+      );
+      const sessionExpiresAt = clampUtcExpiry(
+        input?.renewalWindow
+          ? DateTime.add(issuedAt, { milliseconds: Duration.toMillis(input.renewalWindow) })
+          : expiresAt,
+        maxSessionExpiresAt,
+      );
       const claims: SessionClaims = {
         v: 1,
         kind: "session",
@@ -778,6 +847,9 @@ const make = Effect.gen(function* () {
         issuedAt,
         expiresAt: sessionExpiresAt,
         ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
+        ...(input?.modelPolicy !== undefined ? { modelPolicy: input.modelPolicy } : {}),
+        ...(maxSessionExpiresAt !== null ? { maxSessionExpiresAt } : {}),
+        ...(input?.pairingLinkId !== undefined ? { pairingLinkId: input.pairingLinkId } : {}),
       } satisfies AuthSessions.CreateAuthSessionInput;
       const replacedSessionIds = yield* (
         input?.replaceSessionId !== undefined || input?.replaceActiveForSubjectAndMethod
@@ -816,6 +888,9 @@ const make = Effect.gen(function* () {
           lastConnectedAt: null,
           connected: false,
           ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
+          ...(input?.modelPolicy !== undefined ? { modelPolicy: input.modelPolicy } : {}),
+          ...(maxSessionExpiresAt !== null ? { maxSessionExpiresAt } : {}),
+          ...(input?.pairingLinkId !== undefined ? { pairingLinkId: input.pairingLinkId } : {}),
         }),
       );
 
@@ -827,6 +902,9 @@ const make = Effect.gen(function* () {
         expiresAt: expiresAt,
         scopes: claims.scopes,
         ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
+        ...(input?.modelPolicy !== undefined ? { modelPolicy: input.modelPolicy } : {}),
+        ...(maxSessionExpiresAt !== null ? { maxSessionExpiresAt } : {}),
+        ...(input?.pairingLinkId !== undefined ? { pairingLinkId: input.pairingLinkId } : {}),
       } satisfies IssuedSession;
     },
   );
@@ -910,6 +988,16 @@ const make = Effect.gen(function* () {
           revokedAt: row.value.revokedAt,
         });
       }
+      if (
+        row.value.maxSessionExpiresAt !== null &&
+        row.value.maxSessionExpiresAt.epochMilliseconds <= observedAt.epochMilliseconds
+      ) {
+        return yield* new SessionTokenExpiredError({
+          sessionId: claims.sid,
+          expiresAt: row.value.maxSessionExpiresAt,
+          observedAt,
+        });
+      }
       if (!rowHoldsDeadline && claims.exp <= observedAt.epochMilliseconds) {
         return yield* new SessionTokenExpiredError({
           sessionId: claims.sid,
@@ -930,12 +1018,20 @@ const make = Effect.gen(function* () {
         token,
         method: claims.method,
         client: toClientMetadata(row.value.client),
-        expiresAt: rowHoldsDeadline ? row.value.expiresAt : expiresAt.value,
+        expiresAt: clampExpiry(
+          rowHoldsDeadline ? row.value.expiresAt : expiresAt.value,
+          row.value.maxSessionExpiresAt,
+        ),
         subject: claims.sub,
         scopes: row.value.scopes,
         ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
         ...(claims.rtc ? { runtimeModeCeiling: claims.rtc } : {}),
         ...(claims.plk === 1 ? { peerLink: true as const } : {}),
+        ...(row.value.modelPolicy !== null ? { modelPolicy: row.value.modelPolicy } : {}),
+        ...(row.value.maxSessionExpiresAt !== null
+          ? { maxSessionExpiresAt: row.value.maxSessionExpiresAt }
+          : {}),
+        ...(row.value.pairingLinkId !== null ? { pairingLinkId: row.value.pairingLinkId } : {}),
       } satisfies VerifiedSession;
     },
   );
@@ -958,6 +1054,16 @@ const make = Effect.gen(function* () {
       });
     }
     const observedAt = yield* DateTime.now;
+    if (
+      row.value.maxSessionExpiresAt !== null &&
+      row.value.maxSessionExpiresAt.epochMilliseconds <= observedAt.epochMilliseconds
+    ) {
+      return yield* new SessionTokenExpiredError({
+        sessionId,
+        expiresAt: row.value.maxSessionExpiresAt,
+        observedAt,
+      });
+    }
     if (row.value.expiresAt.epochMilliseconds <= observedAt.epochMilliseconds) {
       return yield* new SessionTokenExpiredError({
         sessionId,
@@ -970,25 +1076,58 @@ const make = Effect.gen(function* () {
   const extend: SessionStore["Service"]["extend"] = Effect.fn("SessionStore.extend")(
     function* (sessionId, expiresAt, step) {
       const now = yield* DateTime.now;
+      const existing = yield* authSessions.getById({ sessionId });
+      if (Option.isNone(existing) || existing.value.revokedAt !== null) {
+        return Option.none();
+      }
+      const maxExpiry = existing.value.maxSessionExpiresAt;
+      if (
+        existing.value.expiresAt.epochMilliseconds <= now.epochMilliseconds ||
+        (maxExpiry !== null && maxExpiry.epochMilliseconds <= now.epochMilliseconds)
+      ) {
+        return Option.none();
+      }
+      const cappedExpiresAt = clampUtcExpiry(expiresAt, maxExpiry);
+      const hitCap =
+        maxExpiry !== null && cappedExpiresAt.epochMilliseconds === maxExpiry.epochMilliseconds;
+      if (
+        hitCap &&
+        existing.value.expiresAt.epochMilliseconds >= cappedExpiresAt.epochMilliseconds
+      ) {
+        return Option.some(cappedExpiresAt);
+      }
       // The step is checked in the update, so of two uses that read the same expiry one writes.
       const extended = yield* authSessions.extend({
         sessionId,
-        expiresAt,
+        expiresAt: cappedExpiresAt,
         now,
-        onlyIfExpiresBy: DateTime.subtract(expiresAt, { milliseconds: Duration.toMillis(step) }),
+        ...(hitCap
+          ? {}
+          : {
+              onlyIfExpiresBy: DateTime.subtract(cappedExpiresAt, {
+                milliseconds: Duration.toMillis(step),
+              }),
+            }),
       });
       if (!extended) {
         const row = yield* authSessions.getById({ sessionId });
         return Option.filter(
-          Option.map(row, (current) => current.expiresAt),
+          Option.map(row, (current) =>
+            clampUtcExpiry(current.expiresAt, current.maxSessionExpiresAt),
+          ),
           (current) =>
-            Option.exists(row, (session) => session.revokedAt === null) &&
-            DateTime.isGreaterThan(current, now),
+            Option.exists(
+              row,
+              (session) =>
+                session.revokedAt === null &&
+                (session.maxSessionExpiresAt === null ||
+                  DateTime.isGreaterThan(session.maxSessionExpiresAt, now)),
+            ) && DateTime.isGreaterThan(current, now),
         );
       }
       const session = yield* loadActiveSession(sessionId);
       if (Option.isSome(session)) yield* emitUpsert(session.value);
-      return Option.some(expiresAt);
+      return Option.some(cappedExpiresAt);
     },
     (effect, sessionId) =>
       Effect.mapError(
@@ -996,6 +1135,22 @@ const make = Effect.gen(function* () {
         (cause) => new SessionCredentialVerificationError({ sessionId, cause }),
       ),
   );
+
+  const updateModelPolicy: SessionStore["Service"]["updateModelPolicy"] = Effect.fn(
+    "SessionStore.updateModelPolicy",
+  )(function* (sessionId, modelPolicy) {
+    const updated = yield* authSessions
+      .updateModelPolicy({ sessionId, modelPolicy })
+      .pipe(Effect.mapError((cause) => new SessionPolicyUpdateError({ sessionId, cause })));
+    if (updated) {
+      yield* PubSub.publish(changesPubSub, {
+        type: "sessionPolicyUpdated",
+        sessionId,
+        modelPolicy,
+      }).pipe(Effect.asVoid);
+    }
+    return updated;
+  });
 
   const renew: SessionStore["Service"]["renew"] = Effect.fn("SessionStore.renew")(
     function* (token, input) {
@@ -1030,6 +1185,16 @@ const make = Effect.gen(function* () {
         });
       }
       const now = yield* DateTime.now;
+      if (
+        row.value.maxSessionExpiresAt !== null &&
+        row.value.maxSessionExpiresAt.epochMilliseconds <= now.epochMilliseconds
+      ) {
+        return yield* new SessionTokenExpiredError({
+          sessionId: claims.sid,
+          expiresAt: row.value.maxSessionExpiresAt,
+          observedAt: now,
+        });
+      }
       if (row.value.expiresAt.epochMilliseconds <= now.epochMilliseconds) {
         return yield* new SessionTokenExpiredError({
           sessionId: claims.sid,
@@ -1038,11 +1203,18 @@ const make = Effect.gen(function* () {
         });
       }
       yield* input.consumeProof;
-      const expiresAt = DateTime.add(now, { milliseconds: Duration.toMillis(input.ttl) });
+      const expiresAt = clampUtcExpiry(
+        DateTime.add(now, { milliseconds: Duration.toMillis(input.ttl) }),
+        row.value.maxSessionExpiresAt,
+      );
+      const sessionExpiresAt = clampUtcExpiry(
+        DateTime.add(now, { milliseconds: Duration.toMillis(input.renewalWindow) }),
+        row.value.maxSessionExpiresAt,
+      );
       const extended = yield* authSessions
         .extend({
           sessionId: claims.sid,
-          expiresAt: DateTime.add(now, { milliseconds: Duration.toMillis(input.renewalWindow) }),
+          expiresAt: sessionExpiresAt,
           now,
         })
         .pipe(
@@ -1073,6 +1245,11 @@ const make = Effect.gen(function* () {
         expiresAt,
         scopes: row.value.scopes,
         proofKeyThumbprint: input.proofKeyThumbprint,
+        ...(row.value.modelPolicy !== null ? { modelPolicy: row.value.modelPolicy } : {}),
+        ...(row.value.maxSessionExpiresAt !== null
+          ? { maxSessionExpiresAt: row.value.maxSessionExpiresAt }
+          : {}),
+        ...(row.value.pairingLinkId !== null ? { pairingLinkId: row.value.pairingLinkId } : {}),
       } satisfies IssuedSession;
     },
   );
@@ -1166,6 +1343,16 @@ const make = Effect.gen(function* () {
         revokedAt: row.value.revokedAt,
       });
     }
+    if (
+      row.value.maxSessionExpiresAt !== null &&
+      row.value.maxSessionExpiresAt.epochMilliseconds <= observedAt.epochMilliseconds
+    ) {
+      return yield* new WebSocketSessionExpiredError({
+        sessionId: claims.sid,
+        expiresAt: row.value.maxSessionExpiresAt,
+        observedAt,
+      });
+    }
     if (row.value.expiresAt.epochMilliseconds <= observedAt.epochMilliseconds) {
       return yield* new WebSocketSessionExpiredError({
         sessionId: claims.sid,
@@ -1179,11 +1366,16 @@ const make = Effect.gen(function* () {
       token,
       method: row.value.method,
       client: toClientMetadata(row.value.client),
-      expiresAt: row.value.expiresAt,
+      expiresAt: clampUtcExpiry(row.value.expiresAt, row.value.maxSessionExpiresAt),
       subject: row.value.subject,
       scopes: row.value.scopes,
       ...(claims.aud ? { audience: claims.aud } : {}),
       ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
+      ...(row.value.modelPolicy !== null ? { modelPolicy: row.value.modelPolicy } : {}),
+      ...(row.value.maxSessionExpiresAt !== null
+        ? { maxSessionExpiresAt: row.value.maxSessionExpiresAt }
+        : {}),
+      ...(row.value.pairingLinkId !== null ? { pairingLinkId: row.value.pairingLinkId } : {}),
     } satisfies VerifiedWebSocketTicket;
   });
 
@@ -1204,10 +1396,15 @@ const make = Effect.gen(function* () {
           method: row.method,
           client: toClientMetadata(row.client),
           issuedAt: row.issuedAt,
-          expiresAt: row.expiresAt,
+          expiresAt: clampUtcExpiry(row.expiresAt, row.maxSessionExpiresAt),
           lastConnectedAt: row.lastConnectedAt,
           connected: connectedSessions.has(row.sessionId),
           ...(row.proofKeyThumbprint ? { proofKeyThumbprint: row.proofKeyThumbprint } : {}),
+          ...(row.modelPolicy !== null ? { modelPolicy: row.modelPolicy } : {}),
+          ...(row.maxSessionExpiresAt !== null
+            ? { maxSessionExpiresAt: row.maxSessionExpiresAt }
+            : {}),
+          ...(row.pairingLinkId !== null ? { pairingLinkId: row.pairingLinkId } : {}),
         }),
       );
     },
@@ -1338,7 +1535,9 @@ const make = Effect.gen(function* () {
           const currentRow = rows.at(-1);
           if (currentRow !== undefined && Option.isSome(currentRow)) current = currentRow.value;
           const now = yield* DateTime.now;
-          const remaining = current.expiresAt.epochMilliseconds - now.epochMilliseconds;
+          const remaining =
+            clampUtcExpiry(current.expiresAt, current.maxSessionExpiresAt).epochMilliseconds -
+            now.epochMilliseconds;
           if (remaining > 0) {
             yield* Effect.raceFirst(nextRemoval, Effect.sleep(Duration.millis(remaining)));
             continue;
@@ -1377,6 +1576,7 @@ const make = Effect.gen(function* () {
     issue,
     renew,
     extend,
+    updateModelPolicy,
     verify,
     verifyActive,
     issueWebSocketToken,

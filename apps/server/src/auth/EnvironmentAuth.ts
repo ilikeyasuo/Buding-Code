@@ -1,6 +1,8 @@
 import {
   AuthAccessTokenType,
   AuthAccessWriteScope,
+  AuthCollaboratorClientScopes,
+  AuthCollaboratorTerminalScopes,
   AuthMcpClientAccess,
   AuthOrchestrationOperateScope,
   AuthAdministrativeClientScopes,
@@ -14,9 +16,12 @@ import {
   type AuthConnectDevice,
   type AuthCreatePairingCredentialInput,
   type AuthEnvironmentScope,
+  type AuthModelPolicy,
   type AuthPairingLink,
   type AuthPairingCredentialResult,
   type AuthSessionState,
+  type AuthSessionUpdateModelPolicyInput,
+  type AuthSessionUpdateModelPolicyResult,
   type ServerAuthDescriptor,
   type ServerAuthSessionMethod,
   type AuthWebSocketTicketResult,
@@ -75,6 +80,8 @@ export interface IssuedPairingLink {
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly subject: string;
   readonly label?: string;
+  readonly modelPolicy?: AuthModelPolicy;
+  readonly maxSessionExpiresAt?: DateTime.Utc;
   readonly createdAt: DateTime.Utc;
   readonly expiresAt: DateTime.Utc;
 }
@@ -101,6 +108,7 @@ const PEER_LINK_RENEWAL_STEP = Duration.days(1);
 const RENEWABLE_ACCESS_TOKEN_TTL = Duration.hours(1);
 const RENEWABLE_SESSION_WINDOW = Duration.days(30);
 const PAIRING_LINK_SUBJECT = "one-time-token";
+const COLLABORATOR_SUBJECT = "collaborator";
 
 export interface McpClientSession {
   readonly sessionId: AuthSessionId;
@@ -127,6 +135,9 @@ export interface AuthenticatedSession {
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly proofKeyThumbprint?: string;
   readonly expiresAt?: DateTime.DateTime;
+  readonly modelPolicy?: AuthModelPolicy;
+  readonly maxSessionExpiresAt?: DateTime.Utc;
+  readonly pairingLinkId?: string;
 }
 
 const serverAuthInternalErrorContext = {
@@ -240,6 +251,17 @@ export class ServerAuthSessionRevocationError extends Schema.TaggedError<ServerA
 ) {
   override get message(): string {
     return "Failed to revoke session.";
+  }
+}
+
+export class ServerAuthSessionPolicyUpdateError extends Schema.TaggedError<ServerAuthSessionPolicyUpdateError>()(
+  "ServerAuthSessionPolicyUpdateError",
+  {
+    ...serverAuthInternalErrorContext,
+  },
+) {
+  override get message(): string {
+    return "Failed to update session model policy.";
   }
 }
 
@@ -391,6 +413,7 @@ export const ServerAuthInternalError = Schema.Union([
   ServerAuthSessionTokenIssueError,
   ServerAuthSessionsListError,
   ServerAuthSessionRevocationError,
+  ServerAuthSessionPolicyUpdateError,
   ServerAuthOtherSessionsRevocationError,
   ServerAuthWebSocketTokenIssueError,
   ServerAuthDpopReplayStateRecordError,
@@ -566,9 +589,27 @@ export class EnvironmentAuth extends Context.Service<
       readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
       readonly subject?: string;
       readonly proofKeyThumbprint?: string;
+      readonly modelPolicy?: AuthModelPolicy;
+      readonly maxSessionExpiresAt?: DateTime.Utc;
       readonly purpose?: "startup";
       readonly mcpApproval?: AuthMcpClientAccess;
       readonly requiresConnectApproval?: boolean;
+    }) => Effect.Effect<
+      IssuedPairingLink,
+      | ServerAuthInvalidCredentialError
+      | ServerAuthInternalError
+      | ManagedLimits.ManagedPolicyRefusedError
+    >;
+    readonly createCollaboratorPairingLink: (input: {
+      readonly callerSessionId?: AuthSessionId;
+      readonly ttl?: Duration.Duration;
+      readonly label?: string;
+      readonly modelPolicy: AuthModelPolicy;
+      readonly maxSessionExpiresAt: DateTime.Utc;
+      readonly includeTerminal?: boolean;
+      readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
+      readonly subject?: string;
+      readonly proofKeyThumbprint?: string;
     }) => Effect.Effect<
       IssuedPairingLink,
       | ServerAuthInvalidCredentialError
@@ -647,6 +688,9 @@ export class EnvironmentAuth extends Context.Service<
     readonly revokeSession: (
       sessionId: AuthSessionId,
     ) => Effect.Effect<boolean, ServerAuthInternalError>;
+    readonly updateSessionModelPolicy: (
+      input: AuthSessionUpdateModelPolicyInput,
+    ) => Effect.Effect<AuthSessionUpdateModelPolicyResult, ServerAuthInternalError>;
     readonly listClientSessions: (
       currentSessionId: AuthSessionId,
     ) => Effect.Effect<ReadonlyArray<AuthClientSession>, ServerAuthInternalError>;
@@ -913,6 +957,11 @@ export const make = Effect.gen(function* () {
         scopes: session.scopes,
         ...(session.proofKeyThumbprint ? { proofKeyThumbprint: session.proofKeyThumbprint } : {}),
         ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
+        ...(session.modelPolicy !== undefined ? { modelPolicy: session.modelPolicy } : {}),
+        ...(session.maxSessionExpiresAt !== undefined
+          ? { maxSessionExpiresAt: session.maxSessionExpiresAt }
+          : {}),
+        ...(session.pairingLinkId !== undefined ? { pairingLinkId: session.pairingLinkId } : {}),
       })),
     );
 
@@ -1002,6 +1051,13 @@ export const make = Effect.gen(function* () {
             sessionMethod: session.method,
             sessionId: session.sessionId,
             ...(session.expiresAt ? { expiresAt: DateTime.toUtc(session.expiresAt) } : {}),
+            ...(session.modelPolicy !== undefined ? { modelPolicy: session.modelPolicy } : {}),
+            ...(session.maxSessionExpiresAt !== undefined
+              ? { maxSessionExpiresAt: session.maxSessionExpiresAt }
+              : {}),
+            ...(session.pairingLinkId !== undefined
+              ? { pairingLinkId: session.pairingLinkId }
+              : {}),
           }) satisfies AuthSessionState,
       ),
       Effect.catchIf(isServerAuthCredentialError, () =>
@@ -1081,6 +1137,11 @@ export const make = Effect.gen(function* () {
           ...(previousSession?.method === "browser-session-cookie"
             ? { replaceSessionId: previousSession.sessionId }
             : {}),
+          ...(grant.modelPolicy !== undefined ? { modelPolicy: grant.modelPolicy } : {}),
+          ...(grant.maxSessionExpiresAt !== undefined
+            ? { maxSessionExpiresAt: grant.maxSessionExpiresAt }
+            : {}),
+          ...(grant.id !== undefined ? { pairingLinkId: grant.id } : {}),
           client: {
             ...requestMetadata,
             ...(grant.label ? { label: grant.label } : {}),
@@ -1101,7 +1162,7 @@ export const make = Effect.gen(function* () {
 
   type ResolvedBootstrapGrant = Pick<
     PairingGrantStore.BootstrapGrant,
-    "scopes" | "subject" | "label"
+    "id" | "scopes" | "subject" | "label" | "modelPolicy" | "maxSessionExpiresAt"
   > & {
     readonly method: PairingGrantStore.BootstrapGrant["method"] | "reusable-dev-token";
   };
@@ -1222,12 +1283,13 @@ export const make = Effect.gen(function* () {
               if (grantedScopes.length === 0) {
                 return yield* new ServerAuthScopeNotGrantedError({});
               }
-              // Only plain pairing links renew. T3 Connect, CLI, desktop and peer sessions keep
+              // Only plain pairing and collaborator links renew (collaborator sessions remain
+              // capped by maxSessionExpiresAt). T3 Connect, CLI, desktop and peer sessions keep
               // their own lifetimes, so unlinking Connect or rotating a credential still cuts off.
               const renewable =
                 input?.proofKeyThumbprint !== undefined &&
                 grant.method === "one-time-token" &&
-                grant.subject === PAIRING_LINK_SUBJECT;
+                (grant.subject === PAIRING_LINK_SUBJECT || grant.subject === COLLABORATOR_SUBJECT);
               if (renewable && input?.consumeProof !== undefined) {
                 yield* input.consumeProof;
               }
@@ -1243,6 +1305,11 @@ export const make = Effect.gen(function* () {
                       }
                     : {}),
                   ...(renewable ? { renewalWindow: RENEWABLE_SESSION_WINDOW } : {}),
+                  ...(grant.modelPolicy !== undefined ? { modelPolicy: grant.modelPolicy } : {}),
+                  ...(grant.maxSessionExpiresAt !== undefined
+                    ? { maxSessionExpiresAt: grant.maxSessionExpiresAt }
+                    : {}),
+                  ...(grant.id !== undefined ? { pairingLinkId: grant.id } : {}),
                   replaceActiveForSubjectAndMethod: grant.method === "desktop-bootstrap",
                   client: {
                     ...requestMetadata,
@@ -1274,6 +1341,10 @@ export const make = Effect.gen(function* () {
     id: issued.id,
     credential: issued.credential,
     ...(issued.label ? { label: issued.label } : {}),
+    ...(issued.modelPolicy !== undefined ? { modelPolicy: issued.modelPolicy } : {}),
+    ...(issued.maxSessionExpiresAt !== undefined
+      ? { maxSessionExpiresAt: issued.maxSessionExpiresAt }
+      : {}),
     expiresAt: issued.expiresAt,
   });
 
@@ -1286,6 +1357,10 @@ export const make = Effect.gen(function* () {
         ...(input?.ttl ? { ttl: input.ttl } : {}),
         ...(input?.label ? { label: input.label } : {}),
         ...(input?.proofKeyThumbprint ? { proofKeyThumbprint: input.proofKeyThumbprint } : {}),
+        ...(input?.modelPolicy !== undefined ? { modelPolicy: input.modelPolicy } : {}),
+        ...(input?.maxSessionExpiresAt !== undefined
+          ? { maxSessionExpiresAt: input.maxSessionExpiresAt }
+          : {}),
         ...(input?.purpose ? { purpose: input.purpose } : {}),
         ...(input?.mcpApproval ? { mcpApproval: input.mcpApproval } : {}),
         ...(input?.requiresConnectApproval ? { requiresConnectApproval: true } : {}),
@@ -1296,6 +1371,10 @@ export const make = Effect.gen(function* () {
         scopes: input?.scopes ?? AuthStandardClientScopes,
         subject: input?.subject ?? "one-time-token",
         ...(issued.label ? { label: issued.label } : {}),
+        ...(issued.modelPolicy !== undefined ? { modelPolicy: issued.modelPolicy } : {}),
+        ...(issued.maxSessionExpiresAt !== undefined
+          ? { maxSessionExpiresAt: issued.maxSessionExpiresAt }
+          : {}),
         createdAt: DateTime.toUtc(createdAt),
         expiresAt: DateTime.toUtc(issued.expiresAt),
       } satisfies IssuedPairingLink;
@@ -1324,6 +1403,25 @@ export const make = Effect.gen(function* () {
     }
     return yield* createPairingLinkLocked(input);
   }, connectTrustLock.withPermits(1));
+
+  const createCollaboratorPairingLink: EnvironmentAuth["Service"]["createCollaboratorPairingLink"] =
+    (input) =>
+      createPairingLink({
+        ...(input.callerSessionId !== undefined ? { callerSessionId: input.callerSessionId } : {}),
+        ...(input.ttl !== undefined ? { ttl: input.ttl } : {}),
+        ...(input.label !== undefined ? { label: input.label } : {}),
+        ...(input.proofKeyThumbprint !== undefined
+          ? { proofKeyThumbprint: input.proofKeyThumbprint }
+          : {}),
+        scopes:
+          input.scopes ??
+          (input.includeTerminal
+            ? [...AuthCollaboratorClientScopes, ...AuthCollaboratorTerminalScopes]
+            : AuthCollaboratorClientScopes),
+        subject: input.subject ?? COLLABORATOR_SUBJECT,
+        modelPolicy: input.modelPolicy,
+        maxSessionExpiresAt: input.maxSessionExpiresAt,
+      }).pipe(Effect.withSpan("EnvironmentAuth.createCollaboratorPairingLink"));
 
   const listPairingLinks: EnvironmentAuth["Service"]["listPairingLinks"] = (input) =>
     bootstrapCredentials.listActive().pipe(
@@ -1491,6 +1589,19 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.revokeSession"),
     );
 
+  const updateSessionModelPolicy: EnvironmentAuth["Service"]["updateSessionModelPolicy"] =
+    Effect.fn("EnvironmentAuth.updateSessionModelPolicy")(function* (input) {
+      const updated = yield* sessions.updateModelPolicy(input.sessionId, input.modelPolicy).pipe(
+        connectTrustLock.withPermits(1),
+        Effect.mapError((cause) => new ServerAuthSessionPolicyUpdateError({ cause })),
+      );
+      return {
+        updated,
+        sessionId: input.sessionId,
+        modelPolicy: input.modelPolicy,
+      } satisfies AuthSessionUpdateModelPolicyResult;
+    });
+
   const revokeOtherSessionsExcept = (sessionId: AuthSessionId) =>
     sessions.revokeAllExcept(sessionId).pipe(
       Effect.mapError((cause) => new ServerAuthOtherSessionsRevocationError({ cause })),
@@ -1513,6 +1624,10 @@ export const make = Effect.gen(function* () {
           ? `${PEER_LINK_PAIRING_SUBJECT_PREFIX}${input.access}`
           : "one-time-token",
       ...(input?.label ? { label: input.label } : {}),
+      ...(input?.modelPolicy !== undefined ? { modelPolicy: input.modelPolicy } : {}),
+      ...(input?.maxSessionExpiresAt !== undefined
+        ? { maxSessionExpiresAt: input.maxSessionExpiresAt }
+        : {}),
       ...(input?.access && input.purpose !== "peer-link" ? { mcpApproval: input.access } : {}),
     });
     return {
@@ -1705,6 +1820,13 @@ export const make = Effect.gen(function* () {
               ? { proofKeyThumbprint: session.proofKeyThumbprint }
               : {}),
             ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
+            ...(session.modelPolicy !== undefined ? { modelPolicy: session.modelPolicy } : {}),
+            ...(session.maxSessionExpiresAt !== undefined
+              ? { maxSessionExpiresAt: session.maxSessionExpiresAt }
+              : {}),
+            ...(session.pairingLinkId !== undefined
+              ? { pairingLinkId: session.pairingLinkId }
+              : {}),
           };
         }
       }
@@ -1850,6 +1972,7 @@ export const make = Effect.gen(function* () {
     exchangeBootstrapCredentialForAccessToken,
     renewAccessToken,
     createPairingLink,
+    createCollaboratorPairingLink,
     issueConnectCredential,
     approveConnectDevice,
     connectRequestsShowingCode,
@@ -1863,6 +1986,7 @@ export const make = Effect.gen(function* () {
     issueSession,
     listSessions,
     revokeSession,
+    updateSessionModelPolicy,
     listClientSessions,
     revokeClient,
     revokeClientSession,
@@ -1909,7 +2033,10 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
 ) {
   const remoteAllowed = ManagedLimits.allowsRemoteClients(policy);
   const disallowed = new Set<string>();
-  if (!remoteAllowed) disallowed.add(LINK_PAIRED_SUBJECTS.link);
+  if (!remoteAllowed) {
+    disallowed.add(LINK_PAIRED_SUBJECTS.link);
+    disallowed.add(COLLABORATOR_SUBJECT);
+  }
   if (!ManagedLimits.allowsConnect(policy)) disallowed.add(LINK_PAIRED_SUBJECTS.connect);
   if (disallowed.size === 0) return;
   const sessions = (yield* stores.sessions.listActive()).filter(

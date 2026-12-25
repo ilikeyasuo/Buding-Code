@@ -10,6 +10,7 @@ import {
   type AuthConnectDevice,
   type AuthEnvironmentScope,
   type AuthMcpClientAccess,
+  type AuthModelPolicy,
   type AuthPairingLink,
   type ServerAuthBootstrapMethod,
 } from "@t3tools/contracts/auth";
@@ -35,11 +36,14 @@ import * as AuthConnectDevices from "../persistence/AuthConnectDevices.ts";
 import * as AuthPairingLinks from "../persistence/AuthPairingLinks.ts";
 
 export interface BootstrapGrant {
+  readonly id?: string;
   readonly method: ServerAuthBootstrapMethod;
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly subject: string;
   readonly label?: string;
   readonly proofKeyThumbprint?: string;
+  readonly modelPolicy?: AuthModelPolicy;
+  readonly maxSessionExpiresAt?: DateTime.Utc;
   readonly expiresAt: DateTime.DateTime;
 }
 
@@ -228,6 +232,8 @@ export interface IssuedBootstrapCredential {
   readonly credential: string;
   readonly label?: string;
   readonly proofKeyThumbprint?: string;
+  readonly modelPolicy?: AuthModelPolicy;
+  readonly maxSessionExpiresAt?: DateTime.Utc;
   readonly expiresAt: DateTime.Utc;
 }
 
@@ -253,6 +259,8 @@ export class PairingGrantStore extends Context.Service<
       readonly subject?: string;
       readonly label?: string;
       readonly proofKeyThumbprint?: string;
+      readonly modelPolicy?: AuthModelPolicy;
+      readonly maxSessionExpiresAt?: DateTime.Utc;
       readonly purpose?: "startup";
       /** Issues a hidden `<LEVEL>-` code that only an agent sign-in at this level can spend. */
       readonly mcpApproval?: AuthMcpClientAccess;
@@ -340,6 +348,8 @@ const toPairingLink = (row: AuthPairingLinks.AuthPairingLinkRecord): AuthPairing
         },
       }
     : {}),
+  ...(row.modelPolicy !== null ? { modelPolicy: row.modelPolicy } : {}),
+  ...(row.maxSessionExpiresAt !== null ? { maxSessionExpiresAt: row.maxSessionExpiresAt } : {}),
 });
 const DESKTOP_BOOTSTRAP_TTL_HOURS = Duration.hours(24);
 const DEV_STARTUP_TTL_HOURS = Duration.hours(24);
@@ -474,12 +484,21 @@ const make = Effect.gen(function* () {
       input?.ttl ??
       (isDevStartupToken ? DEV_STARTUP_TTL_HOURS : DEFAULT_ONE_TIME_TOKEN_TTL_MINUTES);
     const now = yield* DateTime.now;
-    const expiresAt = DateTime.add(now, { milliseconds: Duration.toMillis(ttl) });
+    const rawExpiresAt = DateTime.add(now, { milliseconds: Duration.toMillis(ttl) });
+    const expiresAt =
+      input?.maxSessionExpiresAt !== undefined &&
+      DateTime.isGreaterThan(rawExpiresAt, input.maxSessionExpiresAt)
+        ? input.maxSessionExpiresAt
+        : rawExpiresAt;
     const issued: IssuedBootstrapCredential = {
       id,
       credential,
       ...(input?.label ? { label: input.label } : {}),
       ...(input?.proofKeyThumbprint ? { proofKeyThumbprint: input.proofKeyThumbprint } : {}),
+      ...(input?.modelPolicy !== undefined ? { modelPolicy: input.modelPolicy } : {}),
+      ...(input?.maxSessionExpiresAt !== undefined
+        ? { maxSessionExpiresAt: input.maxSessionExpiresAt }
+        : {}),
       expiresAt,
     };
     const subject = mcpApproval
@@ -495,6 +514,10 @@ const make = Effect.gen(function* () {
         label: input?.label ?? null,
         proofKeyThumbprint: input?.proofKeyThumbprint ?? null,
         ...(input?.requiresConnectApproval ? { requiresConnectApproval: true } : {}),
+        ...(input?.modelPolicy !== undefined ? { modelPolicy: input.modelPolicy } : {}),
+        ...(input?.maxSessionExpiresAt !== undefined
+          ? { maxSessionExpiresAt: input.maxSessionExpiresAt }
+          : {}),
         createdAt: now,
         expiresAt: expiresAt,
       })
@@ -524,6 +547,10 @@ const make = Effect.gen(function* () {
                 verificationCode: connectDeviceVerificationCode(input.proofKeyThumbprint),
               },
             }
+          : {}),
+        ...(input?.modelPolicy !== undefined ? { modelPolicy: input.modelPolicy } : {}),
+        ...(input?.maxSessionExpiresAt !== undefined
+          ? { maxSessionExpiresAt: input.maxSessionExpiresAt }
           : {}),
       });
     }
@@ -663,12 +690,19 @@ const make = Effect.gen(function* () {
           yield* emitRemoved(consumed.value.id);
         }
         return {
+          id: consumed.value.id,
           method: consumed.value.method,
           scopes: consumed.value.scopes,
           subject: consumed.value.subject,
           ...(consumed.value.label ? { label: consumed.value.label } : {}),
           ...(consumed.value.proofKeyThumbprint
             ? { proofKeyThumbprint: consumed.value.proofKeyThumbprint }
+            : {}),
+          ...(consumed.value.modelPolicy !== null
+            ? { modelPolicy: consumed.value.modelPolicy }
+            : {}),
+          ...(consumed.value.maxSessionExpiresAt !== null
+            ? { maxSessionExpiresAt: consumed.value.maxSessionExpiresAt }
             : {}),
           expiresAt: consumed.value.expiresAt,
         } satisfies BootstrapGrant;
@@ -689,7 +723,11 @@ const make = Effect.gen(function* () {
         return yield* new UnknownBootstrapCredentialError({});
       }
 
-      if (DateTime.isGreaterThanOrEqualTo(now, matching.value.expiresAt)) {
+      if (
+        DateTime.isGreaterThanOrEqualTo(now, matching.value.expiresAt) ||
+        (matching.value.maxSessionExpiresAt !== null &&
+          DateTime.isGreaterThanOrEqualTo(now, matching.value.maxSessionExpiresAt))
+      ) {
         return yield* new ExpiredBootstrapCredentialError({});
       }
 
