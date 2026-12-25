@@ -811,7 +811,7 @@ const make = Effect.gen(function* () {
     const containersBySandboxId = yield* inspectContainersMap().pipe(
       Effect.orElseSucceed(() => null),
     );
-    const summaries: Array<SandboxSummary> = [];
+    const reconciledRecords: Array<SandboxRecord> = [];
     for (const record of records) {
       let current = record;
       if (containersBySandboxId !== null) {
@@ -829,9 +829,43 @@ const make = Effect.gen(function* () {
       if (!(yield* Ref.get(diskUsageCacheRef)).has(current.id)) {
         yield* scheduleDiskUsageRefresh(current.id);
       }
-      summaries.push(yield* toSummary(current));
+      reconciledRecords.push(current);
     }
-    return summaries;
+
+    // Refresh live collaborator counts and prune consumed/revoked share links for running spaces.
+    yield* Effect.forEach(
+      reconciledRecords.filter((record) => record.status === "running"),
+      (record) =>
+        Effect.gen(function* () {
+          const endpoint = yield* adminEndpointFor(record);
+          const [sessions, liveLinkIds] = yield* Effect.all(
+            [
+              adminBridge.listCollaboratorSessions(endpoint).pipe(
+                Effect.timeoutOption("1500 millis"),
+                Effect.orElseSucceed(() => Option.none()),
+              ),
+              adminBridge.listActivePairingLinkIds(endpoint).pipe(
+                Effect.timeoutOption("1500 millis"),
+                Effect.orElseSucceed(() => Option.none()),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+          if (Option.isSome(sessions)) {
+            yield* Ref.update(sessionCountCacheRef, (current) => {
+              const next = new Map(current);
+              next.set(record.id, sessions.value.length);
+              return next;
+            });
+          }
+          if (Option.isSome(liveLinkIds)) {
+            yield* pruneStoredShareLinks(record.id, new Set(liveLinkIds.value));
+          }
+        }).pipe(Effect.ignore),
+      { concurrency: "unbounded", discard: true },
+    );
+
+    return yield* Effect.forEach(reconciledRecords, (current) => toSummary(current));
   });
 
   const create = Effect.fn("SandboxManager.create")(function* (input: SandboxCreateInput) {
