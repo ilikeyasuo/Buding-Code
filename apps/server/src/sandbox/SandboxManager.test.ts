@@ -75,6 +75,8 @@ interface HarnessState {
   sessionsBySandbox: Map<string, ReadonlyArray<AuthClientSession>>;
   onLogout?: (sandboxId: SandboxId) => Effect.Effect<void>;
   onRefresh?: (sandboxId: SandboxId) => Effect.Effect<void>;
+  inspectError?: DockerCliAdapter.DockerCliError;
+  onInspectContainers?: () => Effect.Effect<void>;
 }
 
 const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
@@ -172,7 +174,16 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
             }
           }
         }),
-      inspectSandboxContainers: () => Effect.succeed(Array.from(state.containers.values())),
+      inspectSandboxContainers: () =>
+        Effect.gen(function* () {
+          if (state.onInspectContainers) {
+            yield* state.onInspectContainers();
+          }
+          if (state.inspectError) {
+            return yield* state.inspectError;
+          }
+          return Array.from(state.containers.values());
+        }),
     }),
   );
 
@@ -696,5 +707,71 @@ describe("SandboxManager", () => {
         expect(yield* harness.fs.exists(paths.root)).toBe(false);
         expect(yield* harness.manager.list()).toHaveLength(0);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "reconcileOnStartup preserves running status and tunnelUrl on transient inspect error and does not revert explicit SignedOut",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({ initialHostToken: "host-token-v1" });
+        const created = yield* harness.manager.create({ name: "Transient Inspect Box" });
+        expect(created.status).toBe("running");
+        expect(created.tunnelUrl).toBe("https://sandbox-1.trycloudflare.com");
+
+        // Simulate an explicit SignedOut while the host token file has not yet disappeared.
+        yield* harness.manager.handleHostSyncEvent({
+          _tag: "SignedOut",
+          instanceId: ProviderInstanceId.make("antigravity"),
+          profileDirectory: harness.path.join(harness.stateDir, "providers", "antigravity", "p"),
+        });
+
+        harness.state.inspectError = new DockerCliAdapter.DockerCliError({
+          operation: "inspect-containers",
+          category: "timeout",
+        });
+
+        yield* harness.manager.reconcileOnStartup();
+
+        const after = yield* harness.repository.getById(created.id);
+        expect(after._tag).toBe("Some");
+        if (after._tag === "Some") {
+          expect(after.value.status).toBe("running");
+          expect(after.value.tunnelUrl).toBe("https://sandbox-1.trycloudflare.com");
+          expect(after.value.authSyncStatus).toBe("host-signed-out");
+        }
+        expect(yield* harness.fs.exists(harness.sandboxPaths(created.id).token)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("syncAllSignedIn skips a sandbox deleted concurrently before lock acquisition", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ initialHostToken: "host-token-v1" });
+      const doomed = yield* harness.manager.create({ name: "Doomed Box" });
+      const survivor = yield* harness.manager.create({ name: "Survivor Box" });
+      const doomedPaths = harness.sandboxPaths(doomed.id);
+      const survivorPaths = harness.sandboxPaths(survivor.id);
+
+      let deletedDuringSync = false;
+      harness.state.onInspectContainers = () =>
+        Effect.gen(function* () {
+          if (deletedDuringSync) return;
+          deletedDuringSync = true;
+          yield* harness.repository.deleteById(doomed.id);
+          yield* harness.fs.remove(doomedPaths.root, { recursive: true, force: true });
+        }).pipe(Effect.orDie);
+
+      yield* harness.fs.writeFileString(harness.hostTokenPath, "host-token-fresh", { mode: 0o600 });
+      yield* harness.manager.handleHostSyncEvent({
+        _tag: "SignedIn",
+        instanceId: ProviderInstanceId.make("antigravity"),
+        tokenPath: harness.hostTokenPath,
+        profileDirectory: harness.path.join(harness.stateDir, "providers", "antigravity", "p"),
+      });
+
+      expect(yield* harness.fs.exists(doomedPaths.root)).toBe(false);
+      expect(yield* harness.fs.exists(doomedPaths.token)).toBe(false);
+      expect(yield* harness.fs.readFileString(survivorPaths.token)).toBe("host-token-fresh");
+      expect((yield* harness.repository.getById(doomed.id))._tag).toBe("None");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

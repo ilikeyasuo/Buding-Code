@@ -16,7 +16,7 @@ import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import type { SandboxId } from "@t3tools/contracts/sandbox";
 import type { UsageSummary, UsageSummaryInput } from "@t3tools/contracts/usage";
 import * as Context from "effect/Context";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -41,8 +41,32 @@ const DESKTOP_BOOTSTRAP_SUBJECT = "desktop-bootstrap";
 const RevokeClientResponse = Schema.Struct({
   revoked: Schema.Boolean,
 });
-const decodePairingCredentialResult = Schema.decodeUnknownEffect(AuthPairingCredentialResult);
+const decodePairingCredentialResult = Schema.decodeUnknownEffect(
+  Schema.toCodecJson(AuthPairingCredentialResult),
+);
 const decodeRevokeClientResponse = Schema.decodeUnknownEffect(RevokeClientResponse);
+
+const SAFE_BRIDGE_ERROR_TAGS = new Set([
+  "TimeoutException",
+  "HttpClientError",
+  "RpcClientError",
+  "SocketError",
+]);
+
+// Omit raw HTTP/WS error objects from tagged errors so Authorization headers never serialize into logs or RPC responses.
+function sanitizeBridgeErrorDetail(error: unknown): string {
+  if (Schema.isSchemaError(error)) return "invalid response payload";
+  if (typeof error === "object" && error !== null && "_tag" in error) {
+    const tag = error._tag;
+    if (typeof tag === "string" && SAFE_BRIDGE_ERROR_TAGS.has(tag)) {
+      if (tag === "TimeoutException") return "request timed out";
+      if (tag === "HttpClientError") return "http transport error";
+      if (tag === "RpcClientError") return "rpc transport error";
+      return "socket transport error";
+    }
+  }
+  return "transport error";
+}
 
 export class SandboxAdminBridgeError extends Schema.TaggedError<SandboxAdminBridgeError>()(
   "SandboxAdminBridgeError",
@@ -50,12 +74,13 @@ export class SandboxAdminBridgeError extends Schema.TaggedError<SandboxAdminBrid
     sandboxId: Schema.String,
     operation: Schema.String,
     statusCode: Schema.optional(Schema.Number),
-    cause: Schema.optional(Schema.Defect()),
+    detail: Schema.optional(Schema.String),
   },
 ) {
   override get message(): string {
     const status = this.statusCode !== undefined ? ` (HTTP ${this.statusCode})` : "";
-    return `Sandbox admin bridge "${this.operation}" failed for sandbox "${this.sandboxId}"${status}.`;
+    const detail = this.detail !== undefined ? `: ${this.detail}` : "";
+    return `Sandbox admin bridge "${this.operation}" failed for sandbox "${this.sandboxId}"${status}${detail}.`;
   }
 }
 
@@ -166,11 +191,11 @@ const make = Effect.gen(function* () {
       HttpClientRequest.setHeader("authorization", `Bearer ${endpoint.adminToken}`),
       HttpClientRequest.bodyJson(body),
       Effect.mapError(
-        (cause) =>
+        (error) =>
           new SandboxAdminBridgeError({
             sandboxId: endpoint.sandboxId,
             operation,
-            cause,
+            detail: sanitizeBridgeErrorDetail(error),
           }),
       ),
     );
@@ -188,12 +213,12 @@ const make = Effect.gen(function* () {
           }
           return response.json.pipe(
             Effect.mapError(
-              (cause) =>
+              (error) =>
                 new SandboxAdminBridgeError({
                   sandboxId: endpoint.sandboxId,
                   operation,
                   statusCode: response.status,
-                  cause,
+                  detail: sanitizeBridgeErrorDetail(error),
                 }),
             ),
           );
@@ -201,13 +226,13 @@ const make = Effect.gen(function* () {
       ),
     ).pipe(
       Effect.timeout(ADMIN_BRIDGE_TIMEOUT),
-      Effect.mapError((cause) =>
-        isSandboxAdminBridgeError(cause)
-          ? cause
+      Effect.mapError((error) =>
+        isSandboxAdminBridgeError(error)
+          ? error
           : new SandboxAdminBridgeError({
               sandboxId: endpoint.sandboxId,
               operation,
-              cause,
+              detail: sanitizeBridgeErrorDetail(error),
             }),
       ),
     );
@@ -236,13 +261,13 @@ const make = Effect.gen(function* () {
         }).pipe(
           Effect.scoped,
           Effect.timeout(ADMIN_BRIDGE_TIMEOUT),
-          Effect.mapError((cause) =>
-            isSandboxAdminBridgeError(cause)
-              ? cause
+          Effect.mapError((error) =>
+            isSandboxAdminBridgeError(error)
+              ? error
               : new SandboxAdminBridgeError({
                   sandboxId: endpoint.sandboxId,
                   operation,
-                  cause,
+                  detail: sanitizeBridgeErrorDetail(error),
                 }),
           ),
         ),
@@ -310,16 +335,16 @@ const make = Effect.gen(function* () {
         ...(input.label !== undefined ? { label: input.label } : {}),
         scopes: [...input.scopes],
         modelPolicy: input.modelPolicy,
-        maxSessionExpiresAt: input.maxSessionExpiresAt,
+        maxSessionExpiresAt: DateTime.formatIso(input.maxSessionExpiresAt),
       },
     );
     return yield* decodePairingCredentialResult(json).pipe(
       Effect.mapError(
-        (cause) =>
+        (error) =>
           new SandboxAdminBridgeError({
             sandboxId: endpoint.sandboxId,
             operation: "createCollaboratorPairingCredential",
-            cause,
+            detail: sanitizeBridgeErrorDetail(error),
           }),
       ),
     );
@@ -367,11 +392,11 @@ const make = Effect.gen(function* () {
       );
       const decoded = yield* decodeRevokeClientResponse(json).pipe(
         Effect.mapError(
-          (cause) =>
+          (error) =>
             new SandboxAdminBridgeError({
               sandboxId: endpoint.sandboxId,
               operation: "revokeCollaboratorSession",
-              cause,
+              detail: sanitizeBridgeErrorDetail(error),
             }),
         ),
       );

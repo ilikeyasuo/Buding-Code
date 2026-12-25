@@ -1072,7 +1072,11 @@ export const AntigravityDriver: ProviderDriver<
           Effect.andThen(publishCatalog(started, runtime)),
         ),
       onSignedOut: Effect.suspend(() => provider.onSignedOut).pipe(
-        Effect.andThen(publishSyncEvent({ _tag: "SignedOut", instanceId, profileDirectory })),
+        Effect.andThen(
+          auth.authMethod === "oauth-personal"
+            ? publishSyncEvent({ _tag: "SignedOut", instanceId, profileDirectory })
+            : Effect.void,
+        ),
       ),
       usesBrowser: antigravityAuthUsesBrowser(auth.authMethod),
       codeLogin,

@@ -166,6 +166,7 @@ const make = Effect.gen(function* () {
 
   const authSyncLock = yield* Semaphore.make(1);
   const hostSignedOutRef = yield* Ref.make(false);
+  const explicitSignedOutRef = yield* Ref.make(false);
   const diskUsageCacheRef = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
   const diskUsagePendingRef = yield* Ref.make<ReadonlySet<string>>(new Set());
   const sessionCountCacheRef = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
@@ -468,6 +469,7 @@ const make = Effect.gen(function* () {
         const diskHasToken = yield* fs.exists(sourcePath).pipe(Effect.orElseSucceed(() => false));
         if (options?.trustDiskDirectly) {
           yield* Ref.set(hostSignedOutRef, !diskHasToken);
+          yield* Ref.set(explicitSignedOutRef, !diskHasToken);
         }
         const hostSignedOut = yield* Ref.get(hostSignedOutRef);
         if (!hostSignedOut && diskHasToken) {
@@ -1382,46 +1384,52 @@ const make = Effect.gen(function* () {
   });
 
   const syncAllSignedIn = Effect.fnUntraced(function* (tokenPath: string) {
-    const records = yield* repository.listAll().pipe(Effect.orElseSucceed(() => []));
+    const initialRecords = yield* repository.listAll().pipe(Effect.orElseSucceed(() => []));
+    const candidateIds = initialRecords.map((record) => record.id);
     const containersBySandboxId = yield* inspectContainersMap().pipe(
       Effect.orElseSucceed(() => null),
     );
-    yield* authSyncLock.withPermits(1)(
+    const runningTargets = yield* authSyncLock.withPermits(1)(
       Effect.gen(function* () {
+        yield* Ref.set(explicitSignedOutRef, false);
         yield* Ref.set(hostSignedOutRef, false);
         const sourcePath = (yield* fs.exists(tokenPath).pipe(Effect.orElseSucceed(() => false)))
           ? tokenPath
           : defaultHostTokenPath;
         if (!(yield* fs.exists(sourcePath).pipe(Effect.orElseSucceed(() => false)))) {
-          return;
+          return [] as Array<SandboxRecord>;
         }
         const timestamp = yield* nowIso();
-        for (const record of records) {
+        const targets: Array<SandboxRecord> = [];
+        for (const sandboxId of candidateIds) {
+          const maybeCurrent = yield* repository
+            .getById(sandboxId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isNone(maybeCurrent)) continue;
+          const current = maybeCurrent.value;
           const status =
             containersBySandboxId !== null
-              ? reconcileSingleStatus(record, containersBySandboxId)
-              : record.status;
-          yield* copyHostTokenOneWay(record.id, sourcePath).pipe(
-            Effect.andThen(
-              repository.update({
-                ...record,
-                status,
-                authSyncStatus: "synced",
-                authSyncedAt: timestamp,
-                updatedAt: timestamp,
-              }),
-            ),
-            Effect.ignore,
+              ? reconcileSingleStatus(current, containersBySandboxId)
+              : current.status;
+          const updated: SandboxRecord = {
+            ...current,
+            status,
+            authSyncStatus: "synced",
+            authSyncedAt: timestamp,
+            updatedAt: timestamp,
+          };
+          const saved = yield* copyHostTokenOneWay(current.id, sourcePath).pipe(
+            Effect.andThen(repository.update(updated)),
+            Effect.orElseSucceed(() => false),
           );
+          if (saved && status === "running") {
+            targets.push(updated);
+          }
         }
+        return targets;
       }),
     );
-    for (const record of records) {
-      const status =
-        containersBySandboxId !== null
-          ? reconcileSingleStatus(record, containersBySandboxId)
-          : record.status;
-      if (status !== "running") continue;
+    for (const record of runningTargets) {
       yield* adminEndpointFor(record).pipe(
         Effect.flatMap((endpoint) => adminBridge.refreshProviders(endpoint)),
         Effect.catch((cause) =>
@@ -1435,38 +1443,44 @@ const make = Effect.gen(function* () {
   });
 
   const syncAllSignedOut = Effect.fnUntraced(function* () {
-    const records = yield* repository.listAll().pipe(Effect.orElseSucceed(() => []));
+    const initialRecords = yield* repository.listAll().pipe(Effect.orElseSucceed(() => []));
+    const candidateIds = initialRecords.map((record) => record.id);
     const containersBySandboxId = yield* inspectContainersMap().pipe(
       Effect.orElseSucceed(() => null),
     );
-    yield* authSyncLock.withPermits(1)(
+    const runningTargets = yield* authSyncLock.withPermits(1)(
       Effect.gen(function* () {
+        yield* Ref.set(explicitSignedOutRef, true);
         yield* Ref.set(hostSignedOutRef, true);
         const timestamp = yield* nowIso();
-        for (const record of records) {
+        const targets: Array<SandboxRecord> = [];
+        for (const sandboxId of candidateIds) {
+          const maybeCurrent = yield* repository
+            .getById(sandboxId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isNone(maybeCurrent)) continue;
+          const current = maybeCurrent.value;
           const status =
             containersBySandboxId !== null
-              ? reconcileSingleStatus(record, containersBySandboxId)
-              : record.status;
-          yield* deleteSandboxCopiedTokens(record.id);
-          yield* repository
-            .update({
-              ...record,
-              status,
-              authSyncStatus: "host-signed-out",
-              authSyncedAt: null,
-              updatedAt: timestamp,
-            })
-            .pipe(Effect.ignore);
+              ? reconcileSingleStatus(current, containersBySandboxId)
+              : current.status;
+          yield* deleteSandboxCopiedTokens(current.id);
+          const updated: SandboxRecord = {
+            ...current,
+            status,
+            authSyncStatus: "host-signed-out",
+            authSyncedAt: null,
+            updatedAt: timestamp,
+          };
+          yield* repository.update(updated).pipe(Effect.ignore);
+          if (status === "running") {
+            targets.push(updated);
+          }
         }
+        return targets;
       }),
     );
-    for (const record of records) {
-      const status =
-        containersBySandboxId !== null
-          ? reconcileSingleStatus(record, containersBySandboxId)
-          : record.status;
-      if (status !== "running") continue;
+    for (const record of runningTargets) {
       yield* adminEndpointFor(record).pipe(
         Effect.flatMap((endpoint) => adminBridge.logoutAntigravity(endpoint)),
         Effect.catch((cause) =>
@@ -1491,26 +1505,41 @@ const make = Effect.gen(function* () {
         ),
       );
     if (cliResult === null) return;
-    const records = yield* repository.listAll().pipe(Effect.orElseSucceed(() => []));
+    const initialRecords = yield* repository.listAll().pipe(Effect.orElseSucceed(() => []));
+    const candidateIds = initialRecords.map((record) => record.id);
     const containersBySandboxId = yield* inspectContainersMap().pipe(
       Effect.orElseSucceed(() => null),
     );
-    const timestamp = yield* nowIso();
-    for (const record of records) {
-      const status =
-        containersBySandboxId !== null
-          ? reconcileSingleStatus(record, containersBySandboxId)
-          : record.status;
-      yield* repository
-        .update({
-          ...record,
-          status,
-          cliVersion: cliResult.version,
-          cliSyncedAt: timestamp,
-          updatedAt: timestamp,
-        })
-        .pipe(Effect.ignore);
-      if (status !== "running") continue;
+    const runningTargets = yield* authSyncLock.withPermits(1)(
+      Effect.gen(function* () {
+        const timestamp = yield* nowIso();
+        const targets: Array<SandboxRecord> = [];
+        for (const sandboxId of candidateIds) {
+          const maybeCurrent = yield* repository
+            .getById(sandboxId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isNone(maybeCurrent)) continue;
+          const current = maybeCurrent.value;
+          const status =
+            containersBySandboxId !== null
+              ? reconcileSingleStatus(current, containersBySandboxId)
+              : current.status;
+          const updated: SandboxRecord = {
+            ...current,
+            status,
+            cliVersion: cliResult.version,
+            cliSyncedAt: timestamp,
+            updatedAt: timestamp,
+          };
+          yield* repository.update(updated).pipe(Effect.ignore);
+          if (status === "running") {
+            targets.push(updated);
+          }
+        }
+        return targets;
+      }),
+    );
+    for (const record of runningTargets) {
       yield* adminEndpointFor(record).pipe(
         Effect.flatMap((endpoint) =>
           adminBridge.refreshProviders(endpoint, { refreshModels: true }),
@@ -1552,56 +1581,111 @@ const make = Effect.gen(function* () {
       yield* Effect.logWarning("Skipping sandbox startup reconciliation; Docker is unavailable.");
       return;
     }
-    const records = yield* repository.listAll().pipe(Effect.orElseSucceed(() => []));
-    if (records.length === 0) return;
+    const initialRecords = yield* repository.listAll().pipe(Effect.orElseSucceed(() => []));
+    if (initialRecords.length === 0) return;
+    const candidateIds = initialRecords.map((record) => record.id);
 
     const containersBySandboxId = yield* inspectContainersMap().pipe(
-      Effect.orElseSucceed(() => new Map<string, DockerCliAdapter.InspectedSandboxContainer>()),
+      Effect.orElseSucceed(() => null),
     );
-    const hasHostToken = yield* fs
-      .exists(defaultHostTokenPath)
-      .pipe(Effect.orElseSucceed(() => false));
-    yield* Ref.set(hostSignedOutRef, !hasHostToken);
     const cachedCli = yield* cliCache
       .ensureAntigravityLinuxBinary({ arch: resolveLinuxArch(hostArch) })
       .pipe(Effect.orElseSucceed(() => null));
 
-    for (const record of records) {
-      const reconciledStatus = reconcileSingleStatus(record, containersBySandboxId);
-      let tunnelUrl = reconciledStatus === "running" ? record.tunnelUrl : null;
-      if (reconciledStatus === "running" && record.customHttpsUrl === null) {
-        const existingTunnel = yield* tunnelManager.getTunnel(record.id);
+    const hostAuthState = yield* authSyncLock.withPermits(1)(
+      Effect.gen(function* () {
+        const diskHasToken = yield* fs
+          .exists(defaultHostTokenPath)
+          .pipe(Effect.orElseSucceed(() => false));
+        const hasExplicitSignedOut = yield* Ref.get(explicitSignedOutRef);
+        // Never let startup disk observation override an explicit in-process SignedOut event.
+        if (!hasExplicitSignedOut) {
+          yield* Ref.set(hostSignedOutRef, !diskHasToken);
+        }
+        return {
+          signedIn: !(yield* Ref.get(hostSignedOutRef)) && diskHasToken,
+        };
+      }),
+    );
+
+    for (const sandboxId of candidateIds) {
+      const maybeCurrent = yield* repository
+        .getById(sandboxId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isNone(maybeCurrent)) continue;
+      const current = maybeCurrent.value;
+
+      const reconciledStatus =
+        containersBySandboxId !== null
+          ? reconcileSingleStatus(current, containersBySandboxId)
+          : current.status;
+      let tunnelUrl =
+        containersBySandboxId !== null
+          ? reconciledStatus === "running"
+            ? current.tunnelUrl
+            : null
+          : current.tunnelUrl;
+      if (
+        containersBySandboxId !== null &&
+        reconciledStatus === "running" &&
+        current.customHttpsUrl === null
+      ) {
+        const existingTunnel = yield* tunnelManager.getTunnel(current.id);
         tunnelUrl =
           existingTunnel?.url ??
-          (yield* startTunnelIfNeeded(record).pipe(Effect.orElseSucceed(() => null)));
+          (yield* startTunnelIfNeeded(current).pipe(Effect.orElseSucceed(() => null)));
       }
-      const authSync = yield* syncSandboxAuthFromHostState(record.id, {
-        trustDiskDirectly: true,
-      }).pipe(
-        Effect.orElseSucceed(() => ({
-          authSyncStatus: record.authSyncStatus,
-          authSyncedAt: record.authSyncedAt,
-        })),
+
+      const reconciled = yield* authSyncLock.withPermits(1)(
+        Effect.gen(function* () {
+          const maybeLatest = yield* repository
+            .getById(sandboxId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isNone(maybeLatest)) return null;
+          const latest = maybeLatest.value;
+          const shouldCopy = hostAuthState.signedIn && !(yield* Ref.get(hostSignedOutRef));
+          let authSyncStatus = latest.authSyncStatus;
+          let authSyncedAt = latest.authSyncedAt;
+          if (shouldCopy) {
+            const copied = yield* copyHostTokenOneWay(latest.id, defaultHostTokenPath).pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
+            if (copied) {
+              authSyncStatus = "synced";
+              authSyncedAt = yield* nowIso();
+            }
+          } else {
+            yield* deleteSandboxCopiedTokens(latest.id);
+            authSyncStatus = "host-signed-out";
+            authSyncedAt = null;
+          }
+          const timestamp = yield* nowIso();
+          const updated: SandboxRecord = {
+            ...latest,
+            status: reconciledStatus,
+            tunnelUrl,
+            authSyncStatus,
+            authSyncedAt,
+            ...(cachedCli !== null
+              ? { cliVersion: cachedCli.version, cliSyncedAt: timestamp }
+              : {}),
+            updatedAt: timestamp,
+          };
+          yield* repository.update(updated).pipe(Effect.ignore);
+          return { previousCliVersion: latest.cliVersion, updated };
+        }),
       );
-      const timestamp = yield* nowIso();
-      const updated: SandboxRecord = {
-        ...record,
-        status: reconciledStatus,
-        tunnelUrl,
-        authSyncStatus: authSync.authSyncStatus,
-        authSyncedAt: authSync.authSyncedAt,
-        ...(cachedCli !== null ? { cliVersion: cachedCli.version, cliSyncedAt: timestamp } : {}),
-        updatedAt: timestamp,
-      };
-      yield* repository.update(updated).pipe(Effect.ignore);
-      yield* scheduleDiskUsageRefresh(record.id);
+      if (reconciled === null) continue;
+      yield* scheduleDiskUsageRefresh(reconciled.updated.id);
 
       if (reconciledStatus === "running") {
-        yield* adminEndpointFor(updated).pipe(
+        yield* adminEndpointFor(reconciled.updated).pipe(
           Effect.flatMap((endpoint) =>
-            authSync.authSyncStatus === "synced"
+            reconciled.updated.authSyncStatus === "synced"
               ? adminBridge.refreshProviders(endpoint, {
-                  refreshModels: cachedCli !== null && cachedCli.version !== record.cliVersion,
+                  refreshModels:
+                    cachedCli !== null && cachedCli.version !== reconciled.previousCliVersion,
                 })
               : adminBridge.logoutAntigravity(endpoint),
           ),
