@@ -31,6 +31,7 @@ import { ChannelDialogHost } from "../components/channels/ChannelDialog";
 import { ThreadPopoutHost } from "../components/ThreadPopoutHost";
 import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
 import { ShareSessionDialogHost } from "../components/chat/ShareSessionDialog";
+import { JoinSharedSessionDialogHost } from "../components/chat/JoinSharedSessionDialog";
 import { ThreadWorkspaceDialogHost } from "../components/chat/ThreadWorkspaceDialog";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { WorktreeLayoutApprovalDialogHost } from "../components/WorktreeLayoutApprovalDialogHost";
@@ -294,6 +295,7 @@ function RootRouteBranch() {
       <ChannelDialogHost />
       <GuestShareDialogHost />
       <ShareSessionDialogHost />
+      <JoinSharedSessionDialogHost />
       <ThreadHandoffDialogHost />
       <ThreadWorkspaceDialogHost />
       <ProjectCloneToastCoordinator />

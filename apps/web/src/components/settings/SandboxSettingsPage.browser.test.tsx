@@ -7,6 +7,7 @@ import {
   type SandboxSummary,
 } from "@t3tools/contracts/sandbox";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { buildPairingAppLink } from "@t3tools/shared/remote";
 import * as DateTime from "effect/DateTime";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -14,6 +15,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render } from "../../../test/render";
+import { JoinSharedSessionDialogView } from "../chat/JoinSharedSessionDialog";
 import { ShareSessionDialogView } from "../chat/ShareSessionDialog";
 import {
   SandboxSettingsView,
@@ -385,5 +387,26 @@ describe("SandboxSettingsView", () => {
       .toBeVisible();
     await expect.element(dialog.getByText(/Conversation copied/i)).toBeVisible();
     await expect.element(dialog.getByText(/Access never expires/i)).toBeVisible();
+  });
+
+  it("JoinSharedSessionDialogView auto-prefills a pairing link from clipboard and joins in one click", async () => {
+    const onConnect = vi.fn(async () => ({ _tag: "Success" as const }));
+    const onOpenChange = vi.fn();
+    const sharedUrl = "https://sbx-1.buding-code.dingdingzi.top:18443/pair#token=ONECLICK99";
+    await using _screen = await render(
+      <JoinSharedSessionDialogView
+        open
+        onOpenChange={onOpenChange}
+        readClipboardText={async () => buildPairingAppLink(sharedUrl)}
+        onConnect={onConnect}
+      />,
+    );
+
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog).toBeVisible();
+    await expect.element(dialog.getByRole("textbox")).toHaveValue(sharedUrl);
+    await userEvent.click(dialog.getByRole("button", { name: /^Join$/ }));
+    expect(onConnect).toHaveBeenCalledWith(sharedUrl);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });

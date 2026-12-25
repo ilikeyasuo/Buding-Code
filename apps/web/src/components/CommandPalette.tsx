@@ -74,11 +74,13 @@ import {
   FolderIcon,
   FolderPlusIcon,
   MessageSquareDashedIcon,
+  Link2Icon,
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
   RotateCcwIcon,
   SettingsIcon,
+  Share2Icon,
   MonitorIcon,
   PinIcon,
   PinOffIcon,
@@ -294,6 +296,9 @@ import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
+import { openJoinSharedSessionDialog } from "./chat/joinSharedSessionDialogState";
+import { openShareSessionDialog } from "./chat/shareSessionDialogState";
+import { sandboxEnvironment } from "../state/sandbox";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
@@ -630,6 +635,11 @@ function OpenCommandPaletteDialog(props: {
   );
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
+  );
+  const canShareActiveThreadSession = useAtomValue(
+    sandboxEnvironment.createCollaboratorGrant.permissionAtom(
+      activeThread?.environmentId ?? ("" as EnvironmentId),
+    ),
   );
   const activeThreadReferenceCopyTarget = useActiveCopyReferenceTarget({
     panelRef: referencePanelRef,
@@ -1891,6 +1901,31 @@ function OpenCommandPaletteDialog(props: {
       icon: <BotIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         useRightPanelStore.getState().open(threadRef, "subagents");
+      },
+    });
+  }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:join-shared-session",
+    searchTerms: ["join", "shared", "session", "pair", "link", "collaborator"],
+    title: gt`Join shared session`,
+    icon: <Link2Icon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      openJoinSharedSessionDialog();
+    },
+  });
+
+  if (activeThread !== null && canShareActiveThreadSession) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:share-session",
+      searchTerms: ["share", "session", "collaborator", "link", "teammate"],
+      title: gt`Share session…`,
+      icon: <Share2Icon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openShareSessionDialog(threadRef);
       },
     });
   }

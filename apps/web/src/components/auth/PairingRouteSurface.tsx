@@ -12,7 +12,7 @@ import {
   submitServerAuthCredential,
 } from "../../environments/primary";
 import { readHostedPairingRequest } from "../../hostedPairing";
-import { resolveRemotePairingTarget } from "@t3tools/shared/remote";
+import { buildPairingAppLink, resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { StandalonePage, StandalonePageHeader } from "../ui/standalone-page";
@@ -31,6 +31,17 @@ export function PairingPendingSurface() {
   );
 }
 
+function isRemoteHttpsOrigin(): boolean {
+  if (typeof window === "undefined") return false;
+  const { protocol, hostname } = window.location;
+  return (
+    protocol === "https:" &&
+    hostname !== "localhost" &&
+    hostname !== "127.0.0.1" &&
+    hostname !== "[::1]"
+  );
+}
+
 export function PairingRouteSurface({
   auth,
   initialErrorMessage,
@@ -43,6 +54,11 @@ export function PairingRouteSurface({
   const gt = useGT();
   const messages = useMessages();
   const [autoPairToken] = useState(peekPairingTokenFromUrl);
+  const [initialPairingUrl] = useState(() =>
+    typeof window !== "undefined" ? window.location.href : "",
+  );
+  const [remoteHttps] = useState(isRemoteHttpsOrigin);
+  const showOpenInAppChoice = Boolean(autoPairToken) && remoteHttps && initialPairingUrl.length > 0;
   const [credential, setCredential] = useState(autoPairToken ?? "");
   const [errorMessage, setErrorMessage] = useState(initialErrorMessage ?? "");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -51,6 +67,7 @@ export function PairingRouteSurface({
   const submitCredential = async (nextCredential: string) => {
     setIsSubmitting(true);
     setErrorMessage("");
+    stripPairingTokenFromUrl();
 
     const submitError = await submitServerAuthCredential(nextCredential).then(
       () => null,
@@ -78,64 +95,97 @@ export function PairingRouteSurface({
     void submitCredential(token);
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- strips the pairing token from the URL and submits it once when the route carries one
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- strips the pairing token from the URL and submits it once on local origins
   useEffect(() => {
-    if (!autoPairToken || autoSubmitAttemptedRef.current) {
+    if (!autoPairToken || showOpenInAppChoice || autoSubmitAttemptedRef.current) {
       return;
     }
 
     autoSubmitAttemptedRef.current = true;
     stripPairingTokenFromUrl();
     autoSubmit(autoPairToken);
-  }, [autoPairToken]);
+  }, [autoPairToken, showOpenInAppChoice]);
 
   return (
     <StandalonePage>
       <StandalonePageHeader
-        title={gt`Pair with this environment`}
-        description={describeAuthGate(auth.bootstrapMethods, messages)}
+        title={showOpenInAppChoice ? gt`Open shared session` : gt`Pair with this environment`}
+        description={
+          showOpenInAppChoice
+            ? gt`Open directly in the Bud Code desktop app to keep your own workspace, or continue in this browser.`
+            : describeAuthGate(auth.bootstrapMethods, messages)
+        }
       />
 
-      <form className="mt-6 space-y-4" onSubmit={(event) => void handleSubmit(event)}>
-        <div className="space-y-2">
-          <label className="text-sm font-medium" htmlFor="pairing-token">
-            <T>Pairing token</T>
-          </label>
-          <Input
-            id="pairing-token"
-            autoCapitalize="none"
-            autoComplete="off"
-            autoCorrect="off"
-            disabled={isSubmitting}
-            nativeInput
-            onChange={(event) => setCredential(event.currentTarget.value)}
-            placeholder={gt`Paste a one-time token or pairing secret`}
-            spellCheck={false}
-            data-broadcast-field
-            value={credential}
-          />
+      {showOpenInAppChoice ? (
+        <div className="mt-6 space-y-4">
+          {errorMessage ? (
+            <Alert variant="error">
+              <AlertDescription>{errorMessage}</AlertDescription>
+            </Alert>
+          ) : null}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              disabled={isSubmitting}
+              size="sm"
+              onClick={() => {
+                window.location.href = buildPairingAppLink(initialPairingUrl);
+              }}
+            >
+              <T>Open in Bud Code</T>
+            </Button>
+            <Button
+              disabled={isSubmitting}
+              size="sm"
+              variant="outline"
+              onClick={() => void submitCredential(credential)}
+            >
+              {isSubmitting ? gt`Pairing...` : gt`Continue in browser`}
+            </Button>
+          </div>
         </div>
+      ) : (
+        <form className="mt-6 space-y-4" onSubmit={(event) => void handleSubmit(event)}>
+          <div className="space-y-2">
+            <label className="text-sm font-medium" htmlFor="pairing-token">
+              <T>Pairing token</T>
+            </label>
+            <Input
+              id="pairing-token"
+              autoCapitalize="none"
+              autoComplete="off"
+              autoCorrect="off"
+              disabled={isSubmitting}
+              nativeInput
+              onChange={(event) => setCredential(event.currentTarget.value)}
+              placeholder={gt`Paste a one-time token or pairing secret`}
+              spellCheck={false}
+              data-broadcast-field
+              value={credential}
+            />
+          </div>
 
-        {errorMessage ? (
-          <Alert variant="error">
-            <AlertDescription>{errorMessage}</AlertDescription>
-          </Alert>
-        ) : null}
+          {errorMessage ? (
+            <Alert variant="error">
+              <AlertDescription>{errorMessage}</AlertDescription>
+            </Alert>
+          ) : null}
 
-        <div className="flex flex-wrap gap-2">
-          <Button disabled={isSubmitting} size="sm" type="submit">
-            {isSubmitting ? gt`Pairing...` : gt`Continue`}
-          </Button>
-          <Button
-            disabled={isSubmitting}
-            onClick={() => window.location.reload()}
-            size="sm"
-            variant="outline"
-          >
-            <T>Reload app</T>
-          </Button>
-        </div>
-      </form>
+          <div className="flex flex-wrap gap-2">
+            <Button disabled={isSubmitting} size="sm" type="submit">
+              {isSubmitting ? gt`Pairing...` : gt`Continue`}
+            </Button>
+            <Button
+              disabled={isSubmitting}
+              onClick={() => window.location.reload()}
+              size="sm"
+              variant="outline"
+            >
+              <T>Reload app</T>
+            </Button>
+          </div>
+        </form>
+      )}
 
       <div className="mt-6 rounded-lg border border-border/70 bg-background/55 px-3 py-3 text-xs leading-relaxed text-muted-foreground">
         {describeSupportedMethods(auth.bootstrapMethods, messages)}
@@ -262,7 +312,22 @@ export function HostedPairingRouteSurface() {
       <div className="mt-6 flex flex-wrap gap-2">
         {status === "confirm" ? (
           <>
-            <Button size="sm" onClick={() => void submitHostedPairingRequest()}>
+            {origin && request ? (
+              <Button
+                size="sm"
+                onClick={() => {
+                  const targetUrl = `${origin}/pair#token=${encodeURIComponent(request.token)}`;
+                  window.location.href = buildPairingAppLink(targetUrl);
+                }}
+              >
+                <T>Open in Bud Code</T>
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant={origin && request ? "outline" : "default"}
+              onClick={() => void submitHostedPairingRequest()}
+            >
               <T>Add backend</T>
             </Button>
             <Button
