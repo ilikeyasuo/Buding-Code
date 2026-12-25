@@ -17,6 +17,11 @@ import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textG
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import {
+  CallerModelPolicy,
+  isModelSelectionAllowed,
+  resolveFallbackTextGenerationModel,
+} from "../auth/modelPolicyGuard.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
 import * as TextGenerators from "./TextGenerators.ts";
@@ -83,9 +88,14 @@ export const make = Effect.gen(function* () {
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
   ) {
+    const callerPolicy = yield* CallerModelPolicy;
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
-    if (textGenerator !== undefined && operation !== "generateReviewGuide") {
+    if (
+      callerPolicy === null &&
+      textGenerator !== undefined &&
+      operation !== "generateReviewGuide"
+    ) {
       return yield* invoke(
         TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
         selection,
@@ -97,13 +107,39 @@ export const make = Effect.gen(function* () {
       instances.some(
         (instance) => instance.instanceId === instanceId && instance.investigatesCheckout === true,
       );
+    if (callerPolicy !== null && !isModelSelectionAllowed(selection, snapshots, callerPolicy)) {
+      const candidateSnapshots =
+        operation === "generateReviewGuide"
+          ? snapshots.filter((provider) => investigates(provider.instanceId))
+          : snapshots;
+      const fallback = resolveFallbackTextGenerationModel(candidateSnapshots, callerPolicy);
+      if (fallback === null) {
+        return yield* new TextGenerationError({
+          operation,
+          detail:
+            "No allowed model is available for text generation under this session's model policy.",
+        });
+      }
+      selection = fallback;
+    }
+    if (
+      callerPolicy !== null &&
+      textGenerator !== undefined &&
+      selection.instanceId === rejectedId &&
+      operation !== "generateReviewGuide"
+    ) {
+      return yield* invoke(
+        TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
+        selection,
+      );
+    }
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
     const selectedDisabled = selected?.enabled === false;
     // A review guide reaches a text generator or non-investigating agent only through a fallback.
     const cannotInvestigate =
       operation === "generateReviewGuide" &&
-      (textGenerator !== undefined ||
+      ((selection.instanceId === rejectedId && textGenerator !== undefined) ||
         (selected !== undefined && !investigates(selected.instanceId)));
     // Only a failed probe counts: a pending one is also not installed yet.
     const unusable =
@@ -141,6 +177,7 @@ export const make = Effect.gen(function* () {
               provider.status !== "error" &&
               isProviderAvailable(provider) &&
               isProviderTextGenerationCapable(provider) &&
+              isModelSelectionAllowed({ instanceId, model }, snapshots, callerPolicy) &&
               provider.models.find((candidate) => candidate.slug === model)
                 ?.supportsTextGeneration !== false &&
               (operation !== "generateReviewGuide" || investigates(instanceId)) &&
@@ -150,7 +187,23 @@ export const make = Effect.gen(function* () {
           { defaultModelSelection: settings.defaultModelSelection },
         );
       // Another instance first; the rejected instance's other models only when none qualifies.
-      selection = fallbackWhere(false) ?? fallbackWhere(true) ?? selection;
+      const policyFallback =
+        callerPolicy === null
+          ? null
+          : resolveFallbackTextGenerationModel(
+              operation === "generateReviewGuide"
+                ? snapshots.filter((provider) => investigates(provider.instanceId))
+                : snapshots,
+              callerPolicy,
+            );
+      selection = fallbackWhere(false) ?? fallbackWhere(true) ?? policyFallback ?? selection;
+    }
+    if (callerPolicy !== null && !isModelSelectionAllowed(selection, snapshots, callerPolicy)) {
+      return yield* new TextGenerationError({
+        operation,
+        detail:
+          "No allowed model is available for text generation under this session's model policy.",
+      });
     }
     if (cannotInvestigate && selection.instanceId === rejectedId) {
       return yield* new TextGenerationError({

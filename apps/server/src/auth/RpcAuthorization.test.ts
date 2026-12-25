@@ -184,6 +184,17 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("declares read scopes for project git config and sandbox read RPCs", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.projectGitConfigGet)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.sandboxHealth)).toBe(AuthAccessReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.sandboxList)).toBe(AuthAccessReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.sandboxListCollaboratorSessions)).toBe(
+      AuthAccessReadScope,
+    );
+  });
+
   it("copying a bot also requires permission to read its workspace rules", () => {
     expect(clientRpcRequiredScopes(WS_METHODS.openbotBotsCreate, { name: "New" })).toEqual([
       AuthOrchestrationOperateScope,
