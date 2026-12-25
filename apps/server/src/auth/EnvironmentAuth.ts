@@ -58,6 +58,8 @@ import * as PairingGrantStore from "./PairingGrantStore.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { REUSABLE_DEV_SESSION_EXPIRES_AT, resolveReusableDevAuth } from "./ReusableDevAuth.ts";
+import { SANDBOX_ADMIN_SESSION_PREFIX } from "./SandboxAdminAuth.ts";
+import { isSandboxAdminRequestAllowed } from "./utils.ts";
 import { verifyRequestDpopProof } from "./dpop.ts";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -1008,6 +1010,17 @@ export const make = Effect.gen(function* () {
     }
     return authenticateToken(credential.token).pipe(
       Effect.flatMap((session) => {
+        if (
+          session.sessionId.startsWith(SANDBOX_ADMIN_SESSION_PREFIX) &&
+          (credential.source !== "bearer" || !isSandboxAdminRequestAllowed(request))
+        ) {
+          return Effect.fail(
+            new ServerAuthInvalidCredentialError({
+              diagnostic:
+                "Sandbox admin token is only accepted as a Bearer token from loopback or the local bridge.",
+            }),
+          );
+        }
         if (session.proofKeyThumbprint) {
           if (!dpopToken || dpopToken !== credential.token) {
             return Effect.fail(

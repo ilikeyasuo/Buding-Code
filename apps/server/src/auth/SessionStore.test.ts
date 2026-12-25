@@ -641,4 +641,83 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       }
     }).pipe(Effect.provide(layerSessionStore())),
   );
+
+  it.effect(
+    "verifies file-based sandbox admin token in production mode without devUrl and rejects wrong, missing, or short files",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sandbox-admin-token-" });
+        const token = "sandbox-admin-secret-token-with-enough-entropy-123456";
+        const tokenFile = `${dir}/.sandbox-admin-token`;
+        yield* fs.writeFileString(tokenFile, `${token}\n`, { mode: 0o600 });
+
+        yield* Effect.gen(function* () {
+          const sessions = yield* SessionStore.SessionStore;
+          const verified = yield* sessions.verify(token);
+          expect(verified.subject).toBe("sandbox-admin");
+          expect(verified.method).toBe("bearer-access-token");
+          expect(verified.scopes).toContain("access:write");
+          expect(verified.scopes).toContain("settings:write");
+          const wrong = yield* Effect.flip(sessions.verify("wrong-token"));
+          expect(wrong._tag).toBe("MalformedSessionTokenError");
+        }).pipe(
+          Effect.provide(
+            layerSessionStore({
+              mode: "web",
+              devUrl: undefined,
+              sandboxAdminTokenFile: tokenFile,
+            }),
+          ),
+        );
+
+        const shortFile = `${dir}/short-token`;
+        yield* fs.writeFileString(shortFile, "too-short\n", { mode: 0o600 });
+        for (const badPath of [`${dir}/missing`, shortFile]) {
+          yield* Effect.gen(function* () {
+            const sessions = yield* SessionStore.SessionStore;
+            const err = yield* Effect.flip(sessions.verify(token));
+            expect(err._tag).toBe("MalformedSessionTokenError");
+          }).pipe(
+            Effect.provide(
+              layerSessionStore({
+                mode: "web",
+                devUrl: undefined,
+                sandboxAdminTokenFile: badPath,
+              }),
+            ),
+          );
+        }
+      }),
+  );
+
+  it.effect("refuses updateModelPolicy on expired or max-cap-expired sessions", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const now = yield* DateTime.now;
+      const ttlExpired = yield* sessions.issue({
+        subject: "collaborator",
+        ttl: Duration.seconds(10),
+      });
+      const capExpired = yield* sessions.issue({
+        subject: "collaborator",
+        ttl: Duration.hours(1),
+        maxSessionExpiresAt: DateTime.toUtc(DateTime.add(now, { seconds: 10 })),
+      });
+      const active = yield* sessions.issue({
+        subject: "collaborator",
+        ttl: Duration.hours(1),
+      });
+
+      yield* TestClock.adjust(Duration.seconds(11));
+
+      expect(yield* sessions.updateModelPolicy(ttlExpired.sessionId, { allowedModels: [] })).toBe(
+        false,
+      );
+      expect(yield* sessions.updateModelPolicy(capExpired.sessionId, { allowedModels: [] })).toBe(
+        false,
+      );
+      expect(yield* sessions.updateModelPolicy(active.sessionId, { allowedModels: [] })).toBe(true);
+    }).pipe(Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
+  );
 });

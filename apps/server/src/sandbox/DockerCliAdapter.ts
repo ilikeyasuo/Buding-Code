@@ -15,7 +15,10 @@ export const SANDBOX_LABEL_KEY = "t3.sandbox.id";
 export const SANDBOX_CONTAINER_PORT = 3773;
 export const DEFAULT_SANDBOX_IMAGE = "t3-sandbox:node22-bookworm-slim";
 export const SANDBOX_CONTAINER_PATHS = {
+  t3Home: "/var/lib/t3-sandbox",
   userdata: "/var/lib/t3-sandbox/userdata",
+  home: "/var/lib/t3-sandbox/userdata/home",
+  adminTokenFile: "/var/lib/t3-sandbox/userdata/.sandbox-admin-token",
   workspaces: "/workspaces",
   toolchains: "/var/lib/t3-sandbox/toolchains",
   cliCache: "/opt/t3-cli",
@@ -27,6 +30,11 @@ const REQUIRED_CONTAINER_ENV: ReadonlyArray<readonly [string, string]> = [
   ["AGY_ACP_FORCE_FILE_STORAGE", "1"],
   ["AGY_CLI_DISABLE_AUTO_UPDATE", "true"],
   ["SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0"],
+  ["HOME", SANDBOX_CONTAINER_PATHS.home],
+  ["T3CODE_HOME", SANDBOX_CONTAINER_PATHS.t3Home],
+  ["T3CODE_HOST", "0.0.0.0"],
+  ["T3CODE_PORT", String(SANDBOX_CONTAINER_PORT)],
+  ["T3CODE_NO_BROWSER", "1"],
   ["MISE_DATA_DIR", SANDBOX_CONTAINER_PATHS.toolchains],
   ["T3_SANDBOX_WORKSPACES_ROOT", SANDBOX_CONTAINER_PATHS.workspaces],
 ];
@@ -124,6 +132,8 @@ export class DockerCliAdapter extends Context.Service<
     readonly checkHealth: () => Effect.Effect<DockerHealthStatus, DockerCliError>;
     readonly ensureImage: (options?: {
       readonly image?: string;
+      readonly contextDir?: string;
+      readonly dockerfilePath?: string;
       readonly dockerfileDir?: string;
     }) => Effect.Effect<{ readonly image: string; readonly built: boolean }, DockerCliError>;
     readonly createAndStartContainer: (
@@ -150,6 +160,18 @@ function isEnoent(error: unknown): boolean {
   if ("cause" in error) return isEnoent(error.cause);
   return false;
 }
+
+function isNotFoundOrNotSymlink(error: unknown): boolean {
+  if (isEnoent(error)) return true;
+  if (typeof error !== "object" || error === null) return false;
+  if ("_tag" in error && error._tag === "InvalidArgument") return true;
+  if ("code" in error && (error.code === "EINVAL" || error.code === "ENOTDIR")) return true;
+  if ("reason" in error) return isNotFoundOrNotSymlink(error.reason);
+  if ("cause" in error) return isNotFoundOrNotSymlink(error.cause);
+  return false;
+}
+
+const MAX_SYMLINK_DEPTH = 16;
 
 function validateIdentifier(
   operation: string,
@@ -224,13 +246,52 @@ const make = Effect.gen(function* () {
   const hostEnv = yield* HostProcess.Environment;
   const homeDir = yield* HostProcess.HomeDirectory;
 
-  const resolveForCheck = Effect.fnUntraced(function* (target: string) {
+  const resolveForCheck = Effect.fnUntraced(function* (
+    mountName: string,
+    target: string,
+    depth = 0,
+  ): Effect.fn.Return<string, DockerCliError> {
+    if (depth > MAX_SYMLINK_DEPTH) {
+      return yield* new DockerCliError({
+        operation: "create-container",
+        category: "forbidden-mount",
+        target: mountName,
+      });
+    }
     let cursor = path.resolve(target);
     const missing: Array<string> = [];
     while (true) {
-      const resolved = yield* fs.realPath(cursor).pipe(Effect.option);
-      if (Option.isSome(resolved)) {
-        return missing.length === 0 ? resolved.value : path.join(resolved.value, ...missing);
+      const realAttempt = yield* fs.realPath(cursor).pipe(Effect.result);
+      if (realAttempt._tag === "Success") {
+        return missing.length === 0
+          ? realAttempt.success
+          : path.join(realAttempt.success, ...missing);
+      }
+      if (!isEnoent(realAttempt.failure)) {
+        return yield* new DockerCliError({
+          operation: "create-container",
+          category: "forbidden-mount",
+          target: mountName,
+          cause: realAttempt.failure,
+        });
+      }
+      // Follow dangling symlinks so targets inside forbidden directories are still rejected.
+      const linkAttempt = yield* fs.readLink(cursor).pipe(Effect.result);
+      if (linkAttempt._tag === "Success") {
+        const resolvedLink = path.isAbsolute(linkAttempt.success)
+          ? linkAttempt.success
+          : path.resolve(path.dirname(cursor), linkAttempt.success);
+        const nextTarget =
+          missing.length === 0 ? resolvedLink : path.join(resolvedLink, ...missing);
+        return yield* resolveForCheck(mountName, nextTarget, depth + 1);
+      }
+      if (!isNotFoundOrNotSymlink(linkAttempt.failure)) {
+        return yield* new DockerCliError({
+          operation: "create-container",
+          category: "forbidden-mount",
+          target: mountName,
+          cause: linkAttempt.failure,
+        });
       }
       const parent = path.dirname(cursor);
       if (parent === cursor) {
@@ -250,8 +311,8 @@ const make = Effect.gen(function* () {
         target: mountName,
       });
     }
-    const resolved = yield* resolveForCheck(trimmed);
-    const resolvedHome = yield* resolveForCheck(homeDir);
+    const resolved = yield* resolveForCheck(mountName, trimmed);
+    const resolvedHome = yield* resolveForCheck(mountName, homeDir);
     const strictForbidden = [
       path.join(resolvedHome, ".ssh"),
       path.join(resolvedHome, ".gitconfig"),
@@ -381,6 +442,8 @@ const make = Effect.gen(function* () {
 
   const ensureImage = Effect.fn("DockerCliAdapter.ensureImage")(function* (options?: {
     readonly image?: string;
+    readonly contextDir?: string;
+    readonly dockerfilePath?: string;
     readonly dockerfileDir?: string;
   }) {
     const image = yield* validateIdentifier(
@@ -394,18 +457,28 @@ const make = Effect.gen(function* () {
     if (inspect.exitCode === 0) {
       return { image, built: false };
     }
-    if (!options?.dockerfileDir) {
+    if (!options?.contextDir && !options?.dockerfileDir) {
       return yield* new DockerCliError({
         operation: "ensure-image",
         category: "image-missing",
         target: image,
       });
     }
-    const buildDir = path.resolve(options.dockerfileDir);
-    const build = yield* runDocker("ensure-image", ["build", "-t", image, buildDir], {
-      timeout: DOCKER_BUILD_TIMEOUT,
-      target: image,
-    });
+    const contextDir = path.resolve(options.contextDir ?? options.dockerfileDir!);
+    const dockerfilePath =
+      options.dockerfilePath !== undefined
+        ? path.resolve(contextDir, options.dockerfilePath)
+        : options.dockerfileDir !== undefined
+          ? path.join(path.resolve(options.dockerfileDir), "Dockerfile")
+          : path.join(contextDir, "infra", "sandbox", "Dockerfile");
+    const build = yield* runDocker(
+      "ensure-image",
+      ["build", "-t", image, "-f", dockerfilePath, contextDir],
+      {
+        timeout: DOCKER_BUILD_TIMEOUT,
+        target: image,
+      },
+    );
     if (build.exitCode !== 0) {
       return yield* new DockerCliError({
         operation: "ensure-image",

@@ -336,6 +336,7 @@ export const make = Effect.gen(function* () {
         WHERE revoked_at IS NULL
           AND consumed_at IS NULL
           AND expires_at > ${now}
+          AND (max_session_expires_at IS NULL OR max_session_expires_at > ${now})
         ORDER BY created_at DESC, id DESC
       `,
   });

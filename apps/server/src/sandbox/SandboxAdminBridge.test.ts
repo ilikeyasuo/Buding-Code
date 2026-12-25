@@ -6,8 +6,10 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -151,5 +153,71 @@ describe("SandboxAdminBridge", () => {
           }
         }
       }),
+  );
+
+  it.effect("waitForReady polls /.well-known/t3/environment until 2xx and times out cleanly", () =>
+    Effect.gen(function* () {
+      let attempts = 0;
+      const requestedUrls: Array<string> = [];
+      const flakyClient = HttpClient.make((request) => {
+        attempts += 1;
+        requestedUrls.push(request.url);
+        if (attempts < 3) {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, new Response("starting", { status: 503 })),
+          );
+        }
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(request, new Response("{}", { status: 200 })),
+        );
+      });
+      const flakyBridge = yield* Effect.service(SandboxAdminBridge.SandboxAdminBridge).pipe(
+        Effect.provide(
+          SandboxAdminBridge.layer.pipe(
+            Layer.provide(Layer.succeed(HttpClient.HttpClient, flakyClient)),
+          ),
+        ),
+      );
+      const readyFiber = yield* flakyBridge
+        .waitForReady(
+          { sandboxId: SandboxId.make("sb-ready"), loopbackPort: 45124 },
+          { timeoutMs: 500, pollIntervalMs: 5 },
+        )
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("5 millis");
+      yield* TestClock.adjust("10 millis");
+      yield* Fiber.join(readyFiber);
+      expect(attempts).toBe(3);
+      expect(requestedUrls[0]).toBe("http://127.0.0.1:45124/.well-known/t3/environment");
+
+      const deadClient = HttpClient.make((request) =>
+        Effect.fail(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({
+              request,
+              cause: new Error("connection refused"),
+            }),
+          }),
+        ),
+      );
+      const deadBridge = yield* Effect.service(SandboxAdminBridge.SandboxAdminBridge).pipe(
+        Effect.provide(
+          SandboxAdminBridge.layer.pipe(
+            Layer.provide(Layer.succeed(HttpClient.HttpClient, deadClient)),
+          ),
+        ),
+      );
+      const timeoutFiber = yield* deadBridge
+        .waitForReady(
+          { sandboxId: SandboxId.make("sb-timeout"), loopbackPort: 45125 },
+          { timeoutMs: 25, pollIntervalMs: 5 },
+        )
+        .pipe(Effect.exit, Effect.forkChild);
+      yield* TestClock.adjust("5 millis");
+      yield* TestClock.adjust("10 millis");
+      yield* TestClock.adjust("10 millis");
+      const exit = yield* Fiber.join(timeoutFiber);
+      expect(Exit.isFailure(exit)).toBe(true);
+    }),
   );
 });

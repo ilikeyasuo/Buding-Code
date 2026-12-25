@@ -1,6 +1,8 @@
 import { assert, describe, it, vi } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import type { AuthClientSession, AuthModelPolicy } from "@t3tools/contracts/auth";
 import {
+  AuthSessionId,
   CommandId,
   EventId,
   MessageId,
@@ -19,9 +21,15 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
+import { CallerModelPolicy } from "../auth/modelPolicyGuard.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import {
+  SharedLinkTurnAttribution,
+  type SharedLinkThreadAttribution,
+} from "../usage/SharedLinkTurnAttribution.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -612,5 +620,131 @@ describe("ThreadTitleRegenerationService", () => {
         assert.isNotOk(projection.thread.titleRegeneration);
       }).pipe(Effect.provide(harness.layer));
     }),
+  );
+
+  it.effect(
+    "propagates live collaborator modelPolicy to title generation and skips cleanly when empty or revoked",
+    () =>
+      Effect.gen(function* () {
+        const observedPolicies: Array<AuthModelPolicy | null> = [];
+        const livePolicy: AuthModelPolicy = {
+          allowedModels: [
+            {
+              providerKind: ProviderDriverKind.make("antigravity"),
+              models: ["gemini-2.5-flash"],
+            },
+          ],
+        };
+        const sessionId = AuthSessionId.make("sess-collab-title");
+        let activeSessions: ReadonlyArray<AuthClientSession> = [
+          {
+            sessionId,
+            subject: "collaborator",
+            scopes: ["orchestration:read", "orchestration:operate"],
+            method: "bearer-access-token",
+            client: { deviceType: "desktop" },
+            issuedAt: DateTime.makeUnsafe("2026-06-20T00:00:00.000Z"),
+            expiresAt: DateTime.makeUnsafe("2026-06-21T00:00:00.000Z"),
+            lastConnectedAt: null,
+            connected: true,
+            current: false,
+            modelPolicy: livePolicy,
+          },
+        ];
+        const attributionMap = new Map<ThreadId, SharedLinkThreadAttribution>();
+        const fakeAttribution = {
+          setThreadAttribution: (id: ThreadId, value: SharedLinkThreadAttribution | null) =>
+            Effect.sync(() => {
+              if (value === null) attributionMap.delete(id);
+              else attributionMap.set(id, value);
+            }),
+          getThreadAttribution: (id: ThreadId) => Effect.sync(() => attributionMap.get(id) ?? null),
+          snapshotRunAttribution: () => Effect.void,
+          inheritThreadAttribution: () => Effect.void,
+          recordCompletedTurn: () => Effect.void,
+        };
+        const fakeSessionStore = {
+          listActive: () => Effect.succeed(activeSessions),
+        } as unknown as SessionStore.SessionStore["Service"];
+
+        const harness = makeHarness({
+          generateTitle: () =>
+            Effect.gen(function* () {
+              observedPolicies.push(yield* CallerModelPolicy);
+              return { title: "Policy-scoped title" };
+            }),
+        });
+        yield* Effect.gen(function* () {
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+          const attribution = yield* SharedLinkTurnAttribution;
+          const threadId = yield* createThread({
+            command: "command:title:collab:create",
+            thread: "thread:title:collab",
+          });
+          yield* dispatchUserMessage({
+            command: "command:title:collab:message",
+            threadId,
+            text: "Build dashboard",
+          });
+          yield* attribution.setThreadAttribution(threadId, {
+            pairingLinkId: "link-1",
+            sessionId,
+            modelPolicy: { allowedModels: [] },
+          });
+
+          const firstRequestId = yield* armRegeneration({
+            command: "command:title:collab:1",
+            threadId,
+          });
+          yield* service.execute({
+            threadId,
+            requestId: firstRequestId,
+            kind: { type: "regenerate" },
+          });
+          assert.deepStrictEqual(observedPolicies, [livePolicy]);
+          assert.equal(
+            (yield* threads.getThreadProjection(threadId)).thread.title,
+            "Policy-scoped title",
+          );
+
+          // Empty live policy skips without invoking text generation.
+          activeSessions = [{ ...activeSessions[0]!, modelPolicy: { allowedModels: [] } }];
+          const secondRequestId = yield* armRegeneration({
+            command: "command:title:collab:2",
+            threadId,
+          });
+          yield* service.execute({
+            threadId,
+            requestId: secondRequestId,
+            kind: { type: "regenerate" },
+          });
+          assert.equal(harness.generateThreadTitle.mock.calls.length, 1);
+
+          // Revoked/missing collaborator session skips without invoking text generation.
+          activeSessions = [];
+          const thirdRequestId = yield* armRegeneration({
+            command: "command:title:collab:3",
+            threadId,
+          });
+          yield* service.execute({
+            threadId,
+            requestId: thirdRequestId,
+            kind: { type: "regenerate" },
+          });
+          assert.equal(harness.generateThreadTitle.mock.calls.length, 1);
+        }).pipe(
+          Effect.provide(
+            harness.layer.pipe(
+              Layer.provideMerge(
+                Layer.mergeAll(
+                  Layer.succeed(SessionStore.SessionStore, fakeSessionStore),
+                  Layer.succeed(SharedLinkTurnAttribution, fakeAttribution),
+                ),
+              ),
+            ),
+          ),
+        );
+      }),
   );
 });

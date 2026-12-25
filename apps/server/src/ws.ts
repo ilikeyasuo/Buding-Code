@@ -4457,15 +4457,20 @@ const layerWsRpc = (
                           return enforcePolicy.pipe(
                             Effect.andThen(
                               Effect.gen(function* () {
+                                const targetThreadId =
+                                  input.threadId ??
+                                  (attribution !== null && input.reuseExistingThread !== true
+                                    ? ThreadId.make(NodeCrypto.randomUUID())
+                                    : undefined);
                                 const previousAttribution =
-                                  input.threadId !== undefined
+                                  targetThreadId !== undefined
                                     ? yield* sharedLinkAttribution.getThreadAttribution(
-                                        input.threadId,
+                                        targetThreadId,
                                       )
                                     : null;
-                                if (input.threadId !== undefined) {
+                                if (targetThreadId !== undefined) {
                                   yield* sharedLinkAttribution.setThreadAttribution(
-                                    input.threadId,
+                                    targetThreadId,
                                     attribution,
                                   );
                                 }
@@ -4487,9 +4492,9 @@ const layerWsRpc = (
                                       return yield* ThreadMessageIntake.launchThread({
                                         ...(projectCheckStartedAt && { projectCheckStartedAt }),
                                         commandId: input.commandId,
-                                        ...(input.threadId === undefined
+                                        ...(targetThreadId === undefined
                                           ? {}
-                                          : { threadId: input.threadId }),
+                                          : { threadId: targetThreadId }),
                                         ...(input.reuseExistingThread === undefined
                                           ? {}
                                           : { reuseExistingThread: input.reuseExistingThread }),
@@ -4541,9 +4546,9 @@ const layerWsRpc = (
                                       ),
                                     ),
                                     Effect.onError(() =>
-                                      input.threadId !== undefined
+                                      targetThreadId !== undefined
                                         ? sharedLinkAttribution.setThreadAttribution(
-                                            input.threadId,
+                                            targetThreadId,
                                             previousAttribution,
                                           )
                                         : Effect.void,
@@ -6078,9 +6083,38 @@ const layerWsRpc = (
                         ),
                       ),
                   }),
-                [WS_METHODS.projectGitConfigGet]: (input) => projectGitConfig.getConfig(input.cwd),
-                [WS_METHODS.projectGitConfigSet]: (input) =>
-                  projectGitConfig.setConfig(input.projectId, input.cwd, input.config),
+                [WS_METHODS.projectGitConfigGet]:
+                  /* Request instrumentation already owns the span; keep this helper in that context. */
+                  Effect.fnUntraced(function* (input) {
+                    const liveSession = yield* Ref.get(sessionRef);
+                    yield* assertSandboxFilesystemBrowseAllowed({
+                      input: { partialPath: input.cwd },
+                      scopes: liveSession.scopes,
+                      sandboxRoot: hostEnvironment.T3_SANDBOX_WORKSPACES_ROOT,
+                      homeDirectory: yield* HostProcess.HomeDirectory,
+                      path,
+                      fileSystem,
+                    });
+                    return yield* projectGitConfig.getConfig(input.cwd);
+                  }),
+                [WS_METHODS.projectGitConfigSet]:
+                  /* Request instrumentation already owns the span; keep this helper in that context. */
+                  Effect.fnUntraced(function* (input) {
+                    const liveSession = yield* Ref.get(sessionRef);
+                    yield* assertSandboxFilesystemBrowseAllowed({
+                      input: { partialPath: input.cwd },
+                      scopes: liveSession.scopes,
+                      sandboxRoot: hostEnvironment.T3_SANDBOX_WORKSPACES_ROOT,
+                      homeDirectory: yield* HostProcess.HomeDirectory,
+                      path,
+                      fileSystem,
+                    });
+                    return yield* projectGitConfig.setConfig(
+                      input.projectId,
+                      input.cwd,
+                      input.config,
+                    );
+                  }),
                 [WS_METHODS.projectsEnsureScratch]: () =>
                   managedFolders.ensureScratchProject.pipe(
                     Effect.mapError(

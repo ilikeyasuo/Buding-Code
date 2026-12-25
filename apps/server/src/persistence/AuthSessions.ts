@@ -67,6 +67,7 @@ export type CreateAuthSessionInput = typeof CreateAuthSessionInput.Type;
 export const UpdateAuthSessionModelPolicyInput = Schema.Struct({
   sessionId: AuthSessionId,
   modelPolicy: Schema.NullOr(AuthModelPolicy),
+  now: Schema.DateTimeUtcFromString,
 });
 export type UpdateAuthSessionModelPolicyInput = typeof UpdateAuthSessionModelPolicyInput.Type;
 
@@ -429,12 +430,14 @@ export const make = Effect.gen(function* () {
   const updateModelPolicyRows = SqlSchema.findAll({
     Request: UpdateAuthSessionModelPolicyInput,
     Result: Schema.Struct({ sessionId: AuthSessionId }),
-    execute: ({ sessionId, modelPolicy }) =>
+    execute: ({ sessionId, modelPolicy, now }) =>
       sql`
         UPDATE auth_sessions
         SET model_policy_json = ${modelPolicy != null ? JSON.stringify(modelPolicy) : null}
         WHERE session_id = ${sessionId}
           AND revoked_at IS NULL
+          AND expires_at > ${now}
+          AND (max_session_expires_at IS NULL OR max_session_expires_at > ${now})
         RETURNING session_id AS "sessionId"
       `,
   });

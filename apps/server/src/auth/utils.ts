@@ -192,6 +192,40 @@ function isForwarded(request: HttpServerRequest.HttpServerRequest): boolean {
   );
 }
 
+function isLoopbackHostHeader(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return false;
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (trimmed.length === 0) return false;
+  try {
+    const parsed = new URL(`http://${trimmed}`);
+    const hostname = normalizeHostname(parsed.hostname);
+    return hostname === "localhost" || isLoopbackIpAddress(hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Allows the file-based sandbox admin bearer token only on unproxied loopback requests,
+ * or Docker bridge traffic from the host dialing the container's loopback-published port.
+ */
+export function isSandboxAdminRequestAllowed(
+  request: HttpServerRequest.HttpServerRequest,
+): boolean {
+  if (
+    isForwarded(request) ||
+    request.headers["cf-ray"] !== undefined ||
+    request.headers["cf-connecting-ip"] !== undefined ||
+    request.headers["x-real-ip"] !== undefined
+  ) {
+    return false;
+  }
+  const peer = readRemoteAddressFromSource(request.source);
+  if (peer === undefined || NodeNet.isIP(peer) === 0) return false;
+  if (isLoopbackIpAddress(peer)) return true;
+  return isPrivateNetworkHost(peer) && isLoopbackHostHeader(request.headers.host);
+}
+
 export function isDirectRouteRequest(request: HttpServerRequest.HttpServerRequest): boolean {
   // Cloudflare tunnels can look like loopback even with no forwarded address.
   if (request.headers["cf-ray"] !== undefined) return false;

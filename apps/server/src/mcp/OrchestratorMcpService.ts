@@ -3489,13 +3489,24 @@ const make = Effect.gen(function* () {
       if (callerAttribution !== null && !isRetryOfAcceptedDelegation) {
         let livePolicy = callerAttribution.modelPolicy;
         if (Option.isSome(sessions) && callerAttribution.sessionId !== undefined) {
-          const active = yield* sessions.value.listActive().pipe(Effect.orElseSucceed(() => null));
-          const match = active?.find(
-            (session) => session.sessionId === callerAttribution.sessionId,
-          );
-          if (match !== undefined) {
-            livePolicy = match.modelPolicy ?? null;
+          const active = yield* sessions.value
+            .listActive()
+            .pipe(
+              Effect.mapError(() =>
+                failure(
+                  "invalid_request",
+                  "Could not verify the active collaborator session for this delegated task.",
+                ),
+              ),
+            );
+          const match = active.find((session) => session.sessionId === callerAttribution.sessionId);
+          if (match === undefined) {
+            return yield* failure(
+              "invalid_request",
+              "The collaborator session that started this thread is no longer active.",
+            );
           }
+          livePolicy = match.modelPolicy ?? null;
         }
         if (livePolicy !== null) {
           yield* assertModelSelectionAllowed(target.modelSelection, providers, livePolicy).pipe(

@@ -57,7 +57,10 @@ interface HarnessState {
   cliVersion: string;
   cliCacheCalls: Array<SandboxCliCache.EnsureAntigravityLinuxBinaryInput>;
   displayNameCalls: Array<{ readonly sandboxId: SandboxId; readonly name: string }>;
+  readyCalls: Array<SandboxId>;
+  bridgeOrder: Array<string>;
   refreshCalls: Array<{ readonly sandboxId: SandboxId; readonly refreshModels: boolean }>;
+  failNextTunnel?: boolean;
   logoutCalls: Array<SandboxId>;
   pairingCalls: Array<{
     readonly sandboxId: SandboxId;
@@ -115,6 +118,8 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
     cliVersion: "1.6.4",
     cliCacheCalls: [],
     displayNameCalls: [],
+    readyCalls: [],
+    bridgeOrder: [],
     refreshCalls: [],
     logoutCalls: [],
     pairingCalls: [],
@@ -214,8 +219,12 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
     SandboxTunnelManager.SandboxTunnelManager,
     SandboxTunnelManager.SandboxTunnelManager.of({
       startQuickTunnel: (input) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
           state.startedTunnels.push(input);
+          if (state.failNextTunnel) {
+            state.failNextTunnel = false;
+            return Effect.fail(new Error("cloudflared failed") as never);
+          }
           const tunnel: SandboxTunnelManager.ActiveSandboxTunnel = {
             sandboxId: input.sandboxId,
             url: `https://sandbox-${nextTunnelIndex++}.trycloudflare.com`,
@@ -223,7 +232,7 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
             loopbackPort: input.loopbackPort,
           };
           state.tunnels.set(input.sandboxId, tunnel);
-          return tunnel;
+          return Effect.succeed(tunnel);
         }),
       stopTunnel: (sandboxId) =>
         Effect.sync(() => {
@@ -237,12 +246,19 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
   const adminBridgeLayer = Layer.succeed(
     SandboxAdminBridge.SandboxAdminBridge,
     SandboxAdminBridge.SandboxAdminBridge.of({
+      waitForReady: (endpoint) =>
+        Effect.sync(() => {
+          state.readyCalls.push(endpoint.sandboxId);
+          state.bridgeOrder.push("waitForReady");
+        }),
       setDisplayName: (endpoint, name) =>
         Effect.sync(() => {
+          state.bridgeOrder.push("setDisplayName");
           state.displayNameCalls.push({ sandboxId: endpoint.sandboxId, name });
         }),
       refreshProviders: (endpoint, opts) =>
         Effect.sync(() => {
+          state.bridgeOrder.push("refreshProviders");
           state.refreshCalls.push({
             sandboxId: endpoint.sandboxId,
             refreshModels: opts?.refreshModels === true,
@@ -329,7 +345,7 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
     const dir = path.join(stateDir, "sandboxes", sandboxId);
     return {
       root: dir,
-      adminToken: path.join(dir, "admin-token"),
+      adminToken: path.join(dir, "userdata", ".sandbox-admin-token"),
       userdata: path.join(dir, "userdata"),
       workspaces: path.join(dir, "workspaces"),
       toolchains: path.join(dir, "toolchains"),
@@ -337,7 +353,8 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
       token: path.join(
         dir,
         "userdata",
-        "gemini-home",
+        "home",
+        ".gemini",
         "antigravity-acp",
         "antigravity-oauth-token",
       ),
@@ -411,6 +428,11 @@ describe("SandboxManager", () => {
           toolchainsDir: paths.toolchains,
           cliCacheDir: harness.cliCacheMountDir,
         });
+        expect(harness.state.createdSpecs[0]!.env?.T3CODE_SANDBOX_ADMIN_TOKEN_FILE).toBe(
+          "/var/lib/t3-sandbox/userdata/.sandbox-admin-token",
+        );
+        expect(harness.state.createdSpecs[0]!.env?.T3CODE_DEV_AUTH_TOKEN).toBeUndefined();
+        expect(harness.state.bridgeOrder.slice(0, 2)).toEqual(["waitForReady", "setDisplayName"]);
         expect(harness.state.startedTunnels).toEqual([
           { sandboxId: created.id, loopbackPort: 44100 },
         ]);
@@ -773,5 +795,65 @@ describe("SandboxManager", () => {
       expect(yield* harness.fs.readFileString(survivorPaths.token)).toBe("host-token-fresh");
       expect((yield* harness.repository.getById(doomed.id))._tag).toBe("None");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "start and recreate persist running status with null tunnelUrl if tunnel startup fails, and createCollaboratorGrant rejects stopped sandboxes even with customHttpsUrl",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({ initialHostToken: "host-token-v1" });
+        const created = yield* harness.manager.create({ name: "Tunnel Flap Box" });
+        yield* harness.manager.stop(created.id);
+
+        harness.state.failNextTunnel = true;
+        const startExit = yield* harness.manager.start(created.id).pipe(Effect.exit);
+        expect(Exit.isFailure(startExit)).toBe(true);
+        const afterStartFail = yield* harness.repository.getById(created.id);
+        expect(afterStartFail._tag).toBe("Some");
+        if (afterStartFail._tag === "Some") {
+          expect(afterStartFail.value.status).toBe("running");
+          expect(afterStartFail.value.tunnelUrl).toBeNull();
+        }
+
+        harness.state.failNextTunnel = true;
+        const recreateExit = yield* harness.manager.recreate(created.id).pipe(Effect.exit);
+        expect(Exit.isFailure(recreateExit)).toBe(true);
+        const afterRecreateFail = yield* harness.repository.getById(created.id);
+        expect(afterRecreateFail._tag).toBe("Some");
+        if (afterRecreateFail._tag === "Some") {
+          expect(afterRecreateFail.value.status).toBe("running");
+          expect(afterRecreateFail.value.tunnelUrl).toBeNull();
+        }
+
+        // Wait-for-ready runs before display name & provider refresh on start.
+        harness.state.bridgeOrder.length = 0;
+        yield* harness.manager.start(created.id);
+        expect(harness.state.bridgeOrder).toEqual([
+          "waitForReady",
+          "setDisplayName",
+          "refreshProviders",
+        ]);
+
+        const custom = yield* harness.manager.create({
+          name: "Stopped Custom HTTPS",
+          customHttpsUrl: "https://stopped.example.com",
+        });
+        yield* harness.manager.stop(custom.id);
+        const stoppedGrantExit = yield* harness.manager
+          .createCollaboratorGrant({
+            sandboxId: custom.id,
+            modelPolicy: MODEL_POLICY,
+          })
+          .pipe(Effect.exit);
+        expect(Exit.isFailure(stoppedGrantExit)).toBe(true);
+        if (Exit.isFailure(stoppedGrantExit)) {
+          const failure = Cause.findErrorOption(stoppedGrantExit.cause);
+          expect(failure._tag).toBe("Some");
+          if (failure._tag === "Some") {
+            expect(isSandboxError(failure.value)).toBe(true);
+            expect(failure.value.reason).toBe("container_operation_failed");
+          }
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

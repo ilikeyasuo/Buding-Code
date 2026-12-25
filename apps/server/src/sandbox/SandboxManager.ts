@@ -195,15 +195,38 @@ const make = Effect.gen(function* () {
     const userdata = path.join(root, "userdata");
     return {
       root,
-      adminToken: path.join(root, "admin-token"),
+      adminToken: path.join(userdata, ".sandbox-admin-token"),
       userdata,
       workspaces: path.join(root, "workspaces"),
       toolchains: path.join(root, "toolchains"),
       settings: path.join(userdata, "settings.json"),
-      token: path.join(userdata, "gemini-home", "antigravity-acp", "antigravity-oauth-token"),
+      token: path.join(userdata, "home", ".gemini", "antigravity-acp", "antigravity-oauth-token"),
       providersAntigravity: path.join(userdata, "providers", "antigravity"),
     };
   };
+
+  const resolveImageBuildOptions = Effect.fnUntraced(function* () {
+    const candidateRoot = path.resolve(import.meta.dirname, "../../../..");
+    const dockerfilePath = path.join(candidateRoot, "infra", "sandbox", "Dockerfile");
+    const exists = yield* fs.exists(dockerfilePath).pipe(Effect.orElseSucceed(() => false));
+    return exists
+      ? { contextDir: candidateRoot, dockerfilePath: "infra/sandbox/Dockerfile" }
+      : undefined;
+  });
+
+  const waitForSandboxReady = Effect.fnUntraced(function* (
+    endpoint: SandboxAdminBridge.SandboxAdminEndpoint,
+  ) {
+    return yield* adminBridge.waitForReady(endpoint).pipe(
+      Effect.as(true),
+      Effect.catch((cause) =>
+        Effect.logWarning("Sandbox did not become ready before timeout.", {
+          sandboxId: endpoint.sandboxId,
+          cause,
+        }).pipe(Effect.as(false)),
+      ),
+    );
+  });
 
   const loadRecordOrFail = Effect.fnUntraced(function* (sandboxId: SandboxId) {
     yield* validateSandboxId(sandboxId);
@@ -632,7 +655,8 @@ const make = Effect.gen(function* () {
       });
     }
 
-    yield* docker.ensureImage().pipe(
+    const imageBuildOptions = yield* resolveImageBuildOptions();
+    yield* docker.ensureImage(imageBuildOptions).pipe(
       Effect.mapError(
         (cause) =>
           new SandboxError({
@@ -712,7 +736,8 @@ const make = Effect.gen(function* () {
             cliCacheDir: cliCache.cliCacheMountDir,
           },
           env: {
-            T3CODE_DEV_AUTH_TOKEN: adminToken,
+            T3CODE_SANDBOX_ADMIN_TOKEN_FILE:
+              DockerCliAdapter.SANDBOX_CONTAINER_PATHS.adminTokenFile,
             T3_SANDBOX_ID: sandboxId,
             T3_SANDBOX_NAME: input.name,
           },
@@ -738,20 +763,25 @@ const make = Effect.gen(function* () {
       tunnelStarted = tunnelUrl !== null;
 
       let lastError: string | null = null;
-      yield* adminBridge.setDisplayName({ sandboxId, loopbackPort, adminToken }, input.name).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("Could not push initial display name to sandbox.", {
-            sandboxId,
-            cause,
-          }).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                lastError = "Could not sync display name to sandbox yet.";
-              }),
+      const endpoint = { sandboxId, loopbackPort, adminToken };
+      if (!(yield* waitForSandboxReady(endpoint))) {
+        lastError = "Sandbox server did not become ready in time.";
+      } else {
+        yield* adminBridge.setDisplayName(endpoint, input.name).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not push initial display name to sandbox.", {
+              sandboxId,
+              cause,
+            }).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  lastError = "Could not sync display name to sandbox yet.";
+                }),
+              ),
             ),
           ),
-        ),
-      );
+        );
+      }
 
       const timestamp = yield* nowIso();
       const record: SandboxRecord = {
@@ -875,11 +905,32 @@ const make = Effect.gen(function* () {
       ),
     );
 
-    const tunnelUrl = yield* startTunnelIfNeeded(record);
+    const tunnelUrl = yield* startTunnelIfNeeded(record).pipe(
+      Effect.tapError((tunnelError) =>
+        nowIso().pipe(
+          Effect.flatMap((timestamp) =>
+            persistRecord({
+              ...record,
+              status: "running",
+              tunnelUrl: null,
+              authSyncStatus: authSync.authSyncStatus,
+              authSyncedAt: authSync.authSyncedAt,
+              lastError: tunnelError.detail,
+              updatedAt: timestamp,
+            }).pipe(Effect.ignore),
+          ),
+        ),
+      ),
+    );
     const endpoint = yield* adminEndpointFor(record);
-    yield* adminBridge.setDisplayName(endpoint, record.name).pipe(Effect.ignore);
-    if (authSync.authSyncStatus === "synced") {
-      yield* adminBridge.refreshProviders(endpoint).pipe(Effect.ignore);
+    let lastError: string | null = null;
+    if (!(yield* waitForSandboxReady(endpoint))) {
+      lastError = "Sandbox server did not become ready in time.";
+    } else {
+      yield* adminBridge.setDisplayName(endpoint, record.name).pipe(Effect.ignore);
+      if (authSync.authSyncStatus === "synced") {
+        yield* adminBridge.refreshProviders(endpoint).pipe(Effect.ignore);
+      }
     }
 
     const updated: SandboxRecord = {
@@ -888,7 +939,7 @@ const make = Effect.gen(function* () {
       tunnelUrl,
       authSyncStatus: authSync.authSyncStatus,
       authSyncedAt: authSync.authSyncedAt,
-      lastError: null,
+      lastError,
       updatedAt: yield* nowIso(),
     };
     yield* persistRecord(updated);
@@ -999,7 +1050,7 @@ const make = Effect.gen(function* () {
           cliCacheDir: cliCache.cliCacheMountDir,
         },
         env: {
-          T3CODE_DEV_AUTH_TOKEN: adminToken,
+          T3CODE_SANDBOX_ADMIN_TOKEN_FILE: DockerCliAdapter.SANDBOX_CONTAINER_PATHS.adminTokenFile,
           T3_SANDBOX_ID: record.id,
           T3_SANDBOX_NAME: record.name,
         },
@@ -1015,11 +1066,34 @@ const make = Effect.gen(function* () {
         ),
       );
 
-    const tunnelUrl = yield* startTunnelIfNeeded(record);
+    const tunnelUrl = yield* startTunnelIfNeeded(record).pipe(
+      Effect.tapError((tunnelError) =>
+        nowIso().pipe(
+          Effect.flatMap((timestamp) =>
+            persistRecord({
+              ...record,
+              status: "running",
+              tunnelUrl: null,
+              authSyncStatus: authSync.authSyncStatus,
+              authSyncedAt: authSync.authSyncedAt,
+              cliVersion: cliResult.version,
+              cliSyncedAt: timestamp,
+              lastError: tunnelError.detail,
+              updatedAt: timestamp,
+            }).pipe(Effect.ignore),
+          ),
+        ),
+      ),
+    );
     const endpoint = { sandboxId: record.id, loopbackPort: record.loopbackPort, adminToken };
-    yield* adminBridge.setDisplayName(endpoint, record.name).pipe(Effect.ignore);
-    if (authSync.authSyncStatus === "synced") {
-      yield* adminBridge.refreshProviders(endpoint).pipe(Effect.ignore);
+    let lastError: string | null = null;
+    if (!(yield* waitForSandboxReady(endpoint))) {
+      lastError = "Sandbox server did not become ready in time.";
+    } else {
+      yield* adminBridge.setDisplayName(endpoint, record.name).pipe(Effect.ignore);
+      if (authSync.authSyncStatus === "synced") {
+        yield* adminBridge.refreshProviders(endpoint).pipe(Effect.ignore);
+      }
     }
 
     const timestamp = yield* nowIso();
@@ -1031,7 +1105,7 @@ const make = Effect.gen(function* () {
       authSyncedAt: authSync.authSyncedAt,
       cliVersion: cliResult.version,
       cliSyncedAt: timestamp,
-      lastError: null,
+      lastError,
       updatedAt: timestamp,
     };
     yield* persistRecord(updated);
@@ -1238,6 +1312,12 @@ const make = Effect.gen(function* () {
     }
 
     const record = yield* loadRecordOrFail(input.sandboxId);
+    if (record.status !== "running") {
+      return yield* new SandboxError({
+        reason: "container_operation_failed",
+        detail: "Sandbox must be running before creating a collaborator pairing link.",
+      });
+    }
     const activeTunnel = yield* tunnelManager.getTunnel(record.id);
     const publicUrl = record.customHttpsUrl ?? activeTunnel?.url ?? record.tunnelUrl;
     if (!publicUrl) {

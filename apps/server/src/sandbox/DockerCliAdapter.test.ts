@@ -156,6 +156,11 @@ describe("DockerCliAdapter", () => {
         expect(envArgs).toContain("AGY_ACP_FORCE_FILE_STORAGE=1");
         expect(envArgs).toContain("AGY_CLI_DISABLE_AUTO_UPDATE=true");
         expect(envArgs).toContain("SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0");
+        expect(envArgs).toContain("HOME=/var/lib/t3-sandbox/userdata/home");
+        expect(envArgs).toContain("T3CODE_HOME=/var/lib/t3-sandbox");
+        expect(envArgs).toContain("T3CODE_HOST=0.0.0.0");
+        expect(envArgs).toContain("T3CODE_PORT=3773");
+        expect(envArgs).toContain("T3CODE_NO_BROWSER=1");
         expect(envArgs).toContain("MISE_DATA_DIR=/var/lib/t3-sandbox/toolchains");
         expect(envArgs).toContain("T3_SANDBOX_WORKSPACES_ROOT=/workspaces");
         expect(envArgs).toContain("HTTP_PROXY=http://127.0.0.1:7890");
@@ -269,6 +274,62 @@ describe("DockerCliAdapter", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("rejects dangling symlink targeting ~/.ssh and symlink loops", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempRoot = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-docker-dangling-symlink-" }),
+      );
+      const fakeHome = path.join(tempRoot, "home");
+      const fakeSsh = path.join(fakeHome, ".ssh");
+      const danglingToSsh = path.join(tempRoot, "dangling-ssh");
+      const loopA = path.join(tempRoot, "loop-a");
+      const loopB = path.join(tempRoot, "loop-b");
+      yield* fs.makeDirectory(fakeSsh, { recursive: true });
+      yield* fs.symlink(path.join(fakeSsh, "new-dir"), danglingToSsh);
+      yield* fs.symlink(loopB, loopA);
+      yield* fs.symlink(loopA, loopB);
+
+      const { adapter, commands } = yield* makeAdapter({
+        homeDir: fakeHome,
+        onCommand: () => makeHandle({ stdout: "should-not-run\n" }),
+      });
+      const safeRoot = path.join(tempRoot, "safe");
+
+      const danglingExit = yield* adapter
+        .createAndStartContainer({
+          sandboxId: "sb-dangling",
+          containerName: "t3-sandbox-sb-dangling",
+          loopbackPort: 43127,
+          mounts: {
+            userdataDir: path.join(safeRoot, "userdata"),
+            workspacesDir: danglingToSsh,
+            toolchainsDir: path.join(safeRoot, "toolchains"),
+            cliCacheDir: path.join(safeRoot, "cli-cache"),
+          },
+        })
+        .pipe(Effect.exit);
+      expect(Exit.isFailure(danglingExit)).toBe(true);
+
+      const loopExit = yield* adapter
+        .createAndStartContainer({
+          sandboxId: "sb-loop",
+          containerName: "t3-sandbox-sb-loop",
+          loopbackPort: 43128,
+          mounts: {
+            userdataDir: path.join(safeRoot, "userdata"),
+            workspacesDir: loopA,
+            toolchainsDir: path.join(safeRoot, "toolchains"),
+            cliCacheDir: path.join(safeRoot, "cli-cache"),
+          },
+        })
+        .pipe(Effect.exit);
+      expect(Exit.isFailure(loopExit)).toBe(true);
+      expect(commands).toHaveLength(0);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("rejects invalid loopback ports", () =>
     Effect.gen(function* () {
       const { adapter, commands } = yield* makeAdapter({
@@ -331,7 +392,8 @@ describe("DockerCliAdapter", () => {
         { command: "docker", args: ["image", "inspect", "t3-sandbox:test"] },
       ]);
 
-      const dockerfileDir = path.resolve("infra/sandbox");
+      const contextDir = path.resolve(".");
+      const dockerfilePath = path.join(contextDir, "infra", "sandbox", "Dockerfile");
       const missing = yield* makeAdapter({
         onCommand: (cmd) =>
           cmd.args[0] === "image"
@@ -339,11 +401,18 @@ describe("DockerCliAdapter", () => {
             : makeHandle({ exitCode: 0 }),
       });
       expect(
-        yield* missing.adapter.ensureImage({ image: "t3-sandbox:test", dockerfileDir }),
+        yield* missing.adapter.ensureImage({
+          image: "t3-sandbox:test",
+          contextDir,
+          dockerfilePath: "infra/sandbox/Dockerfile",
+        }),
       ).toEqual({ image: "t3-sandbox:test", built: true });
       expect(missing.commands).toEqual([
         { command: "docker", args: ["image", "inspect", "t3-sandbox:test"] },
-        { command: "docker", args: ["build", "-t", "t3-sandbox:test", dockerfileDir] },
+        {
+          command: "docker",
+          args: ["build", "-t", "t3-sandbox:test", "-f", dockerfilePath, contextDir],
+        },
       ]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );

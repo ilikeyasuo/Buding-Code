@@ -276,6 +276,43 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     }),
   );
 
+  it.effect("reads T3CODE_SANDBOX_ADMIN_TOKEN_FILE without requiring devUrl", () =>
+    Effect.gen(function* () {
+      const { join } = yield* Path.Path;
+      const baseDir = join(NodeOS.tmpdir(), "t3-cli-config-sandbox-admin");
+      const tokenFile = "/var/lib/t3-sandbox/userdata/.sandbox-admin-token";
+      const resolved = yield* resolveServerConfig(
+        {
+          mode: Option.some("web" as const),
+          port: Option.some(3773),
+          host: Option.some("0.0.0.0"),
+          baseDir: Option.some(baseDir),
+          cwd: Option.none<string>(),
+          devUrl: Option.none<URL>(),
+          noBrowser: Option.some(true),
+          bootstrapFd: Option.none<number>(),
+          autoBootstrapProjectFromCwd: Option.none<boolean>(),
+          logWebSocketEvents: Option.none<boolean>(),
+          tailscaleServeEnabled: Option.none<boolean>(),
+          tailscaleServePort: Option.none<number>(),
+          lan: Option.none<boolean>(),
+        },
+        Option.none(),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({ env: { T3CODE_SANDBOX_ADMIN_TOKEN_FILE: tokenFile } }),
+            ),
+            NetService.layer,
+          ),
+        ),
+      );
+      expect(resolved.sandboxAdminTokenFile).toBe(tokenFile);
+      expect(resolved.devAuthToken).toBeUndefined();
+    }),
+  );
+
   it.effect("applies flag then env precedence over bootstrap envelope values", () =>
     Effect.gen(function* () {
       const { join } = yield* Path.Path;

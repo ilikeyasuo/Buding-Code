@@ -17798,6 +17798,7 @@
   "fa455950714f5a53": "Allow terminal access",
   "f76e011cafb1337e": "Off by default. Lets this collaborator open shell terminals in the sandbox.",
   "3eaeadb679e8abe9": "Share this pairing link",
+  "af4548bad782aaed": ["Link expires ", { "i": 1, "v": "v" }],
   "1517c7223c6aef6e": "Active collaborator sessions",
   "142ff6d8f1eb354e": "No active collaborator sessions for this sandbox.",
   "89e4f55f2e81f88a": [{ "i": 1, "v": "v" }, " tokens"],

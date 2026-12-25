@@ -24,8 +24,11 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
+import * as CallerModelPolicyGuard from "../auth/modelPolicyGuard.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { SharedLinkTurnAttribution } from "../usage/SharedLinkTurnAttribution.ts";
 import type { OrchestratorV2Error } from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { forkInheritedRunOrdinals, ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
@@ -84,6 +87,8 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const fileSystem = yield* FileSystem.FileSystem;
+  const sharedLinkAttribution = yield* SharedLinkTurnAttribution;
+  const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
 
   const complete = (input: {
     readonly threadId: ThreadId;
@@ -213,6 +218,23 @@ const make = Effect.gen(function* () {
           message: "This thread has no messages to title yet.",
         };
       }
+      const attribution = yield* sharedLinkAttribution.getThreadAttribution(input.threadId);
+      let callerPolicy: typeof CallerModelPolicyGuard.CallerModelPolicy.Service = null;
+      if (attribution !== null) {
+        if (Option.isSome(sessions) && attribution.sessionId !== undefined) {
+          const active = yield* sessions.value.listActive().pipe(Effect.orElseSucceed(() => null));
+          const match = active?.find((session) => session.sessionId === attribution.sessionId);
+          if (match === undefined) {
+            return { status: "unchanged" as const };
+          }
+          callerPolicy = match.modelPolicy ?? null;
+        } else {
+          callerPolicy = attribution.modelPolicy;
+        }
+        if (callerPolicy !== null && callerPolicy.allowedModels.length === 0) {
+          return { status: "unchanged" as const };
+        }
+      }
       const settings = resolveProjectSettings(
         yield* serverSettings.getSettings,
         projection.thread.projectId,
@@ -222,17 +244,33 @@ const make = Effect.gen(function* () {
       const worktreeExists =
         worktreePath !== null &&
         (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)));
-      const result = yield* textGeneration.generateThreadTitle({
-        cwd: worktreeExists ? worktreePath : project.value.workspaceRoot,
-        message: context.message,
-        projectTitle: project.value.title,
-        attachments: context.attachments,
-        ...(input.kind.type === "regenerate" ? { previousTitle: projection.thread.title } : {}),
-        ...(inherited === undefined ? {} : { forkSource: inherited }),
-        instructions: settings.threadTitleInstructions,
-        modelSelection: settings.textGenerationModelSelection,
-        projectId: projection.thread.projectId,
-      });
+      const generated = yield* textGeneration
+        .generateThreadTitle({
+          cwd: worktreeExists ? worktreePath : project.value.workspaceRoot,
+          message: context.message,
+          projectTitle: project.value.title,
+          attachments: context.attachments,
+          ...(input.kind.type === "regenerate" ? { previousTitle: projection.thread.title } : {}),
+          ...(inherited === undefined ? {} : { forkSource: inherited }),
+          instructions: settings.threadTitleInstructions,
+          modelSelection: settings.textGenerationModelSelection,
+          projectId: projection.thread.projectId,
+        })
+        .pipe(
+          Effect.provideService(CallerModelPolicyGuard.CallerModelPolicy, callerPolicy),
+          Effect.map((value) => ({ _tag: "generated" as const, value })),
+          Effect.catchIf(
+            (error) =>
+              callerPolicy !== null &&
+              isTextGenerationError(error) &&
+              /model policy/i.test(error.detail),
+            () => Effect.succeed({ _tag: "skipped" as const }),
+          ),
+        );
+      if (generated._tag === "skipped") {
+        return { status: "unchanged" as const };
+      }
+      const result = generated.value;
       const generatedTitle = result.title.trim();
       return generatedTitle === "New thread" ||
         (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())

@@ -15,6 +15,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import type { SandboxId } from "@t3tools/contracts/sandbox";
 import type { UsageSummary, UsageSummaryInput } from "@t3tools/contracts/usage";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -32,9 +33,16 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 
 const ADMIN_BRIDGE_TIMEOUT = Duration.seconds(15);
+const READINESS_DEFAULT_TIMEOUT_MS = 15_000;
+const READINESS_DEFAULT_POLL_INTERVAL_MS = 200;
+const READINESS_MAX_POLL_INTERVAL_MS = 1_000;
+const READINESS_PROBE_TIMEOUT = Duration.seconds(2);
+const READINESS_PATH = "/.well-known/t3/environment";
 const DEFAULT_ANTIGRAVITY_INSTANCE_ID = ProviderInstanceId.make("antigravity");
 const ANTIGRAVITY_DRIVER_KIND = ProviderDriverKind.make("antigravity");
 const REUSABLE_DEV_SESSION_PREFIX = "dev-auth-";
+const SANDBOX_ADMIN_SESSION_PREFIX = "sandbox-admin-";
+const SANDBOX_ADMIN_SUBJECT = "sandbox-admin";
 const COLLABORATOR_SUBJECT = "collaborator";
 const DESKTOP_BOOTSTRAP_SUBJECT = "desktop-bootstrap";
 
@@ -100,9 +108,18 @@ export interface CreateSandboxCollaboratorPairingInput {
   readonly maxSessionExpiresAt: DateTime.Utc;
 }
 
+export interface WaitForSandboxReadyOptions {
+  readonly timeoutMs?: number;
+  readonly pollIntervalMs?: number;
+}
+
 export class SandboxAdminBridge extends Context.Service<
   SandboxAdminBridge,
   {
+    readonly waitForReady: (
+      endpoint: Pick<SandboxAdminEndpoint, "sandboxId" | "loopbackPort">,
+      options?: WaitForSandboxReadyOptions,
+    ) => Effect.Effect<void, SandboxAdminBridgeError>;
     readonly setDisplayName: (
       endpoint: SandboxAdminEndpoint,
       name: string,
@@ -169,7 +186,9 @@ function buildLoopbackWsUrl(loopbackPort: number): string {
 function isCollaboratorSession(session: AuthClientSession): boolean {
   if (session.current) return false;
   if (session.subject === DESKTOP_BOOTSTRAP_SUBJECT) return false;
+  if (session.subject === SANDBOX_ADMIN_SUBJECT) return false;
   if (session.sessionId.startsWith(REUSABLE_DEV_SESSION_PREFIX)) return false;
+  if (session.sessionId.startsWith(SANDBOX_ADMIN_SESSION_PREFIX)) return false;
   return (
     session.subject === COLLABORATOR_SUBJECT ||
     session.modelPolicy !== undefined ||
@@ -274,6 +293,50 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
+
+  const waitForReady = Effect.fn("SandboxAdminBridge.waitForReady")(function* (
+    endpoint: Pick<SandboxAdminEndpoint, "sandboxId" | "loopbackPort">,
+    options?: WaitForSandboxReadyOptions,
+  ) {
+    if (
+      !Number.isInteger(endpoint.loopbackPort) ||
+      endpoint.loopbackPort < 1 ||
+      endpoint.loopbackPort > 65_535
+    ) {
+      return yield* new SandboxAdminBridgeError({
+        sandboxId: endpoint.sandboxId,
+        operation: "waitForReady",
+      });
+    }
+    const timeoutMs = Math.max(0, options?.timeoutMs ?? READINESS_DEFAULT_TIMEOUT_MS);
+    const initialDelayMs = Math.max(
+      1,
+      options?.pollIntervalMs ?? READINESS_DEFAULT_POLL_INTERVAL_MS,
+    );
+    const deadlineMs = (yield* Clock.currentTimeMillis) + timeoutMs;
+    const url = `http://127.0.0.1:${endpoint.loopbackPort}${READINESS_PATH}`;
+    let delayMs = initialDelayMs;
+    while (true) {
+      const ready = yield* Effect.scoped(
+        httpClient.execute(HttpClientRequest.get(url)).pipe(
+          Effect.map((response) => response.status >= 200 && response.status < 300),
+          Effect.timeout(READINESS_PROBE_TIMEOUT),
+          Effect.orElseSucceed(() => false),
+        ),
+      );
+      if (ready) return;
+      const remainingMs = deadlineMs - (yield* Clock.currentTimeMillis);
+      if (remainingMs <= 0) {
+        return yield* new SandboxAdminBridgeError({
+          sandboxId: endpoint.sandboxId,
+          operation: "waitForReady",
+          detail: "request timed out",
+        });
+      }
+      yield* Effect.sleep(Duration.millis(Math.min(delayMs, remainingMs)));
+      delayMs = Math.min(delayMs * 2, READINESS_MAX_POLL_INTERVAL_MS);
+    }
+  });
 
   const setDisplayName = Effect.fn("SandboxAdminBridge.setDisplayName")(function* (
     endpoint: SandboxAdminEndpoint,
@@ -415,6 +478,7 @@ const make = Effect.gen(function* () {
   });
 
   return SandboxAdminBridge.of({
+    waitForReady,
     setDisplayName,
     refreshProviders,
     logoutAntigravity,

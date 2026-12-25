@@ -111,9 +111,9 @@ function buildSshWrapperScript(withPassphrase: boolean): string {
     ? `export SSH_ASKPASS="$DIR/${SSH_ASKPASS_SCRIPT}"
 export SSH_ASKPASS_REQUIRE=force
 export DISPLAY="\${DISPLAY:-:0}"
-exec ssh -i "$DIR/${SSH_KEY_FILE}" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$DIR/known_hosts" "$@"
+exec ssh -i "$DIR/${SSH_KEY_FILE}" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$DIR/known_hosts" "$@"
 `
-    : `exec ssh -i "$DIR/${SSH_KEY_FILE}" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$DIR/known_hosts" -o BatchMode=yes "$@"
+    : `exec ssh -i "$DIR/${SSH_KEY_FILE}" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$DIR/known_hosts" -o BatchMode=yes "$@"
 `;
   return `#!/bin/sh
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

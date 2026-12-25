@@ -6,6 +6,7 @@ import {
   keysFromModelPolicy,
 } from "@t3tools/client-runtime/sandbox";
 import { mergeSharedLinkUsage } from "@t3tools/client-runtime/usage/shared-link-usage";
+import { resolveUsageWindow } from "@t3tools/client-runtime/usage/usage-window-presets";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -19,8 +20,8 @@ import type {
   SandboxSummary,
 } from "@t3tools/contracts/sandbox";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { UsageDay } from "@t3tools/contracts/usage";
 import { formatTokens } from "@t3tools/shared/usageFormat";
+import * as DateTime from "effect/DateTime";
 import { CheckIcon, CopyIcon, Link2Icon, PencilIcon, Trash2Icon } from "lucide-react";
 import { T, Var, useGT, useMessages } from "gt-react";
 import { useId, useState } from "react";
@@ -53,16 +54,11 @@ const EXPIRY_OPTIONS = [
   { value: "168", hours: 168 },
 ] as const;
 
-function buildUsageQueryWindow() {
-  const now = new Date();
-  const since = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-  const toDay = (date: Date) => UsageDay.make(date.toISOString().slice(0, 10));
-  return {
-    sinceDay: toDay(since),
-    untilDay: toDay(now),
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-    resolution: "day" as const,
-  };
+function formatGrantExpiry(value: DateTime.Utc): string {
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(DateTime.toDate(value));
 }
 
 function modelCheckboxId(prefix: string, scope: string, key: string): string {
@@ -128,7 +124,7 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
   const sessions: readonly AuthClientSession[] =
     sessionsResult._tag === "Success" ? sessionsResult.value : [];
 
-  const [usageWindow] = useState(buildUsageQueryWindow);
+  const [usageWindow] = useState(() => resolveUsageWindow("90d"));
   const selectedEnvironmentIds: ReadonlySet<EnvironmentId> = new Set([props.environmentId]);
   const usage = useUsage(usageWindow, selectedEnvironmentIds);
   const sharedUsageByLink = new Map(
@@ -507,9 +503,16 @@ export function SandboxCollaboratorDialogView(props: {
 
               {createdGrant ? (
                 <div className="flex flex-col gap-2 rounded-md border bg-muted/30 p-3">
-                  <span className="font-medium text-xs">
-                    <T>Share this pairing link</T>
-                  </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-xs">
+                      <T>Share this pairing link</T>
+                    </span>
+                    <span className="text-muted-foreground text-xs">
+                      <T>
+                        Link expires <Var>{formatGrantExpiry(createdGrant.expiresAt)}</Var>
+                      </T>
+                    </span>
+                  </div>
                   <div className="flex items-center gap-2">
                     <code
                       dir="ltr"

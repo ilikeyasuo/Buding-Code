@@ -11,6 +11,7 @@ import { assert, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -29,7 +30,12 @@ import * as PairingGrantStore from "./PairingGrantStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
 const layerServerConfig = (
-  overrides?: Partial<Pick<ServerConfig.ServerConfig["Service"], "desktopBootstrapToken">>,
+  overrides?: Partial<
+    Pick<
+      ServerConfig.ServerConfig["Service"],
+      "desktopBootstrapToken" | "sandboxAdminTokenFile" | "mode" | "devUrl"
+    >
+  >,
 ) =>
   Layer.effect(
     ServerConfig.ServerConfig,
@@ -49,7 +55,12 @@ const layerServerConfig = (
   );
 
 const layerEnvironmentAuth = (
-  overrides?: Partial<Pick<ServerConfig.ServerConfig["Service"], "desktopBootstrapToken">>,
+  overrides?: Partial<
+    Pick<
+      ServerConfig.ServerConfig["Service"],
+      "desktopBootstrapToken" | "sandboxAdminTokenFile" | "mode" | "devUrl"
+    >
+  >,
   policy?: ManagedPolicyDocument,
 ) =>
   EnvironmentAuth.layer.pipe(
@@ -428,6 +439,104 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           Effect.scoped,
           Effect.provide(Layer.merge(layerEnvironmentAuth(), TestClock.layer())),
         ),
+    );
+
+    it.effect(
+      "accepts file-based sandbox admin token only via unproxied Bearer loopback/bridge requests without devUrl",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sandbox-auth-http-" });
+          const token = "sandbox-admin-http-bootstrap-token-0123456789abcdef";
+          const tokenFile = `${dir}/.sandbox-admin-token`;
+          yield* fs.writeFileString(tokenFile, token, { mode: 0o600 });
+
+          yield* Effect.gen(function* () {
+            const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+            const loopback = yield* serverAuth.authenticateHttpRequest({
+              cookies: {},
+              headers: { authorization: `Bearer ${token}`, host: "127.0.0.1:3773" },
+              source: { remoteAddress: "127.0.0.1" },
+            } as never);
+            expect(loopback.subject).toBe("sandbox-admin");
+
+            const bridge = yield* serverAuth.authenticateHttpRequest({
+              cookies: {},
+              headers: { authorization: `Bearer ${token}`, host: "127.0.0.1:45123" },
+              source: { remoteAddress: "172.17.0.1" },
+            } as never);
+            expect(bridge.subject).toBe("sandbox-admin");
+
+            for (const rejected of [
+              {
+                cookies: {},
+                headers: {
+                  authorization: `Bearer ${token}`,
+                  host: "127.0.0.1:3773",
+                  "x-forwarded-for": "203.0.113.10",
+                },
+                source: { remoteAddress: "127.0.0.1" },
+              },
+              {
+                cookies: {},
+                headers: {
+                  authorization: `Bearer ${token}`,
+                  host: "sandbox.trycloudflare.com",
+                  "cf-ray": "abc-SJC",
+                },
+                source: { remoteAddress: "172.17.0.1" },
+              },
+              {
+                cookies: {},
+                headers: { authorization: `Bearer ${token}`, host: "sandbox.example.com" },
+                source: { remoteAddress: "172.17.0.1" },
+              },
+              {
+                cookies: {},
+                headers: { authorization: `Bearer ${token}`, host: "127.0.0.1:3773" },
+                source: { remoteAddress: "203.0.113.10" },
+              },
+            ]) {
+              const err = yield* serverAuth
+                .authenticateHttpRequest(rejected as never)
+                .pipe(Effect.flip);
+              expect(err._tag).toBe("ServerAuthInvalidCredentialError");
+            }
+          }).pipe(
+            Effect.provide(
+              layerEnvironmentAuth({
+                mode: "web",
+                devUrl: undefined,
+                sandboxAdminTokenFile: tokenFile,
+              }),
+            ),
+          );
+        }),
+    );
+
+    it.effect("excludes pairing links whose maxSessionExpiresAt has elapsed from listActive", () =>
+      Effect.gen(function* () {
+        const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const now = yield* DateTime.now;
+        const expiringLink = yield* environmentAuth.createCollaboratorPairingLink({
+          ttl: Duration.hours(1),
+          modelPolicy: { allowedModels: [] },
+          maxSessionExpiresAt: DateTime.toUtc(DateTime.add(now, { seconds: 30 })),
+        });
+        const liveLink = yield* environmentAuth.createCollaboratorPairingLink({
+          ttl: Duration.hours(1),
+          modelPolicy: { allowedModels: [] },
+          maxSessionExpiresAt: DateTime.toUtc(DateTime.add(now, { hours: 2 })),
+        });
+
+        yield* TestClock.adjust(Duration.seconds(31));
+        const activeIds = (yield* environmentAuth.listPairingLinks()).map((link) => link.id);
+        expect(activeIds).not.toContain(expiringLink.id);
+        expect(activeIds).toContain(liveLink.id);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.merge(layerEnvironmentAuth(), TestClock.layer())),
+      ),
     );
   },
 );

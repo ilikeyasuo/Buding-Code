@@ -38,6 +38,12 @@ import {
   resolveReusableDevAuth,
 } from "./ReusableDevAuth.ts";
 import {
+  SANDBOX_ADMIN_SESSION_EXPIRES_AT,
+  SANDBOX_ADMIN_SESSION_PREFIX,
+  SANDBOX_ADMIN_SUBJECT,
+  resolveSandboxAdminAuth,
+} from "./SandboxAdminAuth.ts";
+import {
   base64UrlDecodeUtf8,
   base64UrlEncode,
   resolveLegacySessionCookieName,
@@ -659,6 +665,31 @@ const make = Effect.gen(function* () {
         ),
       );
   }
+  const sandboxAdmin = resolveSandboxAdminAuth(serverConfig);
+  if (sandboxAdmin) {
+    yield* authSessions
+      .createIfAbsent({
+        sessionId: sandboxAdmin.sessionId,
+        subject: SANDBOX_ADMIN_SUBJECT,
+        scopes: AuthAdministrativeClientScopes,
+        method: "bearer-access-token",
+        client: {
+          label: "Sandbox admin bridge",
+          ipAddress: null,
+          userAgent: null,
+          deviceType: "bot",
+          os: null,
+          browser: null,
+        },
+        issuedAt: yield* DateTime.now,
+        expiresAt: SANDBOX_ADMIN_SESSION_EXPIRES_AT,
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) => new SessionCredentialIssueError({ sessionId: sandboxAdmin.sessionId, cause }),
+        ),
+      );
+  }
 
   const emitUpsert = (clientSession: AuthClientSession) =>
     PubSub.publish(changesPubSub, {
@@ -947,6 +978,43 @@ const make = Effect.gen(function* () {
           scopes: row.value.scopes,
         } satisfies VerifiedSession;
       }
+      if (sandboxAdmin?.matches(token)) {
+        const row = yield* authSessions.getById({ sessionId: sandboxAdmin.sessionId }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new SessionCredentialVerificationError({
+                sessionId: sandboxAdmin.sessionId,
+                cause,
+              }),
+          ),
+        );
+        if (Option.isNone(row)) {
+          return yield* new UnknownSessionTokenError({ sessionId: sandboxAdmin.sessionId });
+        }
+        if (row.value.revokedAt !== null) {
+          return yield* new SessionTokenRevokedError({
+            sessionId: sandboxAdmin.sessionId,
+            revokedAt: row.value.revokedAt,
+          });
+        }
+        const observedAt = yield* DateTime.now;
+        if (row.value.expiresAt.epochMilliseconds <= observedAt.epochMilliseconds) {
+          return yield* new SessionTokenExpiredError({
+            sessionId: sandboxAdmin.sessionId,
+            expiresAt: row.value.expiresAt,
+            observedAt,
+          });
+        }
+        return {
+          sessionId: row.value.sessionId,
+          token,
+          method: row.value.method,
+          client: toClientMetadata(row.value.client),
+          expiresAt: row.value.expiresAt,
+          subject: row.value.subject,
+          scopes: row.value.scopes,
+        } satisfies VerifiedSession;
+      }
       const [encodedPayload, signature, extra] = token.split(".");
       if (!encodedPayload || !signature || extra !== undefined) {
         return yield* new MalformedSessionTokenError({});
@@ -1139,8 +1207,9 @@ const make = Effect.gen(function* () {
   const updateModelPolicy: SessionStore["Service"]["updateModelPolicy"] = Effect.fn(
     "SessionStore.updateModelPolicy",
   )(function* (sessionId, modelPolicy) {
+    const now = yield* DateTime.now;
     const updated = yield* authSessions
-      .updateModelPolicy({ sessionId, modelPolicy })
+      .updateModelPolicy({ sessionId, modelPolicy, now })
       .pipe(Effect.mapError((cause) => new SessionPolicyUpdateError({ sessionId, cause })));
     if (updated) {
       yield* PubSub.publish(changesPubSub, {
@@ -1314,6 +1383,12 @@ const make = Effect.gen(function* () {
       Effect.mapError((cause) => new InvalidWebSocketTokenPayloadError({ cause })),
     );
     if (claims.sid.startsWith(REUSABLE_DEV_SESSION_PREFIX) && claims.sid !== devAuth?.sessionId) {
+      return yield* new UnknownWebSocketSessionError({ sessionId: claims.sid });
+    }
+    if (
+      claims.sid.startsWith(SANDBOX_ADMIN_SESSION_PREFIX) &&
+      claims.sid !== sandboxAdmin?.sessionId
+    ) {
       return yield* new UnknownWebSocketSessionError({ sessionId: claims.sid });
     }
 
