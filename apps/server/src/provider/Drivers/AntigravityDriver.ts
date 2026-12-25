@@ -1,6 +1,6 @@
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
-import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { type ProviderInstallState, ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -25,6 +25,7 @@ import {
   resolveSelfInvocation,
 } from "@t3tools/shared/nodeRuntime";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -32,9 +33,11 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -374,6 +377,46 @@ function refreshFailureDetail(cause: unknown) {
     : REFRESH_FAILED;
 }
 
+export type AntigravitySyncEvent =
+  | {
+      readonly _tag: "SignedIn";
+      readonly instanceId: ProviderInstanceId;
+      readonly tokenPath: string;
+      readonly profileDirectory: string;
+    }
+  | {
+      readonly _tag: "SignedOut";
+      readonly instanceId: ProviderInstanceId;
+      readonly profileDirectory: string;
+    }
+  | {
+      readonly _tag: "CliVersionChanged";
+      readonly instanceId: ProviderInstanceId;
+      readonly version: string;
+    };
+
+export class AntigravitySyncEvents extends Context.Service<
+  AntigravitySyncEvents,
+  {
+    readonly publish: (event: AntigravitySyncEvent) => Effect.Effect<void>;
+    readonly changes: Stream.Stream<AntigravitySyncEvent>;
+  }
+>()("t3/provider/Drivers/AntigravityDriver/AntigravitySyncEvents") {
+  static readonly layer = Layer.effect(
+    AntigravitySyncEvents,
+    Effect.gen(function* () {
+      const pubsub = yield* PubSub.unbounded<AntigravitySyncEvent>();
+      const publish = Effect.fn("AntigravitySyncEvents.publish")((event: AntigravitySyncEvent) =>
+        PubSub.publish(pubsub, event).pipe(Effect.asVoid),
+      );
+      return AntigravitySyncEvents.of({
+        publish,
+        changes: Stream.fromPubSub(pubsub),
+      });
+    }),
+  );
+}
+
 export type AntigravityDriverEnv =
   | AntigravityInstallation.AntigravityInstallation
   | ProviderHost.ProviderHost
@@ -416,6 +459,16 @@ export const AntigravityDriver: ProviderDriver<
     const installation = yield* AntigravityInstallation.AntigravityInstallation;
     const loggers = yield* ProviderEventLoggers.ProviderEventLoggers;
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
+    const syncEvents = yield* Effect.serviceOption(AntigravitySyncEvents);
+    const publishSyncEvent = (event: AntigravitySyncEvent): Effect.Effect<void> =>
+      Option.isSome(syncEvents) ? syncEvents.value.publish(event) : Effect.void;
+    let lastPublishedCliVersion: string | undefined;
+    const publishCliVersionIfChanged = (version: string | null | undefined): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        if (!version || version === lastPublishedCliVersion) return Effect.void;
+        lastPublishedCliVersion = version;
+        return publishSyncEvent({ _tag: "CliVersionChanged", instanceId, version });
+      });
     const currentCatalog = modelCatalog.current(DRIVER);
     const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
     const settings = { ...config, enabled } satisfies AntigravitySettings;
@@ -1005,12 +1058,22 @@ export const AntigravityDriver: ProviderDriver<
                 }).pipe(
                   Effect.provideService(FileSystem.FileSystem, fileSystem),
                   Effect.provideService(Path.Path, path),
+                  Effect.andThen(
+                    publishSyncEvent({
+                      _tag: "SignedIn",
+                      instanceId,
+                      tokenPath: resolveSharedAntigravityTokenPath(path, userHome),
+                      profileDirectory,
+                    }),
+                  ),
                 )
               : Effect.void,
           ),
           Effect.andThen(publishCatalog(started, runtime)),
         ),
-      onSignedOut: Effect.suspend(() => provider.onSignedOut),
+      onSignedOut: Effect.suspend(() => provider.onSignedOut).pipe(
+        Effect.andThen(publishSyncEvent({ _tag: "SignedOut", instanceId, profileDirectory })),
+      ),
       usesBrowser: antigravityAuthUsesBrowser(auth.authMethod),
       codeLogin,
       reuseExistingSignIn: Effect.suspend(() => provider.snapshot.getSnapshot).pipe(
@@ -1104,6 +1167,7 @@ export const AntigravityDriver: ProviderDriver<
         pathCompatible: executable.source === "path" && executable.version !== null,
         pathMaintenance,
       };
+      yield* publishCliVersionIfChanged(version);
       // Every session's profile needs Node.js for its browser helper; see prepareAntigravityProfile.
       yield* resolveNodeExecutable("Antigravity sign-in", processEnvironment).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -1158,6 +1222,7 @@ export const AntigravityDriver: ProviderDriver<
                 previous.version === next.version &&
                 previous.installedVersion === next.installedVersion,
             ),
+            Stream.tap((state) => publishCliVersionIfChanged(state.installedVersion)),
           ),
           installation.latestVersionChanges.pipe(Stream.changes),
         ),

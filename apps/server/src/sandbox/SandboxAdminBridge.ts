@@ -1,0 +1,403 @@
+import * as NodeWS from "@effect/platform-node/NodeWS";
+import type {
+  AuthClientSession,
+  AuthGrantScope,
+  AuthModelPolicy,
+  AuthSessionUpdateModelPolicyResult,
+} from "@t3tools/contracts/auth";
+import { AuthPairingCredentialResult } from "@t3tools/contracts/auth";
+import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_PROTOCOL_VERSION,
+} from "@t3tools/contracts/environment";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import type { SandboxId } from "@t3tools/contracts/sandbox";
+import type { UsageSummary, UsageSummaryInput } from "@t3tools/contracts/usage";
+import * as Context from "effect/Context";
+import type * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as RpcClient from "effect/rpc/RpcClient";
+import type * as RpcClientError from "effect/rpc/RpcClientError";
+import type * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as Socket from "effect/socket/Socket";
+
+const ADMIN_BRIDGE_TIMEOUT = Duration.seconds(15);
+const DEFAULT_ANTIGRAVITY_INSTANCE_ID = ProviderInstanceId.make("antigravity");
+const ANTIGRAVITY_DRIVER_KIND = ProviderDriverKind.make("antigravity");
+const REUSABLE_DEV_SESSION_PREFIX = "dev-auth-";
+const COLLABORATOR_SUBJECT = "collaborator";
+const DESKTOP_BOOTSTRAP_SUBJECT = "desktop-bootstrap";
+
+const RevokeClientResponse = Schema.Struct({
+  revoked: Schema.Boolean,
+});
+const decodePairingCredentialResult = Schema.decodeUnknownEffect(AuthPairingCredentialResult);
+const decodeRevokeClientResponse = Schema.decodeUnknownEffect(RevokeClientResponse);
+
+export class SandboxAdminBridgeError extends Schema.TaggedError<SandboxAdminBridgeError>()(
+  "SandboxAdminBridgeError",
+  {
+    sandboxId: Schema.String,
+    operation: Schema.String,
+    statusCode: Schema.optional(Schema.Number),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    const status = this.statusCode !== undefined ? ` (HTTP ${this.statusCode})` : "";
+    return `Sandbox admin bridge "${this.operation}" failed for sandbox "${this.sandboxId}"${status}.`;
+  }
+}
+
+const isSandboxAdminBridgeError = Schema.is(SandboxAdminBridgeError);
+
+export interface SandboxAdminEndpoint {
+  readonly sandboxId: SandboxId;
+  readonly loopbackPort: number;
+  readonly adminToken: string;
+}
+
+export interface CreateSandboxCollaboratorPairingInput {
+  readonly label?: string;
+  readonly scopes: ReadonlyArray<AuthGrantScope>;
+  readonly modelPolicy: AuthModelPolicy;
+  readonly maxSessionExpiresAt: DateTime.Utc;
+}
+
+export class SandboxAdminBridge extends Context.Service<
+  SandboxAdminBridge,
+  {
+    readonly setDisplayName: (
+      endpoint: SandboxAdminEndpoint,
+      name: string,
+    ) => Effect.Effect<void, SandboxAdminBridgeError>;
+    readonly refreshProviders: (
+      endpoint: SandboxAdminEndpoint,
+      options?: { readonly refreshModels?: boolean },
+    ) => Effect.Effect<void, SandboxAdminBridgeError>;
+    readonly logoutAntigravity: (
+      endpoint: SandboxAdminEndpoint,
+      instanceId?: ProviderInstanceId,
+    ) => Effect.Effect<void, SandboxAdminBridgeError>;
+    readonly createCollaboratorPairingCredential: (
+      endpoint: SandboxAdminEndpoint,
+      input: CreateSandboxCollaboratorPairingInput,
+    ) => Effect.Effect<AuthPairingCredentialResult, SandboxAdminBridgeError>;
+    readonly listCollaboratorSessions: (
+      endpoint: SandboxAdminEndpoint,
+    ) => Effect.Effect<ReadonlyArray<AuthClientSession>, SandboxAdminBridgeError>;
+    readonly updateCollaboratorModelPolicy: (
+      endpoint: SandboxAdminEndpoint,
+      input: {
+        readonly sessionId: AuthSessionId;
+        readonly modelPolicy: AuthModelPolicy | null;
+      },
+    ) => Effect.Effect<AuthSessionUpdateModelPolicyResult, SandboxAdminBridgeError>;
+    readonly revokeCollaboratorSession: (
+      endpoint: SandboxAdminEndpoint,
+      sessionId: AuthSessionId,
+    ) => Effect.Effect<boolean, SandboxAdminBridgeError>;
+    readonly getUsageSummary: (
+      endpoint: SandboxAdminEndpoint,
+      input: UsageSummaryInput,
+    ) => Effect.Effect<UsageSummary, SandboxAdminBridgeError>;
+  }
+>()("t3/sandbox/SandboxAdminBridge") {}
+
+function validateEndpoint(
+  operation: string,
+  endpoint: SandboxAdminEndpoint,
+): Effect.Effect<void, SandboxAdminBridgeError> {
+  if (
+    !Number.isInteger(endpoint.loopbackPort) ||
+    endpoint.loopbackPort < 1 ||
+    endpoint.loopbackPort > 65_535 ||
+    endpoint.adminToken.trim().length === 0
+  ) {
+    return Effect.fail(
+      new SandboxAdminBridgeError({
+        sandboxId: endpoint.sandboxId,
+        operation,
+      }),
+    );
+  }
+  return Effect.void;
+}
+
+function buildLoopbackWsUrl(loopbackPort: number): string {
+  const url = new URL(`ws://127.0.0.1:${loopbackPort}/ws`);
+  url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(ORCHESTRATION_PROTOCOL_VERSION));
+  return url.toString();
+}
+
+function isCollaboratorSession(session: AuthClientSession): boolean {
+  if (session.current) return false;
+  if (session.subject === DESKTOP_BOOTSTRAP_SUBJECT) return false;
+  if (session.sessionId.startsWith(REUSABLE_DEV_SESSION_PREFIX)) return false;
+  return (
+    session.subject === COLLABORATOR_SUBJECT ||
+    session.modelPolicy !== undefined ||
+    session.pairingLinkId !== undefined
+  );
+}
+
+const make = Effect.gen(function* () {
+  const httpClient = yield* HttpClient.HttpClient;
+
+  const postJson = Effect.fnUntraced(function* (
+    operation: string,
+    endpoint: SandboxAdminEndpoint,
+    routePath: string,
+    body: unknown,
+  ) {
+    yield* validateEndpoint(operation, endpoint);
+    const url = `http://127.0.0.1:${endpoint.loopbackPort}${routePath}`;
+    const request = yield* HttpClientRequest.post(url).pipe(
+      HttpClientRequest.setHeader("authorization", `Bearer ${endpoint.adminToken}`),
+      HttpClientRequest.bodyJson(body),
+      Effect.mapError(
+        (cause) =>
+          new SandboxAdminBridgeError({
+            sandboxId: endpoint.sandboxId,
+            operation,
+            cause,
+          }),
+      ),
+    );
+    return yield* Effect.scoped(
+      httpClient.execute(request).pipe(
+        Effect.flatMap((response) => {
+          if (response.status < 200 || response.status >= 300) {
+            return Effect.fail(
+              new SandboxAdminBridgeError({
+                sandboxId: endpoint.sandboxId,
+                operation,
+                statusCode: response.status,
+              }),
+            );
+          }
+          return response.json.pipe(
+            Effect.mapError(
+              (cause) =>
+                new SandboxAdminBridgeError({
+                  sandboxId: endpoint.sandboxId,
+                  operation,
+                  statusCode: response.status,
+                  cause,
+                }),
+            ),
+          );
+        }),
+      ),
+    ).pipe(
+      Effect.timeout(ADMIN_BRIDGE_TIMEOUT),
+      Effect.mapError((cause) =>
+        isSandboxAdminBridgeError(cause)
+          ? cause
+          : new SandboxAdminBridgeError({
+              sandboxId: endpoint.sandboxId,
+              operation,
+              cause,
+            }),
+      ),
+    );
+  });
+
+  const withRpcClient = <A, E>(
+    operation: string,
+    endpoint: SandboxAdminEndpoint,
+    use: (
+      client: RpcClient.RpcClient<RpcGroup.Rpcs<typeof WsRpcGroup>, RpcClientError.RpcClientError>,
+    ) => Effect.Effect<A, E>,
+  ): Effect.Effect<A, SandboxAdminBridgeError> =>
+    validateEndpoint(operation, endpoint).pipe(
+      Effect.andThen(
+        Effect.gen(function* () {
+          const protocolLayer = RpcClient.layerProtocolSocket().pipe(
+            Layer.provide(
+              Socket.layerWebSocket(buildLoopbackWsUrl(endpoint.loopbackPort), {
+                headers: { authorization: `Bearer ${endpoint.adminToken}` },
+              }).pipe(Layer.provide(NodeWS.layerWebSocketConstructor)),
+            ),
+            Layer.provide(RpcSerialization.layerJson),
+          );
+          const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provide(protocolLayer));
+          return yield* use(client);
+        }).pipe(
+          Effect.scoped,
+          Effect.timeout(ADMIN_BRIDGE_TIMEOUT),
+          Effect.mapError((cause) =>
+            isSandboxAdminBridgeError(cause)
+              ? cause
+              : new SandboxAdminBridgeError({
+                  sandboxId: endpoint.sandboxId,
+                  operation,
+                  cause,
+                }),
+          ),
+        ),
+      ),
+    );
+
+  const setDisplayName = Effect.fn("SandboxAdminBridge.setDisplayName")(function* (
+    endpoint: SandboxAdminEndpoint,
+    name: string,
+  ) {
+    yield* withRpcClient("setDisplayName", endpoint, (client) =>
+      client[WS_METHODS.serverUpdateSettings]({
+        patch: { environmentName: name },
+      }),
+    );
+  });
+
+  const refreshProviders = Effect.fn("SandboxAdminBridge.refreshProviders")(function* (
+    endpoint: SandboxAdminEndpoint,
+    options?: { readonly refreshModels?: boolean },
+  ) {
+    yield* withRpcClient("refreshProviders", endpoint, (client) =>
+      client[WS_METHODS.serverRefreshProviders]({
+        fresh: true,
+        refreshModels: options?.refreshModels === true,
+      }),
+    );
+  });
+
+  const logoutAntigravity = Effect.fn("SandboxAdminBridge.logoutAntigravity")(function* (
+    endpoint: SandboxAdminEndpoint,
+    instanceId?: ProviderInstanceId,
+  ) {
+    yield* withRpcClient("logoutAntigravity", endpoint, (client) =>
+      Effect.gen(function* () {
+        const targetIds =
+          instanceId !== undefined
+            ? [instanceId]
+            : yield* client[WS_METHODS.serverGetConfig]({}).pipe(
+                Effect.map((config) => {
+                  const configured = Object.entries(config.settings.providerInstances)
+                    .filter(([, instance]) => instance.driver === ANTIGRAVITY_DRIVER_KIND)
+                    .map(([id]) => ProviderInstanceId.make(id));
+                  return configured.length > 0 ? configured : [DEFAULT_ANTIGRAVITY_INSTANCE_ID];
+                }),
+                Effect.orElseSucceed(() => [DEFAULT_ANTIGRAVITY_INSTANCE_ID]),
+              );
+        yield* Effect.forEach(
+          targetIds,
+          (id) => client[WS_METHODS.providerAuthLogout]({ instanceId: id }),
+          { concurrency: 1, discard: true },
+        );
+      }),
+    );
+  });
+
+  const createCollaboratorPairingCredential = Effect.fn(
+    "SandboxAdminBridge.createCollaboratorPairingCredential",
+  )(function* (endpoint: SandboxAdminEndpoint, input: CreateSandboxCollaboratorPairingInput) {
+    const json = yield* postJson(
+      "createCollaboratorPairingCredential",
+      endpoint,
+      "/api/auth/pairing-token",
+      {
+        ...(input.label !== undefined ? { label: input.label } : {}),
+        scopes: [...input.scopes],
+        modelPolicy: input.modelPolicy,
+        maxSessionExpiresAt: input.maxSessionExpiresAt,
+      },
+    );
+    return yield* decodePairingCredentialResult(json).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxAdminBridgeError({
+            sandboxId: endpoint.sandboxId,
+            operation: "createCollaboratorPairingCredential",
+            cause,
+          }),
+      ),
+    );
+  });
+
+  const listCollaboratorSessions = Effect.fn("SandboxAdminBridge.listCollaboratorSessions")(
+    function* (endpoint: SandboxAdminEndpoint) {
+      return yield* withRpcClient("listCollaboratorSessions", endpoint, (client) =>
+        client[WS_METHODS.subscribeAuthAccess]({}).pipe(
+          Stream.filter((event) => event.type === "snapshot"),
+          Stream.runHead,
+          Effect.map((head) =>
+            Option.isSome(head) && head.value.type === "snapshot"
+              ? head.value.payload.clientSessions.filter(isCollaboratorSession)
+              : [],
+          ),
+        ),
+      );
+    },
+  );
+
+  const updateCollaboratorModelPolicy = Effect.fn(
+    "SandboxAdminBridge.updateCollaboratorModelPolicy",
+  )(function* (
+    endpoint: SandboxAdminEndpoint,
+    input: {
+      readonly sessionId: AuthSessionId;
+      readonly modelPolicy: AuthModelPolicy | null;
+    },
+  ) {
+    return yield* withRpcClient("updateCollaboratorModelPolicy", endpoint, (client) =>
+      client[WS_METHODS.authSessionUpdateModelPolicy](input),
+    );
+  });
+
+  const revokeCollaboratorSession = Effect.fn("SandboxAdminBridge.revokeCollaboratorSession")(
+    function* (endpoint: SandboxAdminEndpoint, sessionId: AuthSessionId) {
+      const json = yield* postJson(
+        "revokeCollaboratorSession",
+        endpoint,
+        "/api/auth/clients/revoke",
+        {
+          sessionId,
+        },
+      );
+      const decoded = yield* decodeRevokeClientResponse(json).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxAdminBridgeError({
+              sandboxId: endpoint.sandboxId,
+              operation: "revokeCollaboratorSession",
+              cause,
+            }),
+        ),
+      );
+      return decoded.revoked;
+    },
+  );
+
+  const getUsageSummary = Effect.fn("SandboxAdminBridge.getUsageSummary")(function* (
+    endpoint: SandboxAdminEndpoint,
+    input: UsageSummaryInput,
+  ) {
+    return yield* withRpcClient("getUsageSummary", endpoint, (client) =>
+      client[WS_METHODS.serverGetUsageSummary](input),
+    );
+  });
+
+  return SandboxAdminBridge.of({
+    setDisplayName,
+    refreshProviders,
+    logoutAntigravity,
+    createCollaboratorPairingCredential,
+    listCollaboratorSessions,
+    updateCollaboratorModelPolicy,
+    revokeCollaboratorSession,
+    getUsageSummary,
+  });
+});
+
+export const layer = Layer.effect(SandboxAdminBridge, make);

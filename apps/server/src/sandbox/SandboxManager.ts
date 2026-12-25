@@ -1,0 +1,1644 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Used for CSPRNG admin tokens and UUID sandbox IDs.
+import * as NodeCrypto from "node:crypto";
+
+import {
+  AuthCollaboratorClientScopes,
+  AuthCollaboratorTerminalScopes,
+  type AuthClientSession,
+  type AuthSessionUpdateModelPolicyResult,
+} from "@t3tools/contracts/auth";
+import {
+  type SandboxCollaboratorGrantInput,
+  type SandboxCollaboratorGrantResult,
+  type SandboxCreateInput,
+  type SandboxDeleteResult,
+  type SandboxDockerHealth,
+  SandboxError,
+  SandboxId,
+  type SandboxRecord,
+  type SandboxRenameInput,
+  type SandboxRevokeSessionInput,
+  type SandboxRevokeSessionResult,
+  type SandboxSessionPolicyUpdateInput,
+  type SandboxStatus,
+  type SandboxSummary,
+} from "@t3tools/contracts/sandbox";
+import type { UsageSummary, UsageSummaryInput } from "@t3tools/contracts/usage";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NetService from "@t3tools/shared/Net";
+import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+
+import * as ServerConfig from "../config.ts";
+import * as SandboxInstances from "../persistence/SandboxInstances.ts";
+import { resolveSharedAntigravityTokenPath } from "../provider/antigravityAuthSupport.ts";
+import {
+  AntigravitySyncEvents,
+  type AntigravitySyncEvent,
+} from "../provider/Drivers/AntigravityDriver.ts";
+import { buildPairingUrl } from "../startupAccess.ts";
+import * as DockerCliAdapter from "./DockerCliAdapter.ts";
+import * as SandboxAdminBridge from "./SandboxAdminBridge.ts";
+import * as SandboxCliCache from "./SandboxCliCache.ts";
+import * as SandboxTunnelManager from "./SandboxTunnelManager.ts";
+
+const SANDBOX_ANTIGRAVITY_BINARY_PATH = `${DockerCliAdapter.SANDBOX_CONTAINER_PATHS.cliCache}/antigravity/current/antigravity`;
+const DEFAULT_GRANT_EXPIRES_IN_HOURS = 24;
+const MAX_GRANT_EXPIRES_IN_HOURS = 720;
+const MAX_PORT_ALLOCATION_ATTEMPTS = 16;
+const SANDBOX_ID_SAFE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/iu;
+
+const encodeUnknownJson = Schema.encodeEffect(fromJsonStringPretty(Schema.Unknown));
+
+function resolveLinuxArch(hostArch: string): "x64" | "arm64" {
+  return hostArch === "arm64" ? "arm64" : "x64";
+}
+
+function mapContainerState(state: string): SandboxStatus {
+  switch (state.toLowerCase()) {
+    case "running":
+      return "running";
+    case "created":
+    case "restarting":
+      return "starting";
+    case "exited":
+    case "dead":
+    case "paused":
+      return "stopped";
+    default:
+      return "error";
+  }
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? { ...(parsed as Record<string, unknown>) }
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function generateAdminToken(): string {
+  return NodeCrypto.randomBytes(32).toString("base64url");
+}
+
+function containerNameForSandbox(sandboxId: SandboxId): string {
+  return `t3-sandbox-${sandboxId}`;
+}
+
+function dockerHealthDetail(health: DockerCliAdapter.DockerHealthStatus): string | null {
+  if (health.available) {
+    return `Docker ${health.serverVersion}`;
+  }
+  switch (health.reason) {
+    case "missing-binary":
+      return "Docker CLI was not found on this host.";
+    case "daemon-unavailable":
+      return "Docker or OrbStack daemon is not running.";
+    case "command-failed":
+      return "Docker health check failed.";
+  }
+}
+
+export class SandboxManager extends Context.Service<
+  SandboxManager,
+  {
+    readonly health: () => Effect.Effect<SandboxDockerHealth>;
+    readonly list: () => Effect.Effect<ReadonlyArray<SandboxSummary>, SandboxError>;
+    readonly create: (input: SandboxCreateInput) => Effect.Effect<SandboxSummary, SandboxError>;
+    readonly rename: (input: SandboxRenameInput) => Effect.Effect<SandboxSummary, SandboxError>;
+    readonly start: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
+    readonly stop: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
+    readonly restart: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
+    readonly recreate: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
+    readonly delete: (sandboxId: SandboxId) => Effect.Effect<SandboxDeleteResult, SandboxError>;
+    readonly resetWorkspaces: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
+    readonly syncNow: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
+    readonly createCollaboratorGrant: (
+      input: SandboxCollaboratorGrantInput,
+    ) => Effect.Effect<SandboxCollaboratorGrantResult, SandboxError>;
+    readonly listCollaboratorSessions: (
+      sandboxId: SandboxId,
+    ) => Effect.Effect<ReadonlyArray<AuthClientSession>, SandboxError>;
+    readonly updateCollaboratorModelPolicy: (
+      input: SandboxSessionPolicyUpdateInput,
+    ) => Effect.Effect<AuthSessionUpdateModelPolicyResult, SandboxError>;
+    readonly revokeCollaboratorSession: (
+      input: SandboxRevokeSessionInput,
+    ) => Effect.Effect<SandboxRevokeSessionResult, SandboxError>;
+    readonly getUsageSummary: (
+      sandboxId: SandboxId,
+      input: UsageSummaryInput,
+    ) => Effect.Effect<UsageSummary, SandboxError>;
+    readonly reconcileOnStartup: () => Effect.Effect<void>;
+    readonly handleHostSyncEvent: (event: AntigravitySyncEvent) => Effect.Effect<void>;
+  }
+>()("t3/sandbox/SandboxManager") {}
+
+const make = Effect.gen(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const homeDir = yield* HostProcess.HomeDirectory;
+  const hostArch = yield* HostProcess.Architecture;
+  const net = yield* NetService.NetService;
+  const repository = yield* SandboxInstances.SandboxInstanceRepository;
+  const docker = yield* DockerCliAdapter.DockerCliAdapter;
+  const cliCache = yield* SandboxCliCache.SandboxCliCache;
+  const tunnelManager = yield* SandboxTunnelManager.SandboxTunnelManager;
+  const adminBridge = yield* SandboxAdminBridge.SandboxAdminBridge;
+  const syncEvents = yield* Effect.serviceOption(AntigravitySyncEvents);
+  const managerScope = yield* Effect.scope;
+
+  const authSyncLock = yield* Semaphore.make(1);
+  const hostSignedOutRef = yield* Ref.make(false);
+  const diskUsageCacheRef = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+  const diskUsagePendingRef = yield* Ref.make<ReadonlySet<string>>(new Set());
+  const sessionCountCacheRef = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+
+  const sandboxesRoot = path.join(config.stateDir, "sandboxes");
+  const defaultHostTokenPath = resolveSharedAntigravityTokenPath(path, homeDir);
+
+  const nowIso = Effect.fnUntraced(function* () {
+    return DateTime.formatIso(yield* DateTime.now);
+  });
+
+  const validateSandboxId = (sandboxId: SandboxId) => {
+    if (!SANDBOX_ID_SAFE_PATTERN.test(sandboxId)) {
+      return Effect.fail(
+        new SandboxError({
+          reason: "invalid_input",
+          detail: "Invalid sandbox identifier.",
+        }),
+      );
+    }
+    return Effect.void;
+  };
+
+  const sandboxPaths = (sandboxId: SandboxId) => {
+    const root = path.join(sandboxesRoot, sandboxId);
+    const userdata = path.join(root, "userdata");
+    return {
+      root,
+      adminToken: path.join(root, "admin-token"),
+      userdata,
+      workspaces: path.join(root, "workspaces"),
+      toolchains: path.join(root, "toolchains"),
+      settings: path.join(userdata, "settings.json"),
+      token: path.join(userdata, "gemini-home", "antigravity-acp", "antigravity-oauth-token"),
+      providersAntigravity: path.join(userdata, "providers", "antigravity"),
+    };
+  };
+
+  const loadRecordOrFail = Effect.fnUntraced(function* (sandboxId: SandboxId) {
+    yield* validateSandboxId(sandboxId);
+    const maybeRecord = yield* repository.getById(sandboxId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not read sandbox record.",
+            cause,
+          }),
+      ),
+    );
+    if (Option.isNone(maybeRecord)) {
+      return yield* new SandboxError({
+        reason: "not_found",
+        detail: `Sandbox "${sandboxId}" was not found.`,
+      });
+    }
+    return maybeRecord.value;
+  });
+
+  const persistRecord = Effect.fnUntraced(function* (record: SandboxRecord) {
+    yield* repository.update(record).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not update sandbox record.",
+            cause,
+          }),
+      ),
+    );
+  });
+
+  // Untraced: recursive directory walk sharing scheduleDiskUsageRefresh's fiber scope.
+  const computeDirectoryBytes: (dir: string) => Effect.Effect<number> = Effect.fnUntraced(
+    function* (dir: string) {
+      const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
+      let total = 0;
+      for (const entry of entries) {
+        const entryPath = path.join(dir, entry);
+        // Skip symlinks so disk walks cannot escape the sandbox directory or loop.
+        const isLink = yield* fs.readLink(entryPath).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+        if (isLink) continue;
+        const info = yield* fs.stat(entryPath).pipe(Effect.orElseSucceed(() => null));
+        if (info === null) continue;
+        if (info.type === "Directory") {
+          total += yield* computeDirectoryBytes(entryPath);
+        } else if (info.type === "File") {
+          total += Number(info.size);
+        }
+      }
+      return total;
+    },
+  );
+
+  const scheduleDiskUsageRefresh = Effect.fnUntraced(function* (sandboxId: SandboxId) {
+    const shouldRun = yield* Ref.modify(diskUsagePendingRef, (pending) => {
+      if (pending.has(sandboxId)) return [false, pending] as const;
+      const next = new Set(pending);
+      next.add(sandboxId);
+      return [true, next] as const;
+    });
+    if (!shouldRun) return;
+    yield* Effect.forkIn(
+      computeDirectoryBytes(sandboxPaths(sandboxId).root).pipe(
+        Effect.flatMap((bytes) =>
+          Ref.update(diskUsageCacheRef, (current) => {
+            const next = new Map(current);
+            next.set(sandboxId, bytes);
+            return next;
+          }),
+        ),
+        Effect.ensuring(
+          Ref.update(diskUsagePendingRef, (pending) => {
+            const next = new Set(pending);
+            next.delete(sandboxId);
+            return next;
+          }),
+        ),
+        Effect.ignore,
+      ),
+      managerScope,
+    );
+  });
+
+  const writeSecretFile = Effect.fnUntraced(function* (filePath: string, contents: string) {
+    const directory = path.dirname(filePath);
+    yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+    yield* fs.chmod(directory, 0o700).pipe(Effect.ignore);
+    const tempPath = path.join(directory, `.tmp-${NodeCrypto.randomUUID()}`);
+    yield* fs.writeFileString(tempPath, contents, { mode: 0o600 }).pipe(
+      Effect.andThen(fs.chmod(tempPath, 0o600)),
+      Effect.andThen(fs.rename(tempPath, filePath)),
+      Effect.onError(() => fs.remove(tempPath, { force: true }).pipe(Effect.ignore)),
+    );
+  });
+
+  const ensureSandboxDirs = Effect.fnUntraced(function* (sandboxId: SandboxId) {
+    const paths = sandboxPaths(sandboxId);
+    yield* Effect.all([
+      fs.makeDirectory(paths.root, { recursive: true, mode: 0o700 }),
+      fs.makeDirectory(paths.userdata, { recursive: true, mode: 0o700 }),
+      fs.makeDirectory(paths.workspaces, { recursive: true, mode: 0o755 }),
+      fs.makeDirectory(paths.toolchains, { recursive: true, mode: 0o755 }),
+    ]).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not prepare sandbox directories.",
+            cause,
+          }),
+      ),
+    );
+    return paths;
+  });
+
+  const readOrCreateAdminToken = Effect.fnUntraced(function* (sandboxId: SandboxId) {
+    const paths = sandboxPaths(sandboxId);
+    const existing = yield* fs
+      .readFileString(paths.adminToken)
+      .pipe(Effect.orElseSucceed(() => ""));
+    const trimmed = existing.trim();
+    if (trimmed.length >= 32) return trimmed;
+    const token = generateAdminToken();
+    yield* writeSecretFile(paths.adminToken, token).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not persist sandbox admin credential.",
+            cause,
+          }),
+      ),
+    );
+    return token;
+  });
+
+  const adminEndpointFor = Effect.fnUntraced(function* (record: SandboxRecord) {
+    const adminToken = yield* readOrCreateAdminToken(record.id);
+    return {
+      sandboxId: record.id,
+      loopbackPort: record.loopbackPort,
+      adminToken,
+    } satisfies SandboxAdminBridge.SandboxAdminEndpoint;
+  });
+
+  const writeSandboxSettings = Effect.fnUntraced(function* (sandboxId: SandboxId, name: string) {
+    const paths = sandboxPaths(sandboxId);
+    const existingRaw = yield* fs
+      .readFileString(paths.settings)
+      .pipe(Effect.orElseSucceed(() => ""));
+    const root = parseJsonObject(existingRaw);
+    const existingProviders =
+      typeof root.providerInstances === "object" &&
+      root.providerInstances !== null &&
+      !Array.isArray(root.providerInstances)
+        ? { ...(root.providerInstances as Record<string, unknown>) }
+        : {};
+    const existingAntigravity =
+      typeof existingProviders.antigravity === "object" &&
+      existingProviders.antigravity !== null &&
+      !Array.isArray(existingProviders.antigravity)
+        ? { ...(existingProviders.antigravity as Record<string, unknown>) }
+        : {};
+    const existingAntigravityConfig =
+      typeof existingAntigravity.config === "object" &&
+      existingAntigravity.config !== null &&
+      !Array.isArray(existingAntigravity.config)
+        ? { ...(existingAntigravity.config as Record<string, unknown>) }
+        : {};
+
+    existingProviders.antigravity = {
+      ...existingAntigravity,
+      driver: "antigravity",
+      displayName: "Antigravity",
+      enabled: true,
+      config: {
+        ...existingAntigravityConfig,
+        enabled: true,
+        authMethod: "oauth-personal",
+        binaryPath: SANDBOX_ANTIGRAVITY_BINARY_PATH,
+      },
+    };
+    const nextSettings = {
+      ...root,
+      environmentName: name,
+      providerInstances: existingProviders,
+    };
+    const contents = yield* encodeUnknownJson(nextSettings).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not encode sandbox settings.",
+            cause,
+          }),
+      ),
+    );
+    yield* writeFileStringAtomically({
+      filePath: paths.settings,
+      contents: `${contents}\n`,
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not write sandbox settings.",
+            cause,
+          }),
+      ),
+    );
+  });
+
+  const copyHostTokenOneWay = Effect.fnUntraced(function* (
+    sandboxId: SandboxId,
+    sourceTokenPath: string,
+  ) {
+    const tokenBytes = yield* fs.readFileString(sourceTokenPath);
+    yield* writeSecretFile(sandboxPaths(sandboxId).token, tokenBytes);
+  });
+
+  const deleteSandboxCopiedTokens = Effect.fnUntraced(function* (sandboxId: SandboxId) {
+    const paths = sandboxPaths(sandboxId);
+    yield* fs.remove(paths.token, { force: true }).pipe(Effect.ignore);
+    const entries = yield* fs
+      .readDirectory(paths.providersAntigravity)
+      .pipe(Effect.orElseSucceed(() => []));
+    for (const entry of entries) {
+      yield* fs
+        .remove(
+          path.join(
+            paths.providersAntigravity,
+            entry,
+            "antigravity-acp",
+            "antigravity-oauth-token",
+          ),
+          {
+            force: true,
+          },
+        )
+        .pipe(Effect.ignore);
+    }
+  });
+
+  const syncSandboxAuthFromHostState = Effect.fnUntraced(function* (
+    sandboxId: SandboxId,
+    options?: {
+      readonly sourceTokenPath?: string;
+      readonly trustDiskDirectly?: boolean;
+    },
+  ) {
+    return yield* authSyncLock.withPermits(1)(
+      Effect.gen(function* () {
+        const sourcePath = options?.sourceTokenPath ?? defaultHostTokenPath;
+        const diskHasToken = yield* fs.exists(sourcePath).pipe(Effect.orElseSucceed(() => false));
+        if (options?.trustDiskDirectly) {
+          yield* Ref.set(hostSignedOutRef, !diskHasToken);
+        }
+        const hostSignedOut = yield* Ref.get(hostSignedOutRef);
+        if (!hostSignedOut && diskHasToken) {
+          yield* copyHostTokenOneWay(sandboxId, sourcePath);
+          return {
+            authSyncStatus: "synced" as const,
+            authSyncedAt: yield* nowIso(),
+          };
+        }
+        yield* deleteSandboxCopiedTokens(sandboxId);
+        return {
+          authSyncStatus: "host-signed-out" as const,
+          authSyncedAt: null,
+        };
+      }),
+    );
+  });
+
+  const toSummary = Effect.fnUntraced(function* (record: SandboxRecord) {
+    const activeTunnel = yield* tunnelManager.getTunnel(record.id);
+    const publicUrl =
+      record.customHttpsUrl ??
+      (record.status === "running" ? (activeTunnel?.url ?? record.tunnelUrl) : null);
+    const diskUsage = yield* Ref.get(diskUsageCacheRef);
+    const sessionCounts = yield* Ref.get(sessionCountCacheRef);
+    return {
+      ...record,
+      publicUrl,
+      diskUsageBytes: diskUsage.get(record.id) ?? null,
+      activeCollaboratorSessions: sessionCounts.get(record.id) ?? 0,
+    } satisfies SandboxSummary;
+  });
+
+  const allocateLoopbackPort = Effect.fnUntraced(function* (usedPorts: ReadonlySet<number>) {
+    for (let attempt = 0; attempt < MAX_PORT_ALLOCATION_ATTEMPTS; attempt += 1) {
+      const port = yield* net.reserveLoopbackPort("127.0.0.1").pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "port_allocation_failed",
+              detail: "Could not allocate a free loopback port for the sandbox.",
+              cause,
+            }),
+        ),
+      );
+      if (!usedPorts.has(port)) return port;
+    }
+    return yield* new SandboxError({
+      reason: "port_allocation_failed",
+      detail: "Exhausted attempts to allocate a unique loopback port.",
+    });
+  });
+
+  const startTunnelIfNeeded = Effect.fnUntraced(function* (
+    record: Pick<SandboxRecord, "id" | "loopbackPort" | "customHttpsUrl">,
+  ) {
+    if (record.customHttpsUrl !== null) {
+      return null;
+    }
+    const tunnel = yield* tunnelManager
+      .startQuickTunnel({ sandboxId: record.id, loopbackPort: record.loopbackPort })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "tunnel_failed",
+              detail: "Could not start quick tunnel for sandbox.",
+              cause,
+            }),
+        ),
+      );
+    return tunnel.url;
+  });
+
+  const reconcileSingleStatus = (
+    record: SandboxRecord,
+    containersBySandboxId: ReadonlyMap<string, DockerCliAdapter.InspectedSandboxContainer>,
+  ): SandboxStatus => {
+    const inspected = containersBySandboxId.get(record.id);
+    if (!inspected) return "missing";
+    return mapContainerState(inspected.state);
+  };
+
+  const inspectContainersMap = Effect.fnUntraced(function* () {
+    const inspected = yield* docker.inspectSandboxContainers();
+    return new Map(inspected.map((entry) => [entry.sandboxId, entry]));
+  });
+
+  const health = Effect.fn("SandboxManager.health")(function* () {
+    const checkedAt = yield* nowIso();
+    const result = yield* docker.checkHealth().pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Docker health check failed.", { cause }).pipe(
+          Effect.as({
+            available: false as const,
+            reason: "command-failed" as const,
+          }),
+        ),
+      ),
+    );
+    return {
+      available: result.available,
+      detail: dockerHealthDetail(result),
+      checkedAt,
+    } satisfies SandboxDockerHealth;
+  });
+
+  const list = Effect.fn("SandboxManager.list")(function* () {
+    const records = yield* repository.listAll().pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not list sandboxes.",
+            cause,
+          }),
+      ),
+    );
+    const containersBySandboxId = yield* inspectContainersMap().pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    const summaries: Array<SandboxSummary> = [];
+    for (const record of records) {
+      let current = record;
+      if (containersBySandboxId !== null) {
+        const reconciledStatus = reconcileSingleStatus(record, containersBySandboxId);
+        if (reconciledStatus !== record.status) {
+          current = {
+            ...record,
+            status: reconciledStatus,
+            ...(reconciledStatus !== "running" ? { tunnelUrl: null } : {}),
+            updatedAt: yield* nowIso(),
+          };
+          yield* repository.update(current).pipe(Effect.ignore);
+        }
+      }
+      if (!(yield* Ref.get(diskUsageCacheRef)).has(current.id)) {
+        yield* scheduleDiskUsageRefresh(current.id);
+      }
+      summaries.push(yield* toSummary(current));
+    }
+    return summaries;
+  });
+
+  const create = Effect.fn("SandboxManager.create")(function* (input: SandboxCreateInput) {
+    const dockerHealth = yield* docker.checkHealth().pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "docker_unavailable",
+            detail: "Docker or OrbStack is unavailable.",
+            cause,
+          }),
+      ),
+    );
+    if (!dockerHealth.available) {
+      return yield* new SandboxError({
+        reason: "docker_unavailable",
+        detail: dockerHealthDetail(dockerHealth) ?? "Docker or OrbStack is unavailable.",
+      });
+    }
+
+    yield* docker.ensureImage().pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "image_build_failed",
+            detail: "Sandbox Docker image is not available.",
+            cause,
+          }),
+      ),
+    );
+
+    const existingRecords = yield* repository.listAll().pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not inspect existing sandboxes.",
+            cause,
+          }),
+      ),
+    );
+    const usedPorts = new Set<number>(existingRecords.map((record) => record.loopbackPort));
+    const loopbackPort = yield* allocateLoopbackPort(usedPorts);
+    const sandboxId = SandboxId.make(`sb-${NodeCrypto.randomUUID().slice(0, 12)}`);
+    const containerName = containerNameForSandbox(sandboxId);
+    const paths = yield* ensureSandboxDirs(sandboxId);
+    let containerStarted = false;
+    let tunnelStarted = false;
+
+    return yield* Effect.gen(function* () {
+      const adminToken = generateAdminToken();
+      yield* writeSecretFile(paths.adminToken, adminToken).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "storage_failed",
+              detail: "Could not write sandbox admin credential.",
+              cause,
+            }),
+        ),
+      );
+
+      const cliResult = yield* cliCache
+        .ensureAntigravityLinuxBinary({ arch: resolveLinuxArch(hostArch) })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new SandboxError({
+                reason: "cli_cache_failed",
+                detail: "Could not prepare Linux Antigravity CLI cache.",
+                cause,
+              }),
+          ),
+        );
+
+      yield* writeSandboxSettings(sandboxId, input.name);
+
+      const authSync = yield* syncSandboxAuthFromHostState(sandboxId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "storage_failed",
+              detail: "Could not synchronize host Antigravity auth state.",
+              cause,
+            }),
+        ),
+      );
+
+      yield* docker
+        .createAndStartContainer({
+          sandboxId,
+          containerName,
+          loopbackPort,
+          mounts: {
+            userdataDir: paths.userdata,
+            workspacesDir: paths.workspaces,
+            toolchainsDir: paths.toolchains,
+            cliCacheDir: cliCache.cliCacheMountDir,
+          },
+          env: {
+            T3CODE_DEV_AUTH_TOKEN: adminToken,
+            T3_SANDBOX_ID: sandboxId,
+            T3_SANDBOX_NAME: input.name,
+          },
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new SandboxError({
+                reason: "container_operation_failed",
+                detail: "Could not create sandbox container.",
+                cause,
+              }),
+          ),
+        );
+      containerStarted = true;
+
+      const customHttpsUrl = input.customHttpsUrl ?? null;
+      const tunnelUrl = yield* startTunnelIfNeeded({
+        id: sandboxId,
+        loopbackPort,
+        customHttpsUrl,
+      });
+      tunnelStarted = tunnelUrl !== null;
+
+      let lastError: string | null = null;
+      yield* adminBridge.setDisplayName({ sandboxId, loopbackPort, adminToken }, input.name).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not push initial display name to sandbox.", {
+            sandboxId,
+            cause,
+          }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                lastError = "Could not sync display name to sandbox yet.";
+              }),
+            ),
+          ),
+        ),
+      );
+
+      const timestamp = yield* nowIso();
+      const record: SandboxRecord = {
+        id: sandboxId,
+        name: input.name,
+        containerName,
+        loopbackPort,
+        tunnelUrl,
+        customHttpsUrl,
+        status: "running",
+        authSyncStatus: authSync.authSyncStatus,
+        authSyncedAt: authSync.authSyncedAt,
+        cliVersion: cliResult.version,
+        cliSyncedAt: timestamp,
+        lastError,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+      yield* repository.insert(record).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "storage_failed",
+              detail: "Could not persist sandbox record.",
+              cause,
+            }),
+        ),
+      );
+      yield* scheduleDiskUsageRefresh(sandboxId);
+      return yield* toSummary(record);
+    }).pipe(
+      Effect.onError(() =>
+        Effect.gen(function* () {
+          if (tunnelStarted) {
+            yield* tunnelManager.stopTunnel(sandboxId);
+          }
+          if (containerStarted) {
+            yield* docker.removeContainer(containerName, { force: true }).pipe(Effect.ignore);
+          }
+          yield* fs.remove(paths.root, { recursive: true, force: true }).pipe(Effect.ignore);
+        }),
+      ),
+    );
+  });
+
+  const rename = Effect.fn("SandboxManager.rename")(function* (input: SandboxRenameInput) {
+    const record = yield* loadRecordOrFail(input.sandboxId);
+    yield* writeSandboxSettings(record.id, input.name);
+
+    let lastError = record.lastError;
+    if (record.status === "running") {
+      const endpoint = yield* adminEndpointFor(record);
+      yield* adminBridge.setDisplayName(endpoint, input.name).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "admin_bridge_failed",
+              detail: "Could not update sandbox display name.",
+              cause,
+            }),
+        ),
+      );
+      lastError = null;
+    }
+
+    const updated: SandboxRecord = {
+      ...record,
+      name: input.name,
+      lastError,
+      updatedAt: yield* nowIso(),
+    };
+    yield* persistRecord(updated);
+    return yield* toSummary(updated);
+  });
+
+  const start = Effect.fn("SandboxManager.start")(function* (sandboxId: SandboxId) {
+    const record = yield* loadRecordOrFail(sandboxId);
+    const containersBySandboxId = yield* inspectContainersMap().pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "docker_unavailable",
+            detail: "Could not inspect sandbox containers.",
+            cause,
+          }),
+      ),
+    );
+    if (!containersBySandboxId.has(record.id)) {
+      const missingRecord: SandboxRecord = {
+        ...record,
+        status: "missing",
+        tunnelUrl: null,
+        updatedAt: yield* nowIso(),
+      };
+      yield* persistRecord(missingRecord);
+      return yield* new SandboxError({
+        reason: "container_operation_failed",
+        detail: "Sandbox container is missing; use recreate to restore it.",
+      });
+    }
+
+    const authSync = yield* syncSandboxAuthFromHostState(record.id).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not synchronize host Antigravity auth state.",
+            cause,
+          }),
+      ),
+    );
+
+    yield* docker.restartContainer(record.containerName).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "container_operation_failed",
+            detail: "Could not start sandbox container.",
+            cause,
+          }),
+      ),
+    );
+
+    const tunnelUrl = yield* startTunnelIfNeeded(record);
+    const endpoint = yield* adminEndpointFor(record);
+    yield* adminBridge.setDisplayName(endpoint, record.name).pipe(Effect.ignore);
+    if (authSync.authSyncStatus === "synced") {
+      yield* adminBridge.refreshProviders(endpoint).pipe(Effect.ignore);
+    }
+
+    const updated: SandboxRecord = {
+      ...record,
+      status: "running",
+      tunnelUrl,
+      authSyncStatus: authSync.authSyncStatus,
+      authSyncedAt: authSync.authSyncedAt,
+      lastError: null,
+      updatedAt: yield* nowIso(),
+    };
+    yield* persistRecord(updated);
+    return yield* toSummary(updated);
+  });
+
+  const stop = Effect.fn("SandboxManager.stop")(function* (sandboxId: SandboxId) {
+    const record = yield* loadRecordOrFail(sandboxId);
+    yield* tunnelManager.stopTunnel(record.id);
+
+    const containersBySandboxId = yield* inspectContainersMap().pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    let nextStatus: SandboxStatus = "stopped";
+    if (containersBySandboxId !== null && !containersBySandboxId.has(record.id)) {
+      nextStatus = "missing";
+    } else {
+      yield* docker.stopContainer(record.containerName).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "container_operation_failed",
+              detail: "Could not stop sandbox container.",
+              cause,
+            }),
+        ),
+      );
+    }
+
+    const updated: SandboxRecord = {
+      ...record,
+      status: nextStatus,
+      tunnelUrl: null,
+      updatedAt: yield* nowIso(),
+    };
+    yield* persistRecord(updated);
+    return yield* toSummary(updated);
+  });
+
+  const restart = Effect.fn("SandboxManager.restart")(function* (sandboxId: SandboxId) {
+    return yield* start(sandboxId);
+  });
+
+  const recreate = Effect.fn("SandboxManager.recreate")(function* (sandboxId: SandboxId) {
+    const record = yield* loadRecordOrFail(sandboxId);
+    yield* tunnelManager.stopTunnel(record.id);
+
+    const containersBySandboxId = yield* inspectContainersMap().pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "docker_unavailable",
+            detail: "Could not inspect sandbox containers.",
+            cause,
+          }),
+      ),
+    );
+    const existingContainer = containersBySandboxId.get(record.id);
+    if (existingContainer) {
+      yield* docker.removeContainer(existingContainer.containerName, { force: true }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "container_operation_failed",
+              detail: "Could not remove old sandbox container.",
+              cause,
+            }),
+        ),
+      );
+    }
+
+    const paths = yield* ensureSandboxDirs(record.id);
+    const adminToken = yield* readOrCreateAdminToken(record.id);
+    const cliResult = yield* cliCache
+      .ensureAntigravityLinuxBinary({ arch: resolveLinuxArch(hostArch) })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "cli_cache_failed",
+              detail: "Could not prepare Linux Antigravity CLI cache.",
+              cause,
+            }),
+        ),
+      );
+
+    yield* writeSandboxSettings(record.id, record.name);
+    const authSync = yield* syncSandboxAuthFromHostState(record.id).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not synchronize host Antigravity auth state.",
+            cause,
+          }),
+      ),
+    );
+
+    yield* docker
+      .createAndStartContainer({
+        sandboxId: record.id,
+        containerName: record.containerName,
+        loopbackPort: record.loopbackPort,
+        mounts: {
+          userdataDir: paths.userdata,
+          workspacesDir: paths.workspaces,
+          toolchainsDir: paths.toolchains,
+          cliCacheDir: cliCache.cliCacheMountDir,
+        },
+        env: {
+          T3CODE_DEV_AUTH_TOKEN: adminToken,
+          T3_SANDBOX_ID: record.id,
+          T3_SANDBOX_NAME: record.name,
+        },
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "container_operation_failed",
+              detail: "Could not recreate sandbox container.",
+              cause,
+            }),
+        ),
+      );
+
+    const tunnelUrl = yield* startTunnelIfNeeded(record);
+    const endpoint = { sandboxId: record.id, loopbackPort: record.loopbackPort, adminToken };
+    yield* adminBridge.setDisplayName(endpoint, record.name).pipe(Effect.ignore);
+    if (authSync.authSyncStatus === "synced") {
+      yield* adminBridge.refreshProviders(endpoint).pipe(Effect.ignore);
+    }
+
+    const timestamp = yield* nowIso();
+    const updated: SandboxRecord = {
+      ...record,
+      status: "running",
+      tunnelUrl,
+      authSyncStatus: authSync.authSyncStatus,
+      authSyncedAt: authSync.authSyncedAt,
+      cliVersion: cliResult.version,
+      cliSyncedAt: timestamp,
+      lastError: null,
+      updatedAt: timestamp,
+    };
+    yield* persistRecord(updated);
+    yield* scheduleDiskUsageRefresh(record.id);
+    return yield* toSummary(updated);
+  });
+
+  const deleteSandbox = Effect.fn("SandboxManager.delete")(function* (sandboxId: SandboxId) {
+    const record = yield* loadRecordOrFail(sandboxId);
+    yield* tunnelManager.stopTunnel(record.id);
+
+    const containersBySandboxId = yield* inspectContainersMap().pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    const existing = containersBySandboxId?.get(record.id);
+    if (existing) {
+      yield* docker.removeContainer(existing.containerName, { force: true }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "container_operation_failed",
+              detail: "Could not remove sandbox container.",
+              cause,
+            }),
+        ),
+      );
+    }
+
+    yield* fs.remove(sandboxPaths(record.id).root, { recursive: true, force: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not remove sandbox storage directory.",
+            cause,
+          }),
+      ),
+    );
+    yield* repository.deleteById(record.id).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not delete sandbox record.",
+            cause,
+          }),
+      ),
+    );
+    yield* Ref.update(diskUsageCacheRef, (current) => {
+      const next = new Map(current);
+      next.delete(record.id);
+      return next;
+    });
+    yield* Ref.update(sessionCountCacheRef, (current) => {
+      const next = new Map(current);
+      next.delete(record.id);
+      return next;
+    });
+    return { sandboxId: record.id, deleted: true } satisfies SandboxDeleteResult;
+  });
+
+  const resetWorkspaces = Effect.fn("SandboxManager.resetWorkspaces")(function* (
+    sandboxId: SandboxId,
+  ) {
+    const record = yield* loadRecordOrFail(sandboxId);
+    const paths = sandboxPaths(record.id);
+    yield* Effect.gen(function* () {
+      const entries = yield* fs
+        .readDirectory(paths.workspaces)
+        .pipe(Effect.orElseSucceed(() => []));
+      for (const entry of entries) {
+        yield* fs.remove(path.join(paths.workspaces, entry), { recursive: true, force: true });
+      }
+      yield* fs.makeDirectory(paths.workspaces, { recursive: true, mode: 0o755 });
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not reset sandbox workspaces.",
+            cause,
+          }),
+      ),
+    );
+    yield* scheduleDiskUsageRefresh(record.id);
+    return yield* toSummary(record);
+  });
+
+  const syncNow = Effect.fn("SandboxManager.syncNow")(function* (sandboxId: SandboxId) {
+    const record = yield* loadRecordOrFail(sandboxId);
+    const cliResult = yield* cliCache
+      .ensureAntigravityLinuxBinary({ arch: resolveLinuxArch(hostArch) })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "cli_cache_failed",
+              detail: "Could not synchronize Linux Antigravity CLI cache.",
+              cause,
+            }),
+        ),
+      );
+
+    yield* writeSandboxSettings(record.id, record.name);
+    const authSync = yield* syncSandboxAuthFromHostState(record.id, {
+      trustDiskDirectly: true,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "storage_failed",
+            detail: "Could not synchronize host Antigravity auth state.",
+            cause,
+          }),
+      ),
+    );
+
+    const containersBySandboxId = yield* inspectContainersMap().pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    const status =
+      containersBySandboxId !== null
+        ? reconcileSingleStatus(record, containersBySandboxId)
+        : record.status;
+
+    let lastError: string | null = null;
+    if (status === "running") {
+      const endpoint = yield* adminEndpointFor(record);
+      if (authSync.authSyncStatus === "synced") {
+        yield* adminBridge.refreshProviders(endpoint, { refreshModels: true }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not refresh providers after sandbox sync.", {
+              sandboxId: record.id,
+              cause,
+            }).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  lastError = "Could not refresh providers on running sandbox.";
+                }),
+              ),
+            ),
+          ),
+        );
+      } else {
+        yield* adminBridge.logoutAntigravity(endpoint).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not log out running sandbox during sync.", {
+              sandboxId: record.id,
+              cause,
+            }).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  lastError = "Could not clear Antigravity session on running sandbox.";
+                }),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    const timestamp = yield* nowIso();
+    const updated: SandboxRecord = {
+      ...record,
+      status,
+      authSyncStatus: authSync.authSyncStatus,
+      authSyncedAt: authSync.authSyncedAt,
+      cliVersion: cliResult.version,
+      cliSyncedAt: timestamp,
+      lastError,
+      updatedAt: timestamp,
+    };
+    yield* persistRecord(updated);
+    yield* scheduleDiskUsageRefresh(record.id);
+    return yield* toSummary(updated);
+  });
+
+  const createCollaboratorGrant = Effect.fn("SandboxManager.createCollaboratorGrant")(function* (
+    input: SandboxCollaboratorGrantInput,
+  ) {
+    const expiresInHours = input.expiresInHours ?? DEFAULT_GRANT_EXPIRES_IN_HOURS;
+    if (
+      !Number.isInteger(expiresInHours) ||
+      expiresInHours < 1 ||
+      expiresInHours > MAX_GRANT_EXPIRES_IN_HOURS
+    ) {
+      return yield* new SandboxError({
+        reason: "invalid_input",
+        detail: `expiresInHours must be between 1 and ${MAX_GRANT_EXPIRES_IN_HOURS}.`,
+      });
+    }
+
+    const now = yield* DateTime.now;
+    const nowMillis = DateTime.toEpochMillis(now);
+    const maxAllowedMillis = nowMillis + MAX_GRANT_EXPIRES_IN_HOURS * 60 * 60 * 1000;
+    const maxSessionExpiresAt =
+      input.maxSessionExpiresAt ?? DateTime.add(now, { hours: expiresInHours });
+    const maxSessionMillis = DateTime.toEpochMillis(maxSessionExpiresAt);
+    if (maxSessionMillis <= nowMillis || maxSessionMillis > maxAllowedMillis) {
+      return yield* new SandboxError({
+        reason: "invalid_input",
+        detail: "maxSessionExpiresAt must be in the future and at most 30 days ahead.",
+      });
+    }
+
+    const record = yield* loadRecordOrFail(input.sandboxId);
+    const activeTunnel = yield* tunnelManager.getTunnel(record.id);
+    const publicUrl = record.customHttpsUrl ?? activeTunnel?.url ?? record.tunnelUrl;
+    if (!publicUrl) {
+      return yield* new SandboxError({
+        reason: "tunnel_failed",
+        detail: "Sandbox has no active HTTPS URL to share.",
+      });
+    }
+
+    const scopes = input.includeTerminal
+      ? [...AuthCollaboratorClientScopes, ...AuthCollaboratorTerminalScopes]
+      : [...AuthCollaboratorClientScopes];
+    const endpoint = yield* adminEndpointFor(record);
+    const credential = yield* adminBridge
+      .createCollaboratorPairingCredential(endpoint, {
+        ...(input.label !== undefined ? { label: input.label } : {}),
+        scopes,
+        modelPolicy: input.modelPolicy,
+        maxSessionExpiresAt,
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "admin_bridge_failed",
+              detail: "Could not create collaborator pairing link on sandbox.",
+              cause,
+            }),
+        ),
+      );
+
+    const requestedExpiry = DateTime.add(now, { hours: expiresInHours });
+    const issuedExpiryMillis = DateTime.toEpochMillis(credential.expiresAt);
+    const effectiveExpiryMillis = Math.min(
+      issuedExpiryMillis,
+      DateTime.toEpochMillis(requestedExpiry),
+      maxSessionMillis,
+    );
+
+    return {
+      sandboxId: record.id,
+      pairingLinkId: credential.id,
+      credential: credential.credential,
+      pairingUrl: buildPairingUrl(publicUrl, credential.credential),
+      ...(input.label !== undefined ? { label: input.label } : {}),
+      expiresAt: DateTime.makeUnsafe(effectiveExpiryMillis),
+      maxSessionExpiresAt,
+      scopes,
+      modelPolicy: input.modelPolicy,
+    } satisfies SandboxCollaboratorGrantResult;
+  });
+
+  const listCollaboratorSessions = Effect.fn("SandboxManager.listCollaboratorSessions")(function* (
+    sandboxId: SandboxId,
+  ) {
+    const record = yield* loadRecordOrFail(sandboxId);
+    const endpoint = yield* adminEndpointFor(record);
+    const sessions = yield* adminBridge.listCollaboratorSessions(endpoint).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "admin_bridge_failed",
+            detail: "Could not list collaborator sessions.",
+            cause,
+          }),
+      ),
+    );
+    yield* Ref.update(sessionCountCacheRef, (current) => {
+      const next = new Map(current);
+      next.set(record.id, sessions.length);
+      return next;
+    });
+    return sessions;
+  });
+
+  const updateCollaboratorModelPolicy = Effect.fn("SandboxManager.updateCollaboratorModelPolicy")(
+    function* (input: SandboxSessionPolicyUpdateInput) {
+      const record = yield* loadRecordOrFail(input.sandboxId);
+      const endpoint = yield* adminEndpointFor(record);
+      return yield* adminBridge
+        .updateCollaboratorModelPolicy(endpoint, {
+          sessionId: input.sessionId,
+          modelPolicy: input.modelPolicy,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new SandboxError({
+                reason: "admin_bridge_failed",
+                detail: "Could not update collaborator model policy.",
+                cause,
+              }),
+          ),
+        );
+    },
+  );
+
+  const revokeCollaboratorSession = Effect.fn("SandboxManager.revokeCollaboratorSession")(
+    function* (input: SandboxRevokeSessionInput) {
+      const record = yield* loadRecordOrFail(input.sandboxId);
+      const endpoint = yield* adminEndpointFor(record);
+      const revoked = yield* adminBridge.revokeCollaboratorSession(endpoint, input.sessionId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "admin_bridge_failed",
+              detail: "Could not revoke collaborator session.",
+              cause,
+            }),
+        ),
+      );
+      if (revoked) {
+        yield* Ref.update(sessionCountCacheRef, (current) => {
+          const existing = current.get(record.id) ?? 0;
+          const next = new Map(current);
+          next.set(record.id, Math.max(0, existing - 1));
+          return next;
+        });
+      }
+      return {
+        sandboxId: record.id,
+        sessionId: input.sessionId,
+        revoked,
+      } satisfies SandboxRevokeSessionResult;
+    },
+  );
+
+  const getUsageSummary = Effect.fn("SandboxManager.getUsageSummary")(function* (
+    sandboxId: SandboxId,
+    input: UsageSummaryInput,
+  ) {
+    const record = yield* loadRecordOrFail(sandboxId);
+    const endpoint = yield* adminEndpointFor(record);
+    return yield* adminBridge.getUsageSummary(endpoint, input).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "admin_bridge_failed",
+            detail: "Could not read usage summary from sandbox.",
+            cause,
+          }),
+      ),
+    );
+  });
+
+  const syncAllSignedIn = Effect.fnUntraced(function* (tokenPath: string) {
+    const records = yield* repository.listAll().pipe(Effect.orElseSucceed(() => []));
+    const containersBySandboxId = yield* inspectContainersMap().pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    yield* authSyncLock.withPermits(1)(
+      Effect.gen(function* () {
+        yield* Ref.set(hostSignedOutRef, false);
+        const sourcePath = (yield* fs.exists(tokenPath).pipe(Effect.orElseSucceed(() => false)))
+          ? tokenPath
+          : defaultHostTokenPath;
+        if (!(yield* fs.exists(sourcePath).pipe(Effect.orElseSucceed(() => false)))) {
+          return;
+        }
+        const timestamp = yield* nowIso();
+        for (const record of records) {
+          const status =
+            containersBySandboxId !== null
+              ? reconcileSingleStatus(record, containersBySandboxId)
+              : record.status;
+          yield* copyHostTokenOneWay(record.id, sourcePath).pipe(
+            Effect.andThen(
+              repository.update({
+                ...record,
+                status,
+                authSyncStatus: "synced",
+                authSyncedAt: timestamp,
+                updatedAt: timestamp,
+              }),
+            ),
+            Effect.ignore,
+          );
+        }
+      }),
+    );
+    for (const record of records) {
+      const status =
+        containersBySandboxId !== null
+          ? reconcileSingleStatus(record, containersBySandboxId)
+          : record.status;
+      if (status !== "running") continue;
+      yield* adminEndpointFor(record).pipe(
+        Effect.flatMap((endpoint) => adminBridge.refreshProviders(endpoint)),
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not refresh sandbox after host sign-in.", {
+            sandboxId: record.id,
+            cause,
+          }),
+        ),
+      );
+    }
+  });
+
+  const syncAllSignedOut = Effect.fnUntraced(function* () {
+    const records = yield* repository.listAll().pipe(Effect.orElseSucceed(() => []));
+    const containersBySandboxId = yield* inspectContainersMap().pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    yield* authSyncLock.withPermits(1)(
+      Effect.gen(function* () {
+        yield* Ref.set(hostSignedOutRef, true);
+        const timestamp = yield* nowIso();
+        for (const record of records) {
+          const status =
+            containersBySandboxId !== null
+              ? reconcileSingleStatus(record, containersBySandboxId)
+              : record.status;
+          yield* deleteSandboxCopiedTokens(record.id);
+          yield* repository
+            .update({
+              ...record,
+              status,
+              authSyncStatus: "host-signed-out",
+              authSyncedAt: null,
+              updatedAt: timestamp,
+            })
+            .pipe(Effect.ignore);
+        }
+      }),
+    );
+    for (const record of records) {
+      const status =
+        containersBySandboxId !== null
+          ? reconcileSingleStatus(record, containersBySandboxId)
+          : record.status;
+      if (status !== "running") continue;
+      yield* adminEndpointFor(record).pipe(
+        Effect.flatMap((endpoint) => adminBridge.logoutAntigravity(endpoint)),
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not log out running sandbox after host sign-out.", {
+            sandboxId: record.id,
+            cause,
+          }),
+        ),
+      );
+    }
+  });
+
+  const syncAllCliVersion = Effect.fnUntraced(function* (version: string) {
+    const cliResult = yield* cliCache
+      .ensureAntigravityLinuxBinary({ arch: resolveLinuxArch(hostArch), targetVersion: version })
+      .pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not update Linux Antigravity CLI cache.", {
+            version,
+            cause,
+          }).pipe(Effect.as(null)),
+        ),
+      );
+    if (cliResult === null) return;
+    const records = yield* repository.listAll().pipe(Effect.orElseSucceed(() => []));
+    const containersBySandboxId = yield* inspectContainersMap().pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    const timestamp = yield* nowIso();
+    for (const record of records) {
+      const status =
+        containersBySandboxId !== null
+          ? reconcileSingleStatus(record, containersBySandboxId)
+          : record.status;
+      yield* repository
+        .update({
+          ...record,
+          status,
+          cliVersion: cliResult.version,
+          cliSyncedAt: timestamp,
+          updatedAt: timestamp,
+        })
+        .pipe(Effect.ignore);
+      if (status !== "running") continue;
+      yield* adminEndpointFor(record).pipe(
+        Effect.flatMap((endpoint) =>
+          adminBridge.refreshProviders(endpoint, { refreshModels: true }),
+        ),
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not refresh sandbox after CLI version change.", {
+            sandboxId: record.id,
+            cause,
+          }),
+        ),
+      );
+    }
+  });
+
+  const handleHostSyncEvent = Effect.fn("SandboxManager.handleHostSyncEvent")(function* (
+    event: AntigravitySyncEvent,
+  ) {
+    switch (event._tag) {
+      case "SignedIn":
+        yield* syncAllSignedIn(event.tokenPath);
+        return;
+      case "SignedOut":
+        yield* syncAllSignedOut();
+        return;
+      case "CliVersionChanged":
+        yield* syncAllCliVersion(event.version);
+        return;
+    }
+  });
+
+  const reconcileOnStartup = Effect.fn("SandboxManager.reconcileOnStartup")(function* () {
+    const dockerHealth = yield* docker.checkHealth().pipe(
+      Effect.orElseSucceed(() => ({
+        available: false as const,
+        reason: "command-failed" as const,
+      })),
+    );
+    if (!dockerHealth.available) {
+      yield* Effect.logWarning("Skipping sandbox startup reconciliation; Docker is unavailable.");
+      return;
+    }
+    const records = yield* repository.listAll().pipe(Effect.orElseSucceed(() => []));
+    if (records.length === 0) return;
+
+    const containersBySandboxId = yield* inspectContainersMap().pipe(
+      Effect.orElseSucceed(() => new Map<string, DockerCliAdapter.InspectedSandboxContainer>()),
+    );
+    const hasHostToken = yield* fs
+      .exists(defaultHostTokenPath)
+      .pipe(Effect.orElseSucceed(() => false));
+    yield* Ref.set(hostSignedOutRef, !hasHostToken);
+    const cachedCli = yield* cliCache
+      .ensureAntigravityLinuxBinary({ arch: resolveLinuxArch(hostArch) })
+      .pipe(Effect.orElseSucceed(() => null));
+
+    for (const record of records) {
+      const reconciledStatus = reconcileSingleStatus(record, containersBySandboxId);
+      let tunnelUrl = reconciledStatus === "running" ? record.tunnelUrl : null;
+      if (reconciledStatus === "running" && record.customHttpsUrl === null) {
+        const existingTunnel = yield* tunnelManager.getTunnel(record.id);
+        tunnelUrl =
+          existingTunnel?.url ??
+          (yield* startTunnelIfNeeded(record).pipe(Effect.orElseSucceed(() => null)));
+      }
+      const authSync = yield* syncSandboxAuthFromHostState(record.id, {
+        trustDiskDirectly: true,
+      }).pipe(
+        Effect.orElseSucceed(() => ({
+          authSyncStatus: record.authSyncStatus,
+          authSyncedAt: record.authSyncedAt,
+        })),
+      );
+      const timestamp = yield* nowIso();
+      const updated: SandboxRecord = {
+        ...record,
+        status: reconciledStatus,
+        tunnelUrl,
+        authSyncStatus: authSync.authSyncStatus,
+        authSyncedAt: authSync.authSyncedAt,
+        ...(cachedCli !== null ? { cliVersion: cachedCli.version, cliSyncedAt: timestamp } : {}),
+        updatedAt: timestamp,
+      };
+      yield* repository.update(updated).pipe(Effect.ignore);
+      yield* scheduleDiskUsageRefresh(record.id);
+
+      if (reconciledStatus === "running") {
+        yield* adminEndpointFor(updated).pipe(
+          Effect.flatMap((endpoint) =>
+            authSync.authSyncStatus === "synced"
+              ? adminBridge.refreshProviders(endpoint, {
+                  refreshModels: cachedCli !== null && cachedCli.version !== record.cliVersion,
+                })
+              : adminBridge.logoutAntigravity(endpoint),
+          ),
+          Effect.ignore,
+        );
+      }
+    }
+  });
+
+  if (Option.isSome(syncEvents)) {
+    yield* Effect.forkIn(
+      Stream.runForEach(syncEvents.value.changes, handleHostSyncEvent),
+      managerScope,
+      { startImmediately: true },
+    );
+  }
+
+  return SandboxManager.of({
+    health,
+    list,
+    create,
+    rename,
+    start,
+    stop,
+    restart,
+    recreate,
+    delete: deleteSandbox,
+    resetWorkspaces,
+    syncNow,
+    createCollaboratorGrant,
+    listCollaboratorSessions,
+    updateCollaboratorModelPolicy,
+    revokeCollaboratorSession,
+    getUsageSummary,
+    reconcileOnStartup,
+    handleHostSyncEvent,
+  });
+});
+
+export const layer = Layer.effect(SandboxManager, make);
