@@ -208,6 +208,16 @@ export const assertCommandModelPolicy = Effect.fn("modelPolicyGuard.assertComman
       isMessageModeRuntimeRequest,
     } = options;
     if (policy === null) return;
+    const assertThreadAndQueueAllowed = Effect.fnUntraced(function* (threadId: ThreadId) {
+      const queuedSelections = yield* getQueuedRunModelSelections(threadId);
+      for (const queuedSelection of queuedSelections) {
+        yield* assertModelSelectionAllowed(queuedSelection, providers, policy);
+      }
+      const threadSelection = yield* getThreadModelSelection(threadId);
+      if (threadSelection !== undefined) {
+        yield* assertModelSelectionAllowed(threadSelection, providers, policy);
+      }
+    });
     let selection: ModelSelection | undefined;
     switch (command.type) {
       case "thread.create":
@@ -217,19 +227,16 @@ export const assertCommandModelPolicy = Effect.fn("modelPolicyGuard.assertComman
         selection = command.modelSelection;
         break;
       case "message.dispatch":
-        selection = command.modelSelection ?? (yield* getThreadModelSelection(command.threadId));
+        if (command.modelSelection !== undefined) {
+          selection = command.modelSelection;
+        } else {
+          yield* assertThreadAndQueueAllowed(command.threadId);
+          return;
+        }
         break;
-      case "queue.resume": {
-        const queuedSelections = yield* getQueuedRunModelSelections(command.threadId);
-        for (const queuedSelection of queuedSelections) {
-          yield* assertModelSelectionAllowed(queuedSelection, providers, policy);
-        }
-        const threadSelection = yield* getThreadModelSelection(command.threadId);
-        if (threadSelection !== undefined) {
-          yield* assertModelSelectionAllowed(threadSelection, providers, policy);
-        }
+      case "queue.resume":
+        yield* assertThreadAndQueueAllowed(command.threadId);
         return;
-      }
       case "queued-run.edit":
         selection =
           command.modelSelection ??
@@ -249,13 +256,17 @@ export const assertCommandModelPolicy = Effect.fn("modelPolicyGuard.assertComman
           (yield* getThreadModelSelection(command.threadId));
         break;
       case "runtime-request.respond":
-        if (command.modelSelection !== undefined) {
-          selection = command.modelSelection;
-        } else if (yield* isMessageModeRuntimeRequest(command.threadId, command.requestId)) {
-          selection = yield* getThreadModelSelection(command.threadId);
-        } else {
+        if (command.decision === "decline" || command.decision === "cancel") {
           return;
         }
+        if (yield* isMessageModeRuntimeRequest(command.threadId, command.requestId)) {
+          if (command.modelSelection !== undefined) {
+            yield* assertModelSelectionAllowed(command.modelSelection, providers, policy);
+          }
+          yield* assertThreadAndQueueAllowed(command.threadId);
+          return;
+        }
+        selection = command.modelSelection;
         break;
       case "thread.fork":
         selection = yield* getThreadModelSelection(command.sourceThreadId);

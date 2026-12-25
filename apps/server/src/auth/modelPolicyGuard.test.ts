@@ -521,6 +521,79 @@ describe("Review Focus #3: revoked persisted thread model and text generation fa
           isMessageModeRuntimeRequest: () => Effect.succeed(false),
         }).pipe(Effect.flip);
         expect(overrideError._tag).toBe("EnvironmentAuthorizationError");
+
+        // Message-mode respond with an allowed override is still rejected if thread or queued run model is disallowed.
+        const allowed: ModelSelection = {
+          instanceId: ProviderInstanceId.make("claude_default"),
+          model: "claude-haiku-4-5",
+        };
+        const messageModeThreadError = yield* assertCommandModelPolicy({
+          command: { ...respondCmd, modelSelection: allowed },
+          providers: allProviders,
+          policy,
+          getThreadModelSelection: () => Effect.succeed(disallowed),
+          getRunModelSelection: () => Effect.undefined,
+          getQueuedRunModelSelections: () => Effect.succeed([]),
+          isMessageModeRuntimeRequest: () => Effect.succeed(true),
+        }).pipe(Effect.flip);
+        expect(messageModeThreadError._tag).toBe("EnvironmentAuthorizationError");
+
+        // Decline and cancel bypass model checks so pending questions can always be dismissed.
+        for (const decision of ["decline", "cancel"] as const) {
+          yield* assertCommandModelPolicy({
+            command: { ...respondCmd, decision, modelSelection: disallowed },
+            providers: allProviders,
+            policy,
+            getThreadModelSelection: () => Effect.die("must not query thread model"),
+            getRunModelSelection: () => Effect.die("must not query run model"),
+            getQueuedRunModelSelections: () => Effect.die("must not query queued models"),
+            isMessageModeRuntimeRequest: () => Effect.die("must not query request capability"),
+          });
+        }
+      }),
+  );
+
+  it.effect(
+    "rejects message.dispatch without modelSelection when a queued run model is disallowed",
+    () =>
+      Effect.gen(function* () {
+        const policy: AuthModelPolicy = {
+          allowedModels: [
+            {
+              providerKind: ProviderDriverKind.make("claudeAgent"),
+              instanceId: ProviderInstanceId.make("claude_default"),
+              models: ["claude-haiku-4-5"],
+            },
+          ],
+        };
+        const allowed: ModelSelection = {
+          instanceId: ProviderInstanceId.make("claude_default"),
+          model: "claude-haiku-4-5",
+        };
+        const disallowed: ModelSelection = {
+          instanceId: ProviderInstanceId.make("claude_default"),
+          model: "claude-opus-4-6",
+        };
+        const err = yield* assertCommandModelPolicy({
+          command: {
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-dispatch-queued"),
+            threadId: ThreadId.make("t-1"),
+            messageId: MessageId.make("m-1"),
+            text: "Follow up",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "user",
+            creationSource: "web",
+          },
+          providers: allProviders,
+          policy,
+          getThreadModelSelection: () => Effect.succeed(allowed),
+          getRunModelSelection: () => Effect.undefined,
+          getQueuedRunModelSelections: () => Effect.succeed([disallowed]),
+          isMessageModeRuntimeRequest: () => Effect.succeed(false),
+        }).pipe(Effect.flip);
+        expect(err._tag).toBe("EnvironmentAuthorizationError");
       }),
   );
 
