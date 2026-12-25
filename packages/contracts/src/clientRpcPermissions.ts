@@ -93,6 +93,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.sandboxCreateCollaboratorGrant]: AuthAccessWriteScope,
   [WS_METHODS.sandboxUpdateCollaboratorModelPolicy]: AuthAccessWriteScope,
   [WS_METHODS.sandboxRevokeCollaboratorSession]: AuthAccessWriteScope,
+  [WS_METHODS.sandboxRevokeShareLink]: AuthAccessWriteScope,
   [WS_METHODS.sandboxImportConversation]: AuthAccessWriteScope,
   [WS_METHODS.vcsPull]: AuthSourceControlWriteScope,
   [WS_METHODS.gitRunStackedAction]: AuthSourceControlWriteScope,

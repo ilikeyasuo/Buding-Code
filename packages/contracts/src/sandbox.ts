@@ -84,11 +84,23 @@ export const SandboxRecord = Schema.Struct({
 });
 export type SandboxRecord = typeof SandboxRecord.Type;
 
+export const SandboxShareLinkSummary = Schema.Struct({
+  pairingLinkId: TrimmedNonEmptyString,
+  pairingUrl: TrimmedNonEmptyString,
+  label: Schema.optionalKey(TrimmedNonEmptyString),
+  createdAt: IsoDateTime,
+  expiresAt: Schema.DateTimeUtc,
+  maxSessionExpiresAt: Schema.NullOr(Schema.DateTimeUtc),
+  modelPolicy: AuthModelPolicy,
+});
+export type SandboxShareLinkSummary = typeof SandboxShareLinkSummary.Type;
+
 export const SandboxSummary = Schema.Struct({
   ...SandboxRecord.fields,
   publicUrl: Schema.NullOr(TrimmedNonEmptyString),
   diskUsageBytes: Schema.NullOr(NonNegativeInt),
   activeCollaboratorSessions: NonNegativeInt,
+  activeShareLinks: Schema.optionalKey(Schema.Array(SandboxShareLinkSummary)),
 });
 export type SandboxSummary = typeof SandboxSummary.Type;
 
@@ -178,6 +190,19 @@ export const SandboxRevokeSessionResult = Schema.Struct({
   revoked: Schema.Boolean,
 });
 export type SandboxRevokeSessionResult = typeof SandboxRevokeSessionResult.Type;
+
+export const SandboxRevokeShareLinkInput = Schema.Struct({
+  sandboxId: SandboxId,
+  pairingLinkId: TrimmedNonEmptyString,
+});
+export type SandboxRevokeShareLinkInput = typeof SandboxRevokeShareLinkInput.Type;
+
+export const SandboxRevokeShareLinkResult = Schema.Struct({
+  sandboxId: SandboxId,
+  pairingLinkId: TrimmedNonEmptyString,
+  revoked: Schema.Boolean,
+});
+export type SandboxRevokeShareLinkResult = typeof SandboxRevokeShareLinkResult.Type;
 
 export const SandboxErrorReason = Schema.Literals([
   "docker_unavailable",

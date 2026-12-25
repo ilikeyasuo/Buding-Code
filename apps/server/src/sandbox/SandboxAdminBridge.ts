@@ -115,6 +115,7 @@ export interface CreateSandboxCollaboratorPairingInput {
   readonly scopes: ReadonlyArray<AuthGrantScope>;
   readonly modelPolicy: AuthModelPolicy;
   readonly maxSessionExpiresAt?: DateTime.Utc | null;
+  readonly ttlMinutes?: number;
 }
 
 export interface WaitForSandboxReadyOptions {
@@ -148,6 +149,13 @@ export class SandboxAdminBridge extends Context.Service<
     readonly listCollaboratorSessions: (
       endpoint: SandboxAdminEndpoint,
     ) => Effect.Effect<ReadonlyArray<AuthClientSession>, SandboxAdminBridgeError>;
+    readonly listActivePairingLinkIds: (
+      endpoint: SandboxAdminEndpoint,
+    ) => Effect.Effect<ReadonlyArray<string>, SandboxAdminBridgeError>;
+    readonly revokePairingLink: (
+      endpoint: SandboxAdminEndpoint,
+      pairingLinkId: string,
+    ) => Effect.Effect<boolean, SandboxAdminBridgeError>;
     readonly updateCollaboratorModelPolicy: (
       endpoint: SandboxAdminEndpoint,
       input: {
@@ -486,6 +494,7 @@ const make = Effect.gen(function* () {
         ...(input.maxSessionExpiresAt
           ? { maxSessionExpiresAt: DateTime.formatIso(input.maxSessionExpiresAt) }
           : {}),
+        ...(input.ttlMinutes !== undefined ? { ttlMinutes: input.ttlMinutes } : {}),
       },
     );
     return yield* decodePairingCredentialResult(json).pipe(
@@ -515,6 +524,42 @@ const make = Effect.gen(function* () {
       );
     },
   );
+
+  const listActivePairingLinkIds = Effect.fn("SandboxAdminBridge.listActivePairingLinkIds")(
+    function* (endpoint: SandboxAdminEndpoint) {
+      return yield* withRpcClient("listActivePairingLinkIds", endpoint, (client) =>
+        client[WS_METHODS.subscribeAuthAccess]({}).pipe(
+          Stream.filter((event) => event.type === "snapshot"),
+          Stream.runHead,
+          Effect.map((head) =>
+            Option.isSome(head) && head.value.type === "snapshot"
+              ? head.value.payload.pairingLinks.map((link) => link.id)
+              : [],
+          ),
+        ),
+      );
+    },
+  );
+
+  const revokePairingLink = Effect.fn("SandboxAdminBridge.revokePairingLink")(function* (
+    endpoint: SandboxAdminEndpoint,
+    pairingLinkId: string,
+  ) {
+    const json = yield* postJson("revokePairingLink", endpoint, "/api/auth/pairing-links/revoke", {
+      pairingLinkId,
+    });
+    const decoded = yield* decodeRevokeClientResponse(json).pipe(
+      Effect.mapError(
+        (error) =>
+          new SandboxAdminBridgeError({
+            sandboxId: endpoint.sandboxId,
+            operation: "revokePairingLink",
+            detail: sanitizeBridgeErrorDetail(error),
+          }),
+      ),
+    );
+    return decoded.revoked;
+  });
 
   const updateCollaboratorModelPolicy = Effect.fn(
     "SandboxAdminBridge.updateCollaboratorModelPolicy",
@@ -625,6 +670,8 @@ const make = Effect.gen(function* () {
     logoutAntigravity,
     createCollaboratorPairingCredential,
     listCollaboratorSessions,
+    listActivePairingLinkIds,
+    revokePairingLink,
     updateCollaboratorModelPolicy,
     revokeCollaboratorSession,
     getUsageSummary,

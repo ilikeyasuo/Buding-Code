@@ -203,6 +203,7 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
     SandboxCliCache.SandboxCliCache.of({
       cliCacheMountDir,
       antigravityCacheDir,
+      codexCacheDir: path.join(cliCacheMountDir, "codex"),
       ensureAntigravityLinuxBinary: (input) =>
         Effect.sync(() => {
           state.cliCacheCalls.push(input);
@@ -218,6 +219,16 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
             reused: true,
           };
         }),
+      ensureCodexLinuxBinary: (input) =>
+        Effect.sync(() => ({
+          version: input.targetVersion ?? "0.166.0",
+          arch: input.arch,
+          executablePath: path.join(cliCacheMountDir, "codex", "0.166.0", "bin", "codex"),
+          currentLinkPath: path.join(cliCacheMountDir, "codex", "current"),
+          cliCacheMountDir,
+          codexCacheDir: path.join(cliCacheMountDir, "codex"),
+          reused: true,
+        })),
     }),
   );
 
@@ -305,6 +316,8 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
         }),
       listCollaboratorSessions: (endpoint) =>
         Effect.succeed(state.sessionsBySandbox.get(endpoint.sandboxId) ?? []),
+      listActivePairingLinkIds: () => Effect.succeed(["link-1"]),
+      revokePairingLink: () => Effect.succeed(true),
       updateCollaboratorModelPolicy: (endpoint, input) =>
         Effect.sync(() => {
           state.policyUpdates.push({ sandboxId: endpoint.sandboxId, ...input });

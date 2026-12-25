@@ -361,6 +361,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.sandboxListCollaboratorSessions]: "sandbox",
   [WS_METHODS.sandboxUpdateCollaboratorModelPolicy]: "sandbox",
   [WS_METHODS.sandboxRevokeCollaboratorSession]: "sandbox",
+  [WS_METHODS.sandboxRevokeShareLink]: "sandbox",
   [WS_METHODS.sandboxImportConversation]: "sandbox",
   [WS_METHODS.projectsListEntries]: "workspace",
   [WS_METHODS.projectsListIgnoredFiles]: "workspace",

@@ -119,47 +119,56 @@ export function findFirstAllowedFallbackModel(input: {
   return { isMissing: true, fallback: null };
 }
 
+const SANDBOX_SUPPORTED_DRIVERS = new Set<string>(["antigravity", "codex"]);
+
 export interface SandboxModelOption {
   readonly key: string;
   readonly providerKind: ProviderDriverKind;
   readonly instanceId: ProviderInstanceId;
+  readonly providerDisplayName: string;
+  readonly providerAccentColor?: string | undefined;
   readonly slug: string;
   readonly label: string;
+  readonly subProvider?: string | undefined;
+  readonly badge?: "new" | undefined;
   readonly group: string | null;
   readonly isDefault?: boolean | undefined;
   readonly supportsReasoningEffort?: boolean | undefined;
 }
 
 export interface SandboxModelGroup {
-  readonly name: string | null;
+  readonly instanceId: ProviderInstanceId;
+  readonly providerKind: ProviderDriverKind;
+  readonly name: string;
+  readonly accentColor?: string | undefined;
   readonly options: ReadonlyArray<SandboxModelOption>;
 }
 
 export interface SandboxModelProviderInput {
   readonly driver: ProviderDriverKind;
   readonly instanceId: ProviderInstanceId;
+  readonly displayName?: string | undefined;
+  readonly accentColor?: string | undefined;
+  readonly enabled?: boolean | undefined;
+  readonly status?: string | undefined;
+  readonly auth?: { readonly status?: string | undefined } | undefined;
   readonly modelCapabilityProfiles?: ModelCapabilityProfiles | undefined;
   readonly models: ReadonlyArray<{
     readonly slug: string;
     readonly name: string;
     readonly subProvider?: string | undefined;
+    readonly badge?: "new" | undefined;
     readonly isDefault?: boolean | undefined;
     readonly capabilities?: ModelCapabilities | null | undefined;
   }>;
 }
 
-function inferModelGroup(model: SandboxModelProviderInput["models"][number]): string | null {
-  const explicit = model.subProvider?.trim();
-  if (explicit) return explicit;
-  const text = `${model.name} ${model.slug}`;
-  if (/\bclaude\b/i.test(text)) return "Claude";
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- model family brand name
-  if (/\bgemini\b/i.test(text)) return "Gemini";
-  if (/\b(?:gpt|o[134]|codex|openai)\b/i.test(text)) return "OpenAI";
-  if (/\b(?:grok|xai)\b/i.test(text)) return "Grok";
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- model family brand name
-  if (/\borchestrator\b/i.test(text)) return "Orchestrator";
-  return null;
+function defaultProviderDisplayName(provider: SandboxModelProviderInput): string {
+  const trimmed = provider.displayName?.trim();
+  if (trimmed) return trimmed;
+  if (provider.driver === "antigravity") return "Antigravity";
+  if (provider.driver === "codex") return "Codex";
+  return provider.driver;
 }
 
 function modelSupportsReasoningEffort(
@@ -180,13 +189,24 @@ function modelSupportsReasoningEffort(
   );
 }
 
+function isSandboxEligibleProvider(provider: SandboxModelProviderInput): boolean {
+  if (!SANDBOX_SUPPORTED_DRIVERS.has(provider.driver)) return false;
+  if (provider.enabled === false || provider.status === "disabled") return false;
+  if (provider.auth?.status === "unauthenticated") return false;
+  return provider.models.length > 0;
+}
+
 export function deriveModelOptions(
   providers: ReadonlyArray<SandboxModelProviderInput>,
 ): readonly SandboxModelOption[] {
-  const antigravity = providers.filter((provider) => provider.driver === "antigravity");
-  const source = antigravity.length > 0 ? antigravity : providers;
+  const eligible = providers.filter(isSandboxEligibleProvider);
+  const source =
+    eligible.length > 0
+      ? eligible
+      : providers.filter((provider) => provider.enabled !== false && provider.models.length > 0);
   const options: SandboxModelOption[] = [];
   for (const provider of source) {
+    const providerDisplayName = defaultProviderDisplayName(provider);
     for (const model of provider.models) {
       const supportsReasoningEffort = modelSupportsReasoningEffort(
         model,
@@ -196,9 +216,13 @@ export function deriveModelOptions(
         key: `${provider.driver}\u0000${provider.instanceId}\u0000${model.slug}`,
         providerKind: provider.driver,
         instanceId: provider.instanceId,
+        providerDisplayName,
+        ...(provider.accentColor ? { providerAccentColor: provider.accentColor } : {}),
         slug: model.slug,
         label: model.name || model.slug,
-        group: inferModelGroup(model),
+        ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+        ...(model.badge ? { badge: model.badge } : {}),
+        group: providerDisplayName,
         ...(model.isDefault ? { isDefault: true } : {}),
         ...(supportsReasoningEffort ? { supportsReasoningEffort: true } : {}),
       });
@@ -210,19 +234,22 @@ export function deriveModelOptions(
 export function groupModelOptions(
   options: ReadonlyArray<SandboxModelOption>,
 ): readonly SandboxModelGroup[] {
-  const groups = new Map<string | null, SandboxModelOption[]>();
+  const groups = new Map<string, SandboxModelGroup & { options: SandboxModelOption[] }>();
   for (const option of options) {
-    let bucket = groups.get(option.group);
+    let bucket = groups.get(option.instanceId);
     if (!bucket) {
-      bucket = [];
-      groups.set(option.group, bucket);
+      bucket = {
+        instanceId: option.instanceId,
+        providerKind: option.providerKind,
+        name: option.providerDisplayName,
+        ...(option.providerAccentColor ? { accentColor: option.providerAccentColor } : {}),
+        options: [],
+      };
+      groups.set(option.instanceId, bucket);
     }
-    bucket.push(option);
+    bucket.options.push(option);
   }
-  return [...groups.entries()].map(([name, groupedOptions]) => ({
-    name,
-    options: groupedOptions,
-  }));
+  return [...groups.values()];
 }
 
 export function buildModelPolicyFromKeys(
@@ -402,6 +429,11 @@ export function createSandboxEnvironmentAtoms<R, E>(
     revokeCollaboratorSession: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:revoke-collaborator-session",
       tag: WS_METHODS.sandboxRevokeCollaboratorSession,
+      onSettled: refreshSessionsAndList,
+    }),
+    revokeShareLink: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:sandbox:revoke-share-link",
+      tag: WS_METHODS.sandboxRevokeShareLink,
       onSettled: refreshSessionsAndList,
     }),
     authSessionUpdateModelPolicy: createEnvironmentRpcCommand(runtime, {

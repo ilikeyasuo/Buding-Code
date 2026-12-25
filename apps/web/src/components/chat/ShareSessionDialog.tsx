@@ -111,6 +111,7 @@ export function ShareSessionDialogHost() {
 export function ShareSessionDialog(props: {
   readonly environmentId: ScopedThreadRef["environmentId"];
   readonly threadRef?: ScopedThreadRef | undefined;
+  readonly initialSpaceId?: SandboxId | undefined;
   readonly onClose: () => void;
 }) {
   const m = useMessages();
@@ -196,6 +197,7 @@ export function ShareSessionDialog(props: {
       }}
       threadId={threadId}
       threadTitle={threadTitle}
+      initialSpaceId={props.initialSpaceId}
       isSignedIn={Boolean(isSignedIn)}
       getRelayAccessToken={readRelayAccessToken}
       health={health}
@@ -213,6 +215,7 @@ export function ShareSessionDialogView(props: {
   readonly onOpenChange: (open: boolean) => void;
   readonly threadId?: ScopedThreadRef["threadId"] | undefined;
   readonly threadTitle?: string | null | undefined;
+  readonly initialSpaceId?: SandboxId | undefined;
   readonly isSignedIn: boolean;
   readonly getRelayAccessToken: () => Promise<string | undefined>;
   readonly health: SandboxDockerHealth | null;
@@ -227,7 +230,9 @@ export function ShareSessionDialogView(props: {
   const modelOptions = deriveModelOptions(props.providers);
 
   const [rechecking, setRechecking] = useState(false);
-  const [spaceTarget, setSpaceTarget] = useState<string>(() => defaultSpaceTarget(props.spaces));
+  const [spaceTarget, setSpaceTarget] = useState<string>(
+    () => props.initialSpaceId ?? defaultSpaceTarget(props.spaces),
+  );
   const [newSpaceName, setNewSpaceName] = useState("");
   const [label, setLabel] = useState("");
   const [expiryValue, setExpiryValue] = useState("24");

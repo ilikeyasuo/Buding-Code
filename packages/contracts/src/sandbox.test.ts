@@ -201,6 +201,7 @@ describe("sandbox and sharing contracts", () => {
       WS_METHODS.sandboxCreateCollaboratorGrant,
       WS_METHODS.sandboxUpdateCollaboratorModelPolicy,
       WS_METHODS.sandboxRevokeCollaboratorSession,
+      WS_METHODS.sandboxRevokeShareLink,
       WS_METHODS.sandboxImportConversation,
       WS_METHODS.authSessionUpdateModelPolicy,
     ] as const;

@@ -6,6 +6,7 @@ import {
   ForwardCompatibleArray,
   ClientSurface,
   ClientWebDeployment,
+  PositiveInt,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -569,6 +570,7 @@ const pairingCredentialFields = {
   scopes: Schema.optionalKey(AuthGrantScopes),
   modelPolicy: Schema.optionalKey(AuthModelPolicy),
   maxSessionExpiresAt: Schema.optionalKey(Schema.DateTimeUtc),
+  ttlMinutes: Schema.optionalKey(PositiveInt),
 };
 
 export const AuthCreatePairingCredentialInput = Schema.Union([

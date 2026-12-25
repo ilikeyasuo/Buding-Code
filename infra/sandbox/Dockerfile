@@ -63,6 +63,7 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     AGY_CLI_DISABLE_AUTO_UPDATE=true \
     SSH_CONNECTION="127.0.0.1 0 127.0.0.1 0" \
     HOME=/var/lib/bud-sandbox/userdata/home \
+    CODEX_HOME=/var/lib/bud-sandbox/userdata/home/.codex \
     T3CODE_HOME=/var/lib/bud-sandbox \
     T3CODE_MODE=web \
     T3CODE_HOST=0.0.0.0 \
@@ -71,11 +72,11 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     MISE_DATA_DIR=/var/lib/bud-sandbox/toolchains \
     T3_SANDBOX_WORKSPACES_ROOT=/workspaces \
     T3CODE_FRPC_PATH=/usr/local/bin/frpc \
-    PATH="/opt/bud-cli/antigravity/current:/var/lib/bud-sandbox/toolchains/shims:${PATH}"
+    PATH="/opt/bud-cli/codex/current/bin:/opt/bud-cli/antigravity/current:/var/lib/bud-sandbox/toolchains/shims:${PATH}"
 
 RUN mkdir -p \
     /workspaces \
-    /var/lib/bud-sandbox/userdata/home \
+    /var/lib/bud-sandbox/userdata/home/.codex \
     /var/lib/bud-sandbox/toolchains \
     /opt/bud-cli
 

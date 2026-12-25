@@ -245,11 +245,13 @@ describe("sandbox model policy helpers", () => {
     expect(countAllowedModels(undefined)).toBeNull();
   });
 
-  it("groups models by family/subProvider and detects reasoning effort support", () => {
+  it("includes enabled Antigravity and Codex models, skips disabled providers, and detects reasoning effort", () => {
     const options = deriveModelOptions([
       {
         driver: ProviderDriverKind.make("antigravity"),
         instanceId: ProviderInstanceId.make("ag-1"),
+        displayName: "Antigravity",
+        enabled: true,
         modelCapabilityProfiles: {
           "thinking-profile": [
             {
@@ -272,8 +274,8 @@ describe("sandbox model policy helpers", () => {
             capabilities: { optionProfileId: "thinking-profile" },
           },
           {
-            slug: "claude-sonnet-4-6",
-            name: "Claude Sonnet 4.6",
+            slug: "claude-sonnet-5-5",
+            name: "Claude Sonnet 5.5",
             capabilities: {
               optionDescriptors: [
                 {
@@ -286,27 +288,34 @@ describe("sandbox model policy helpers", () => {
               ],
             },
           },
-          {
-            slug: "custom-model",
-            name: "Custom Model",
-            subProvider: "Vertex",
-            capabilities: null,
-          },
         ],
+      },
+      {
+        driver: ProviderDriverKind.make("codex"),
+        instanceId: ProviderInstanceId.make("codex-1"),
+        displayName: "Codex",
+        enabled: true,
+        models: [{ slug: "gpt-6.3-astra", name: "GPT-6.3 Astra", capabilities: null }],
+      },
+      {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        instanceId: ProviderInstanceId.make("cl-disabled"),
+        displayName: "Claude",
+        enabled: false,
+        models: [{ slug: "claude-opus-4", name: "Claude Opus 4", capabilities: null }],
       },
     ]);
 
     expect(
-      options.map((option) => [option.group, Boolean(option.supportsReasoningEffort)]),
+      options.map((option) => [option.group, option.slug, Boolean(option.supportsReasoningEffort)]),
     ).toEqual([
-      ["Gemini", true],
-      ["Claude", true],
-      ["Vertex", false],
+      ["Antigravity", "gemini-4-neon", true],
+      ["Antigravity", "claude-sonnet-5-5", true],
+      ["Codex", "gpt-6.3-astra", false],
     ]);
     expect(groupModelOptions(options).map((group) => [group.name, group.options.length])).toEqual([
-      ["Gemini", 1],
-      ["Claude", 1],
-      ["Vertex", 1],
+      ["Antigravity", 2],
+      ["Codex", 1],
     ]);
   });
 });

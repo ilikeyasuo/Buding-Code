@@ -1637,6 +1637,9 @@ export const make = Effect.gen(function* () {
           ? `${PEER_LINK_PAIRING_SUBJECT_PREFIX}${input.access}`
           : "one-time-token",
       ...(input?.label ? { label: input.label } : {}),
+      ...(input?.ttlMinutes !== undefined
+        ? { ttl: Duration.minutes(Math.min(input.ttlMinutes, 7 * 24 * 60)) }
+        : {}),
       ...(input?.modelPolicy !== undefined ? { modelPolicy: input.modelPolicy } : {}),
       ...(input?.maxSessionExpiresAt !== undefined
         ? { maxSessionExpiresAt: input.maxSessionExpiresAt }

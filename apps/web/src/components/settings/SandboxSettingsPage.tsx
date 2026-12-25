@@ -323,7 +323,12 @@ export function SandboxSettingsView(props: {
   const [busySandboxId, setBusySandboxId] = useState<SandboxId | null>(null);
 
   const [createShareOpen, setCreateShareOpen] = useState(false);
-  const [collaboratorSandbox, setCollaboratorSandbox] = useState<SandboxSummary | null>(null);
+  const [createShareSpaceId, setCreateShareSpaceId] = useState<SandboxId | undefined>(undefined);
+  const [collaboratorSandboxId, setCollaboratorSandboxId] = useState<SandboxId | null>(null);
+  const collaboratorSandbox =
+    collaboratorSandboxId !== null
+      ? (sandboxes.find((item) => item.id === collaboratorSandboxId) ?? null)
+      : null;
   const [confirmAction, setConfirmAction] = useState<{
     readonly kind: "delete" | "reset";
     readonly sandbox: SandboxSummary;
@@ -474,7 +479,10 @@ export function SandboxSettingsView(props: {
               type="button"
               size="sm"
               disabled={!canOpenCreateShare || dockerUnavailable}
-              onClick={() => setCreateShareOpen(true)}
+              onClick={() => {
+                setCreateShareSpaceId(undefined);
+                setCreateShareOpen(true);
+              }}
             >
               <Link2Icon />
               <T>Create share link</T>
@@ -494,7 +502,10 @@ export function SandboxSettingsView(props: {
               type="button"
               size="sm"
               disabled={!canOpenCreateShare || dockerUnavailable}
-              onClick={() => setCreateShareOpen(true)}
+              onClick={() => {
+                setCreateShareSpaceId(undefined);
+                setCreateShareOpen(true);
+              }}
             >
               <Link2Icon />
               <T>Create share link</T>
@@ -594,7 +605,7 @@ export function SandboxSettingsView(props: {
                         type="button"
                         size="sm"
                         variant="outline"
-                        onClick={() => setCollaboratorSandbox(sandbox)}
+                        onClick={() => setCollaboratorSandboxId(sandbox.id)}
                       >
                         <UsersIcon />
                         <T>
@@ -619,37 +630,52 @@ export function SandboxSettingsView(props: {
                   </div>
 
                   <div className="grid gap-2 text-muted-foreground text-xs sm:grid-cols-2 lg:grid-cols-4">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-foreground">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="shrink-0 font-medium text-foreground">
                         <T>Container</T>
                       </span>
                       <code dir="ltr" className="truncate font-mono">
                         {sandbox.containerName}
                       </code>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-foreground">
-                        <T>URL</T>
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="shrink-0 font-medium text-foreground">
+                        <T>Share link</T>
                       </span>
-                      {sandbox.publicUrl ? (
+                      {sandbox.activeShareLinks && sandbox.activeShareLinks.length > 0 ? (
                         <>
                           <code dir="ltr" className="truncate font-mono">
-                            {sandbox.publicUrl}
+                            {sandbox.activeShareLinks[0]!.pairingUrl}
                           </code>
                           <Button
                             type="button"
                             size="icon-xs"
                             variant="ghost"
-                            aria-label={gt`Copy public URL`}
+                            aria-label={gt`Copy share link`}
                             onClick={() =>
-                              void copyToClipboard(sandbox.publicUrl ?? "", sandbox.id)
+                              void copyToClipboard(
+                                sandbox.activeShareLinks![0]!.pairingUrl,
+                                sandbox.id,
+                              )
                             }
                           >
                             {isCopied && copiedKey === sandbox.id ? <CheckIcon /> : <CopyIcon />}
                           </Button>
                         </>
                       ) : (
-                        <span>{gt`None`}</span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={!canOpenCreateShare || dockerUnavailable}
+                          onClick={() => {
+                            setCreateShareSpaceId(sandbox.id);
+                            setCreateShareOpen(true);
+                          }}
+                        >
+                          <Link2Icon />
+                          <T>New link</T>
+                        </Button>
                       )}
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -773,8 +799,12 @@ export function SandboxSettingsView(props: {
           <ShareSessionDialogView
             open
             onOpenChange={(open) => {
-              if (!open) setCreateShareOpen(false);
+              if (!open) {
+                setCreateShareOpen(false);
+                setCreateShareSpaceId(undefined);
+              }
             }}
+            initialSpaceId={createShareSpaceId}
             isSignedIn={props.createSharePreview.isSignedIn}
             getRelayAccessToken={props.createSharePreview.getRelayAccessToken}
             health={health}
@@ -787,7 +817,11 @@ export function SandboxSettingsView(props: {
         ) : (
           <ShareSessionDialog
             environmentId={environmentId}
-            onClose={() => setCreateShareOpen(false)}
+            initialSpaceId={createShareSpaceId}
+            onClose={() => {
+              setCreateShareOpen(false);
+              setCreateShareSpaceId(undefined);
+            }}
           />
         )
       ) : null}
@@ -797,7 +831,7 @@ export function SandboxSettingsView(props: {
           <SandboxCollaboratorDialogView
             open
             onOpenChange={(open) => {
-              if (!open) setCollaboratorSandbox(null);
+              if (!open) setCollaboratorSandboxId(null);
             }}
             sandbox={collaboratorSandbox}
             providers={props.providers}
@@ -811,7 +845,7 @@ export function SandboxSettingsView(props: {
             key={`${environmentId}:${collaboratorSandbox.id}`}
             open
             onOpenChange={(open) => {
-              if (!open) setCollaboratorSandbox(null);
+              if (!open) setCollaboratorSandboxId(null);
             }}
             environmentId={environmentId}
             sandbox={collaboratorSandbox}

@@ -91,6 +91,7 @@ export interface SandboxCollaboratorActions {
     readonly modelPolicy: AuthModelPolicy | null;
   }) => Promise<boolean>;
   readonly revokeSession: (sessionId: AuthSessionId) => Promise<boolean>;
+  readonly revokeShareLink?: (pairingLinkId: string) => Promise<boolean>;
 }
 
 export interface SandboxCollaboratorPermissions {
@@ -145,6 +146,9 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
   const revokeSessionCmd = useAtomCommand(sandboxEnvironment.revokeCollaboratorSession, {
     reportFailure: false,
   });
+  const revokeShareLinkCmd = useAtomCommand(sandboxEnvironment.revokeShareLink, {
+    reportFailure: false,
+  });
 
   const actions: SandboxCollaboratorActions = {
     createGrant: async (input) => {
@@ -187,6 +191,25 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
           stackedThreadToast({
             type: "error",
             title: m("Could not revoke session"),
+            description: thrownErrorMessage(err, m) ?? m("An error occurred."),
+          }),
+        );
+        return false;
+      }
+      return true;
+    },
+    revokeShareLink: async (pairingLinkId) => {
+      const result = await revokeShareLinkCmd({
+        environmentId: props.environmentId,
+        input: { sandboxId: props.sandbox.id, pairingLinkId },
+      });
+      if (result._tag === "Failure") {
+        if (isAtomCommandInterrupted(result)) return false;
+        const err = squashAtomCommandFailure(result);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: m("Could not revoke share link"),
             description: thrownErrorMessage(err, m) ?? m("An error occurred."),
           }),
         );
@@ -238,7 +261,9 @@ export function SandboxCollaboratorDialogView(props: {
   const [editingSessionId, setEditingSessionId] = useState<AuthSessionId | null>(null);
   const [editingKeys, setEditingKeys] = useState<Set<string>>(new Set());
   const [busySessionId, setBusySessionId] = useState<AuthSessionId | null>(null);
+  const [busyShareLinkId, setBusyShareLinkId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const activeShareLinks = props.sandbox.activeShareLinks ?? [];
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const { copyToClipboard, isCopied } = useCopyToClipboard<string>({
@@ -317,6 +342,20 @@ export function SandboxCollaboratorDialogView(props: {
       stackedThreadToast({
         type: "success",
         title: gt`Session revoked`,
+      }),
+    );
+  };
+
+  const handleRevokeShareLink = async (pairingLinkId: string) => {
+    if (!canRevoke || !props.actions.revokeShareLink || busyShareLinkId !== null) return;
+    setBusyShareLinkId(pairingLinkId);
+    const ok = await props.actions.revokeShareLink(pairingLinkId);
+    setBusyShareLinkId(null);
+    if (!ok) return;
+    toastManager.add(
+      stackedThreadToast({
+        type: "success",
+        title: gt`Share link revoked`,
       }),
     );
   };
@@ -444,6 +483,88 @@ export function SandboxCollaboratorDialogView(props: {
                 </div>
               ) : null}
             </section>
+
+            {activeShareLinks.length > 0 ? (
+              <section className="flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-medium text-sm">
+                    <T>Active share links</T>
+                  </h3>
+                  <span className="text-muted-foreground text-xs">
+                    <T>Unused links stay here so you can copy them again anytime.</T>
+                  </span>
+                </div>
+                <div className="flex flex-col divide-y rounded-lg border">
+                  {activeShareLinks.map((link) => {
+                    const modelCount = countAllowedModels(link.modelPolicy);
+                    const isBusyLink = busyShareLinkId === link.pairingLinkId;
+                    return (
+                      <div key={link.pairingLinkId} className="flex flex-col gap-2 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-col gap-0.5">
+                            <span className="truncate font-medium text-sm">
+                              {link.label ?? gt`Unnamed share link`}
+                            </span>
+                            <span className="text-muted-foreground text-xs">
+                              {link.maxSessionExpiresAt === null ? (
+                                <T>Access never expires</T>
+                              ) : (
+                                <T>
+                                  Access expires{" "}
+                                  <Var>{formatGrantExpiry(link.maxSessionExpiresAt)}</Var>
+                                </T>
+                              )}
+                              {" · "}
+                              <T>
+                                <Var>{modelCount === null ? gt`All` : String(modelCount)}</Var>{" "}
+                                models
+                              </T>
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              onClick={() =>
+                                void copyToClipboard(link.pairingUrl, `link-${link.pairingLinkId}`)
+                              }
+                            >
+                              {isCopied && copiedKey === `link-${link.pairingLinkId}` ? (
+                                <CheckIcon />
+                              ) : (
+                                <CopyIcon />
+                              )}
+                              {isCopied && copiedKey === `link-${link.pairingLinkId}`
+                                ? gt`Copied`
+                                : gt`Copy link`}
+                            </Button>
+                            {props.actions.revokeShareLink ? (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={!canRevoke || isBusyLink}
+                                onClick={() => void handleRevokeShareLink(link.pairingLinkId)}
+                              >
+                                <Trash2Icon />
+                                <T>Revoke</T>
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                        <code
+                          dir="ltr"
+                          className="overflow-x-auto whitespace-nowrap rounded bg-muted/40 px-2 py-1 font-mono text-2xs text-muted-foreground"
+                        >
+                          {link.pairingUrl}
+                        </code>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : null}
 
             <section className="flex flex-col gap-3">
               <h3 className="font-medium text-sm">

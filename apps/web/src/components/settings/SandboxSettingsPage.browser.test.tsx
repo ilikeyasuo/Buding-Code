@@ -42,6 +42,24 @@ const sampleSandbox: SandboxSummary = {
   lastError: null,
   diskUsageBytes: 1_073_741_824,
   activeCollaboratorSessions: 1,
+  activeShareLinks: [
+    {
+      pairingLinkId: "link-active-1",
+      pairingUrl: "https://sbx-1.buding-code.dingdingzi.top:18443/pair#token=SAVEDLINK99",
+      label: "Alex",
+      createdAt: "2026-12-25T09:50:00.000Z",
+      expiresAt: DateTime.makeUnsafe("2026-12-26T09:50:00.000Z"),
+      maxSessionExpiresAt: null,
+      modelPolicy: {
+        allowedModels: [
+          {
+            providerKind: ProviderDriverKind.make("antigravity"),
+            models: ["gemini-2.5-pro"],
+          },
+        ],
+      },
+    },
+  ],
   createdAt: "2026-12-25T09:00:00.000Z",
   updatedAt: "2026-12-25T10:00:00.000Z",
 };
@@ -80,8 +98,22 @@ const sampleProviders: readonly ServerProvider[] = [
         },
       },
       { slug: "gemini-2.5-flash", name: "Gemini 2.5 Flash", isCustom: false, capabilities: null },
-      { slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", isCustom: false, capabilities: null },
+      { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", isCustom: false, capabilities: null },
     ],
+  },
+  {
+    instanceId: ProviderInstanceId.make("codex-main"),
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex",
+    enabled: true,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-12-25T10:00:00.000Z",
+    installed: true,
+    version: null,
+    slashCommands: [],
+    skills: [],
+    models: [{ slug: "gpt-6.3-astra", name: "GPT-6.3 Astra", isCustom: false, capabilities: null }],
   },
 ];
 
@@ -275,14 +307,23 @@ describe("SandboxSettingsView", () => {
     await expect.element(page.getByText(/42\.5k\s*tokens/i)).toBeVisible();
 
     // Unchecking all models warns and disables submission.
-    await userEvent.click(page.getByRole("button", { name: "None" }));
+    await userEvent.click(page.getByRole("button", { name: "Clear all" }));
     await expect
       .element(page.getByText(/Select at least one model to avoid denying all models/i))
       .toBeVisible();
     await expect.element(page.getByRole("button", { name: /Create pairing link/i })).toBeDisabled();
 
+    // Active share link is visible for re-copying even after closing the creation dialog.
+    await expect
+      .element(
+        page
+          .getByRole("dialog")
+          .getByText("https://sbx-1.buding-code.dingdingzi.top:18443/pair#token=SAVEDLINK99"),
+      )
+      .toBeVisible();
+
     // Selecting all re-enables and creates a pairing link.
-    await userEvent.click(page.getByRole("button", { name: "All" }));
+    await userEvent.click(page.getByRole("button", { name: "Select all" }));
     await page.getByRole("textbox", { name: /Label/i }).fill("Reviewer");
     await userEvent.click(page.getByRole("button", { name: /Create pairing link/i }));
     expect(createGrant).toHaveBeenCalledWith(
@@ -356,9 +397,13 @@ describe("SandboxSettingsView", () => {
     await expect.element(dialog).toBeVisible();
     await expect.element(dialog.getByText(/Create shared session link/i)).toBeVisible();
     await expect.element(dialog.getByText(/reasoning effort/i)).toBeVisible();
-    await expect.element(dialog.getByText("Gemini", { exact: true })).toBeVisible();
-    await expect.element(dialog.getByText("Claude", { exact: true })).toBeVisible();
+    await expect.element(dialog.getByRole("tab", { name: "Antigravity" })).toBeVisible();
+    await expect.element(dialog.getByRole("tab", { name: "Codex" })).toBeVisible();
     await expect.element(dialog.getByText("Reasoning")).toBeVisible();
+
+    // Switch provider rail to Codex and verify Codex models appear cleanly.
+    await userEvent.click(dialog.getByRole("tab", { name: "Codex" }));
+    await expect.element(dialog.getByText("GPT-6.3 Astra")).toBeVisible();
 
     await dialog.getByRole("textbox", { name: /Shared space name/i }).fill("For Teammates");
     await dialog.getByRole("textbox", { name: /Label/i }).fill("Team");

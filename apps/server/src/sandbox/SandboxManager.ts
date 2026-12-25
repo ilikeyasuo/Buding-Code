@@ -22,7 +22,10 @@ import {
   type SandboxRenameInput,
   type SandboxRevokeSessionInput,
   type SandboxRevokeSessionResult,
+  type SandboxRevokeShareLinkInput,
+  type SandboxRevokeShareLinkResult,
   type SandboxSessionPolicyUpdateInput,
+  SandboxShareLinkSummary,
   type SandboxStatus,
   type SandboxSummary,
 } from "@t3tools/contracts/sandbox";
@@ -59,12 +62,17 @@ import * as SandboxCliCache from "./SandboxCliCache.ts";
 import * as SandboxRelayLinker from "./SandboxRelayLinker.ts";
 
 const SANDBOX_ANTIGRAVITY_BINARY_PATH = `${DockerCliAdapter.SANDBOX_CONTAINER_PATHS.cliCache}/antigravity/current/antigravity`;
+const SANDBOX_CODEX_BINARY_PATH = `${DockerCliAdapter.SANDBOX_CONTAINER_PATHS.cliCache}/codex/current/bin/codex`;
 const DEFAULT_GRANT_EXPIRES_IN_HOURS = 24;
 const MAX_GRANT_EXPIRES_IN_HOURS = 720;
+const MAX_PAIRING_LINK_TTL_MINUTES = 7 * 24 * 60;
 const MAX_PORT_ALLOCATION_ATTEMPTS = 16;
 const SANDBOX_ID_SAFE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/iu;
 
 const encodeUnknownJson = Schema.encodeEffect(fromJsonStringPretty(Schema.Unknown));
+const ShareLinksList = Schema.Array(SandboxShareLinkSummary);
+const decodeShareLinks = Schema.decodeUnknownOption(Schema.fromJsonString(ShareLinksList));
+const encodeShareLinks = Schema.encodeEffect(fromJsonStringPretty(ShareLinksList));
 
 function resolveLinuxArch(hostArch: string): "x64" | "arm64" {
   return hostArch === "arm64" ? "arm64" : "x64";
@@ -162,6 +170,9 @@ export class SandboxManager extends Context.Service<
     readonly revokeCollaboratorSession: (
       input: SandboxRevokeSessionInput,
     ) => Effect.Effect<SandboxRevokeSessionResult, SandboxError>;
+    readonly revokeShareLink: (
+      input: SandboxRevokeShareLinkInput,
+    ) => Effect.Effect<SandboxRevokeShareLinkResult, SandboxError>;
     readonly getUsageSummary: (
       sandboxId: SandboxId,
       input: UsageSummaryInput,
@@ -177,6 +188,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const homeDir = yield* HostProcess.HomeDirectory;
   const hostArch = yield* HostProcess.Architecture;
+  const hostEnv = yield* HostProcess.Environment;
   const net = yield* NetService.NetService;
   const repository = yield* SandboxInstances.SandboxInstanceRepository;
   const docker = yield* DockerCliAdapter.DockerCliAdapter;
@@ -198,6 +210,11 @@ const make = Effect.gen(function* () {
 
   const sandboxesRoot = path.join(config.stateDir, "sandboxes");
   const defaultHostTokenPath = resolveSharedAntigravityTokenPath(path, homeDir);
+  const hostCodexHomeDir =
+    hostEnv.CODEX_HOME && hostEnv.CODEX_HOME.trim().length > 0
+      ? hostEnv.CODEX_HOME.trim()
+      : path.join(homeDir, ".codex");
+  const defaultHostCodexAuthPath = path.join(hostCodexHomeDir, "auth.json");
 
   const nowIso = Effect.fnUntraced(function* () {
     return DateTime.formatIso(yield* DateTime.now);
@@ -221,14 +238,69 @@ const make = Effect.gen(function* () {
     return {
       root,
       adminToken: path.join(userdata, ".sandbox-admin-token"),
+      shareLinks: path.join(root, "share-links.json"),
       userdata,
       workspaces: path.join(root, "workspaces"),
       toolchains: path.join(root, "toolchains"),
       settings: path.join(userdata, "settings.json"),
       token: path.join(userdata, "home", ".gemini", "antigravity-acp", "antigravity-oauth-token"),
+      codexAuth: path.join(userdata, "home", ".codex", "auth.json"),
       providersAntigravity: path.join(userdata, "providers", "antigravity"),
     };
   };
+
+  const readStoredShareLinks = Effect.fnUntraced(function* (sandboxId: SandboxId) {
+    const raw = yield* fs
+      .readFileString(sandboxPaths(sandboxId).shareLinks)
+      .pipe(Effect.orElseSucceed(() => ""));
+    if (!raw.trim()) return [] as ReadonlyArray<SandboxShareLinkSummary>;
+    const decoded = decodeShareLinks(raw);
+    if (Option.isNone(decoded)) return [] as ReadonlyArray<SandboxShareLinkSummary>;
+    const nowMillis = DateTime.toEpochMillis(yield* DateTime.now);
+    return decoded.value.filter((entry) => DateTime.toEpochMillis(entry.expiresAt) > nowMillis);
+  });
+
+  const writeStoredShareLinks = Effect.fnUntraced(function* (
+    sandboxId: SandboxId,
+    links: ReadonlyArray<SandboxShareLinkSummary>,
+  ) {
+    const encoded = yield* encodeShareLinks(links).pipe(Effect.orElseSucceed(() => "[]"));
+    yield* writeSecretFile(sandboxPaths(sandboxId).shareLinks, `${encoded}\n`).pipe(Effect.ignore);
+  });
+
+  const recordShareLink = Effect.fnUntraced(function* (
+    sandboxId: SandboxId,
+    entry: SandboxShareLinkSummary,
+  ) {
+    const existing = yield* readStoredShareLinks(sandboxId);
+    const next = [entry, ...existing.filter((item) => item.pairingLinkId !== entry.pairingLinkId)];
+    yield* writeStoredShareLinks(sandboxId, next);
+  });
+
+  const pruneStoredShareLinks = Effect.fnUntraced(function* (
+    sandboxId: SandboxId,
+    livePairingLinkIds: ReadonlySet<string>,
+  ) {
+    const existing = yield* readStoredShareLinks(sandboxId);
+    const filtered = existing.filter((item) => livePairingLinkIds.has(item.pairingLinkId));
+    if (filtered.length !== existing.length) {
+      yield* writeStoredShareLinks(sandboxId, filtered);
+    }
+  });
+
+  const ensureCodexCliIfPresent = Effect.fnUntraced(function* () {
+    const hasCodexAuth = yield* fs
+      .exists(defaultHostCodexAuthPath)
+      .pipe(Effect.orElseSucceed(() => false));
+    if (!hasCodexAuth) return null;
+    return yield* cliCache.ensureCodexLinuxBinary({ arch: resolveLinuxArch(hostArch) }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not prepare Linux Codex CLI cache; continuing without Codex.", {
+          cause,
+        }).pipe(Effect.as(null)),
+      ),
+    );
+  });
 
   const resolveImageBuildOptions = Effect.fnUntraced(function* () {
     const rootsToSearch = [import.meta.dirname, process.cwd()];
@@ -440,6 +512,22 @@ const make = Effect.gen(function* () {
         ? { ...(existingAntigravity.config as Record<string, unknown>) }
         : {};
 
+    const hostHasCodexAuth = yield* fs
+      .exists(defaultHostCodexAuthPath)
+      .pipe(Effect.orElseSucceed(() => false));
+    const existingCodex =
+      typeof existingProviders.codex === "object" &&
+      existingProviders.codex !== null &&
+      !Array.isArray(existingProviders.codex)
+        ? { ...(existingProviders.codex as Record<string, unknown>) }
+        : {};
+    const existingCodexConfig =
+      typeof existingCodex.config === "object" &&
+      existingCodex.config !== null &&
+      !Array.isArray(existingCodex.config)
+        ? { ...(existingCodex.config as Record<string, unknown>) }
+        : {};
+
     existingProviders.antigravity = {
       ...existingAntigravity,
       driver: "antigravity",
@@ -450,6 +538,18 @@ const make = Effect.gen(function* () {
         enabled: true,
         authMethod: "oauth-personal",
         binaryPath: SANDBOX_ANTIGRAVITY_BINARY_PATH,
+      },
+    };
+    existingProviders.codex = {
+      ...existingCodex,
+      driver: "codex",
+      displayName: "Codex",
+      enabled: hostHasCodexAuth,
+      config: {
+        ...existingCodexConfig,
+        enabled: hostHasCodexAuth,
+        binaryPath: SANDBOX_CODEX_BINARY_PATH,
+        homePath: DockerCliAdapter.SANDBOX_CONTAINER_PATHS.codexHome,
       },
     };
     const nextSettings = {
@@ -526,19 +626,37 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const sourcePath = options?.sourceTokenPath ?? defaultHostTokenPath;
         const diskHasToken = yield* fs.exists(sourcePath).pipe(Effect.orElseSucceed(() => false));
+        const diskHasCodexAuth = yield* fs
+          .exists(defaultHostCodexAuthPath)
+          .pipe(Effect.orElseSucceed(() => false));
         if (options?.trustDiskDirectly) {
           yield* Ref.set(hostSignedOutRef, !diskHasToken);
           yield* Ref.set(explicitSignedOutRef, !diskHasToken);
         }
         const hostSignedOut = yield* Ref.get(hostSignedOutRef);
+        let anySynced = false;
+
         if (!hostSignedOut && diskHasToken) {
           yield* copyHostTokenOneWay(sandboxId, sourcePath);
+          anySynced = true;
+        } else {
+          yield* deleteSandboxCopiedTokens(sandboxId);
+        }
+
+        if (diskHasCodexAuth) {
+          const codexAuthBytes = yield* fs.readFileString(defaultHostCodexAuthPath);
+          yield* writeSecretFile(sandboxPaths(sandboxId).codexAuth, codexAuthBytes);
+          anySynced = true;
+        } else {
+          yield* fs.remove(sandboxPaths(sandboxId).codexAuth, { force: true }).pipe(Effect.ignore);
+        }
+
+        if (anySynced) {
           return {
             authSyncStatus: "synced" as const,
             authSyncedAt: yield* nowIso(),
           };
         }
-        yield* deleteSandboxCopiedTokens(sandboxId);
         return {
           authSyncStatus: "host-signed-out" as const,
           authSyncedAt: null,
@@ -551,11 +669,13 @@ const make = Effect.gen(function* () {
     const publicUrl = record.status === "running" ? record.tunnelUrl : null;
     const diskUsage = yield* Ref.get(diskUsageCacheRef);
     const sessionCounts = yield* Ref.get(sessionCountCacheRef);
+    const activeShareLinks = yield* readStoredShareLinks(record.id);
     return {
       ...record,
       publicUrl,
       diskUsageBytes: diskUsage.get(record.id) ?? null,
       activeCollaboratorSessions: sessionCounts.get(record.id) ?? 0,
+      activeShareLinks,
     } satisfies SandboxSummary;
   });
 
@@ -752,6 +872,7 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
+      yield* ensureCodexCliIfPresent();
 
       yield* writeSandboxSettings(sandboxId, input.name);
 
@@ -1076,6 +1197,7 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
+    yield* ensureCodexCliIfPresent();
 
     yield* writeSandboxSettings(record.id, record.name);
     const authSync = yield* syncSandboxAuthFromHostState(record.id).pipe(
@@ -1268,6 +1390,7 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
+    yield* ensureCodexCliIfPresent();
 
     yield* writeSandboxSettings(record.id, record.name);
     const authSync = yield* syncSandboxAuthFromHostState(record.id, {
@@ -1426,7 +1549,9 @@ const make = Effect.gen(function* () {
           handoffId: `share-${NodeCrypto.randomUUID().slice(0, 12)}`,
           title: options.importedConversation.title,
           modelSelection: {
-            instanceId: ProviderInstanceId.make("antigravity"),
+            instanceId: ProviderInstanceId.make(
+              firstAllowedEntry.providerKind === "codex" ? "codex" : "antigravity",
+            ),
             model: firstAllowedModel,
           },
           messages: options.importedConversation.messages,
@@ -1448,12 +1573,17 @@ const make = Effect.gen(function* () {
     const scopes = includeTerminal
       ? [...AuthCollaboratorClientScopes, ...AuthCollaboratorTerminalScopes]
       : [...AuthCollaboratorClientScopes];
+    const ttlMinutes =
+      expiresInHours === null
+        ? MAX_PAIRING_LINK_TTL_MINUTES
+        : Math.min(expiresInHours * 60, MAX_PAIRING_LINK_TTL_MINUTES);
     const credential = yield* adminBridge
       .createCollaboratorPairingCredential(endpoint, {
         ...(input.label !== undefined ? { label: input.label } : {}),
         scopes,
         modelPolicy: input.modelPolicy,
         maxSessionExpiresAt,
+        ttlMinutes,
       })
       .pipe(
         Effect.mapError(
@@ -1476,13 +1606,25 @@ const make = Effect.gen(function* () {
           )
         : issuedExpiryMillis;
 
+    const pairingUrl = buildPairingUrl(publicUrl, credential.credential);
+    const expiresAt = DateTime.makeUnsafe(effectiveExpiryMillis);
+    yield* recordShareLink(record.id, {
+      pairingLinkId: credential.id,
+      pairingUrl,
+      ...(input.label !== undefined ? { label: input.label } : {}),
+      createdAt: DateTime.formatIso(now),
+      expiresAt,
+      maxSessionExpiresAt,
+      modelPolicy: input.modelPolicy,
+    });
+
     return {
       sandboxId: record.id,
       pairingLinkId: credential.id,
       credential: credential.credential,
-      pairingUrl: buildPairingUrl(publicUrl, credential.credential),
+      pairingUrl,
       ...(input.label !== undefined ? { label: input.label } : {}),
-      expiresAt: DateTime.makeUnsafe(effectiveExpiryMillis),
+      expiresAt,
       maxSessionExpiresAt,
       scopes,
       modelPolicy: input.modelPolicy,
@@ -1504,6 +1646,10 @@ const make = Effect.gen(function* () {
             cause,
           }),
       ),
+    );
+    yield* adminBridge.listActivePairingLinkIds(endpoint).pipe(
+      Effect.flatMap((liveIds) => pruneStoredShareLinks(record.id, new Set(liveIds))),
+      Effect.ignore,
     );
     yield* Ref.update(sessionCountCacheRef, (current) => {
       const next = new Map(current);
@@ -1564,6 +1710,30 @@ const make = Effect.gen(function* () {
       } satisfies SandboxRevokeSessionResult;
     },
   );
+
+  const revokeShareLink = Effect.fn("SandboxManager.revokeShareLink")(function* (
+    input: SandboxRevokeShareLinkInput,
+  ) {
+    const record = yield* loadRecordOrFail(input.sandboxId);
+    let revoked = false;
+    if (record.status === "running") {
+      const endpoint = yield* adminEndpointFor(record);
+      revoked = yield* adminBridge
+        .revokePairingLink(endpoint, input.pairingLinkId)
+        .pipe(Effect.orElseSucceed(() => false));
+    }
+    const existing = yield* readStoredShareLinks(record.id);
+    const filtered = existing.filter((item) => item.pairingLinkId !== input.pairingLinkId);
+    if (filtered.length !== existing.length) {
+      revoked = true;
+      yield* writeStoredShareLinks(record.id, filtered);
+    }
+    return {
+      sandboxId: record.id,
+      pairingLinkId: input.pairingLinkId,
+      revoked,
+    } satisfies SandboxRevokeShareLinkResult;
+  });
 
   const getUsageSummary = Effect.fn("SandboxManager.getUsageSummary")(function* (
     sandboxId: SandboxId,
@@ -1911,6 +2081,7 @@ const make = Effect.gen(function* () {
     listCollaboratorSessions,
     updateCollaboratorModelPolicy,
     revokeCollaboratorSession,
+    revokeShareLink,
     getUsageSummary,
     reconcileOnStartup,
     handleHostSyncEvent,

@@ -126,6 +126,8 @@ import {
   SandboxRenameInput,
   SandboxRevokeSessionInput,
   SandboxRevokeSessionResult,
+  SandboxRevokeShareLinkInput,
+  SandboxRevokeShareLinkResult,
   SandboxSessionPolicyUpdateInput,
   SandboxSummary,
 } from "./sandbox.ts";
@@ -1230,6 +1232,7 @@ export const WS_METHODS = {
   sandboxListCollaboratorSessions: "sandbox.listCollaboratorSessions",
   sandboxUpdateCollaboratorModelPolicy: "sandbox.updateCollaboratorModelPolicy",
   sandboxRevokeCollaboratorSession: "sandbox.revokeCollaboratorSession",
+  sandboxRevokeShareLink: "sandbox.revokeShareLink",
   sandboxImportConversation: "sandbox.importConversation",
 
   subscribeVcsStatus: "subscribeVcsStatus",
@@ -2363,6 +2366,12 @@ const WsSandboxRevokeCollaboratorSessionRpc = Rpc.make(
     error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
   },
 );
+
+const WsSandboxRevokeShareLinkRpc = Rpc.make(WS_METHODS.sandboxRevokeShareLink, {
+  payload: SandboxRevokeShareLinkInput,
+  success: SandboxRevokeShareLinkResult,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
 
 const WsSandboxImportConversationRpc = Rpc.make(WS_METHODS.sandboxImportConversation, {
   payload: SandboxImportConversationInput,
@@ -4507,6 +4516,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSandboxListCollaboratorSessionsRpc,
   WsSandboxUpdateCollaboratorModelPolicyRpc,
   WsSandboxRevokeCollaboratorSessionRpc,
+  WsSandboxRevokeShareLinkRpc,
   WsSandboxImportConversationRpc,
   WsProjectsListEntriesRpc,
   WsProjectsListIgnoredFilesRpc,

@@ -1351,6 +1351,7 @@ const SANDBOX_WS_RPC_TAGS = [
   WS_METHODS.sandboxListCollaboratorSessions,
   WS_METHODS.sandboxUpdateCollaboratorModelPolicy,
   WS_METHODS.sandboxRevokeCollaboratorSession,
+  WS_METHODS.sandboxRevokeShareLink,
   WS_METHODS.sandboxImportConversation,
 ] as const;
 export const SandboxWsRpcGroup = pickServerWsRpcGroup(SANDBOX_WS_RPC_TAGS);
@@ -3376,6 +3377,7 @@ export const layerSandboxWsRpc = SandboxWsRpcGroup.toLayer(
         sandboxManager.updateCollaboratorModelPolicy(input),
       [WS_METHODS.sandboxRevokeCollaboratorSession]: (input) =>
         sandboxManager.revokeCollaboratorSession(input),
+      [WS_METHODS.sandboxRevokeShareLink]: (input) => sandboxManager.revokeShareLink(input),
       [WS_METHODS.sandboxImportConversation]: handleImportConversation,
     });
   }),
