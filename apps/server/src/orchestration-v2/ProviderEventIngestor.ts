@@ -41,6 +41,7 @@ import { countToolNames, toolNameKey } from "../telemetry/toolNames.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
+import { SharedLinkTurnAttribution } from "../usage/SharedLinkTurnAttribution.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isLaunchNoticeItem } from "./NotificationMailbox.ts";
@@ -304,6 +305,7 @@ export const layer: Layer.Layer<
     const agentScope = yield* AgentScope;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const usageLimitResets = yield* UsageLimitResetFallback;
+    const sharedLinkAttribution = yield* SharedLinkTurnAttribution;
     const scope = yield* Effect.scope;
     const completedTurnAnalytics = new Set<string>();
     // Events built here pass the domain schema; events assembled elsewhere (rewind retirements) do not.
@@ -1134,22 +1136,60 @@ export const layer: Layer.Layer<
               ),
               Effect.tap((storedEvents) =>
                 Effect.gen(function* () {
+                  if (input.runId !== undefined) {
+                    yield* sharedLinkAttribution.snapshotRunAttribution(
+                      input.runId,
+                      input.threadId,
+                    );
+                  }
+                  if (
+                    storedEvents.length > 0 &&
+                    input.event.type === "subagent.updated" &&
+                    input.event.subagent.childThreadId !== null
+                  ) {
+                    yield* sharedLinkAttribution.inheritThreadAttribution({
+                      parentThreadId: input.event.subagent.threadId,
+                      childThreadId: input.event.subagent.childThreadId,
+                      ...(input.runId !== undefined ? { parentRunId: input.runId } : {}),
+                    });
+                  }
                   if (
                     input.event.type !== "provider_turn.updated" &&
                     input.event.type !== "turn.terminal"
                   )
                     return;
                   let providerTurn: OrchestrationV2ProviderTurn | undefined;
+                  let providerTurnThreadId: ThreadId = input.threadId;
                   for (const { event } of storedEvents) {
                     if (
                       event.type === "provider-turn.updated" &&
                       isEndedProviderTurn(event.payload.status)
-                    )
+                    ) {
                       providerTurn = event.payload;
+                      providerTurnThreadId = event.threadId;
+                    }
                   }
                   if (providerTurn === undefined) return;
                   const key = `${input.providerInstanceId}:${providerTurn.id}`;
-                  if (completedTurnAnalytics.has(key)) return;
+                  const alreadyCompleted = completedTurnAnalytics.has(key);
+                  if (
+                    !alreadyCompleted ||
+                    providerTurn.turnTokenUsage !== undefined ||
+                    providerTurn.tokenUsage !== undefined
+                  ) {
+                    yield* sharedLinkAttribution.recordCompletedTurn({
+                      id: key,
+                      driver: input.event.driver,
+                      threadId: providerTurnThreadId,
+                      fallbackThreadId: input.threadId,
+                      ...(input.runId !== undefined ? { runId: input.runId } : {}),
+                      providerTurn,
+                      ...(input.analyticsContext?.modelSelection.model !== undefined
+                        ? { fallbackModel: input.analyticsContext.modelSelection.model }
+                        : {}),
+                    });
+                  }
+                  if (alreadyCompleted) return;
                   completedTurnAnalytics.add(key);
                   if (completedTurnAnalytics.size > 4096) {
                     const oldest = completedTurnAnalytics.values().next().value;

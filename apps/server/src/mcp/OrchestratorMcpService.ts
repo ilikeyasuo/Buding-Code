@@ -155,7 +155,10 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
+import { assertModelSelectionAllowed } from "../auth/modelPolicyGuard.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { SharedLinkTurnAttribution } from "../usage/SharedLinkTurnAttribution.ts";
 import {
   callerThread,
   clientModeCeiling,
@@ -1680,6 +1683,8 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const sharedLinkAttribution = yield* SharedLinkTurnAttribution;
+  const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -3478,6 +3483,26 @@ const make = Effect.gen(function* () {
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });
+      const callerAttribution = yield* sharedLinkAttribution.getThreadAttribution(
+        scope.thread.threadId,
+      );
+      if (callerAttribution !== null && !isRetryOfAcceptedDelegation) {
+        let livePolicy = callerAttribution.modelPolicy;
+        if (Option.isSome(sessions) && callerAttribution.sessionId !== undefined) {
+          const active = yield* sessions.value.listActive().pipe(Effect.orElseSucceed(() => null));
+          const match = active?.find(
+            (session) => session.sessionId === callerAttribution.sessionId,
+          );
+          if (match !== undefined) {
+            livePolicy = match.modelPolicy ?? null;
+          }
+        }
+        if (livePolicy !== null) {
+          yield* assertModelSelectionAllowed(target.modelSelection, providers, livePolicy).pipe(
+            Effect.mapError((error) => failure("invalid_request", error.message)),
+          );
+        }
+      }
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3620,6 +3645,13 @@ const make = Effect.gen(function* () {
           }
           const taskId = taskEvent.event.payload.id;
           const childThreadId = taskEvent.event.payload.childThreadId;
+          if (childThreadId !== null) {
+            yield* sharedLinkAttribution.inheritThreadAttribution({
+              parentThreadId: scope.thread.threadId,
+              parentRunId: parentRun.id,
+              childThreadId,
+            });
+          }
           const childRunEvent = result.storedEvents.find(
             (stored) =>
               stored.event.type === "run.created" && stored.event.threadId === childThreadId,

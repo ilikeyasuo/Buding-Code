@@ -172,6 +172,7 @@ import * as ManagedLimits from "./policy/managedLimits.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
+import * as AntigravityDriver from "./provider/Drivers/AntigravityDriver.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as VendorCliInstallation from "./provider/VendorCliInstallation.ts";
@@ -182,6 +183,14 @@ import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegi
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as ProviderUsageLimitsIngestion from "./provider/ProviderUsageLimitsIngestion.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
+import * as SharedLinkTurnAttribution from "./usage/SharedLinkTurnAttribution.ts";
+import * as SandboxInstances from "./persistence/SandboxInstances.ts";
+import * as SharedLinkTokenUsage from "./persistence/SharedLinkTokenUsage.ts";
+import * as DockerCliAdapter from "./sandbox/DockerCliAdapter.ts";
+import * as SandboxAdminBridge from "./sandbox/SandboxAdminBridge.ts";
+import * as SandboxCliCache from "./sandbox/SandboxCliCache.ts";
+import * as SandboxManager from "./sandbox/SandboxManager.ts";
+import * as SandboxTunnelManager from "./sandbox/SandboxTunnelManager.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
@@ -202,6 +211,7 @@ import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
+import * as ProjectGitConfigService from "./git/ProjectGitConfigService.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
@@ -594,6 +604,7 @@ const layerVcs = Layer.empty.pipe(
   Layer.provideMerge(layerVcsDriverRegistry),
   Layer.provideMerge(VcsProvisioningService.layer.pipe(Layer.provide(layerVcsDriverRegistry))),
   Layer.provideMerge(layerGitWorkflow),
+  Layer.provideMerge(ProjectGitConfigService.layer),
   Layer.provideMerge(layerReview),
   Layer.provideMerge(layerSourceControlRepositoryService),
   Layer.provideMerge(
@@ -946,7 +957,27 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
 );
 
+const layerSharedLinkAttribution = SharedLinkTurnAttribution.layer.pipe(
+  Layer.provideMerge(SharedLinkTokenUsage.layer.pipe(Layer.provideMerge(layerPersistence))),
+);
+
+const layerSandbox = SandboxManager.layer.pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(
+      SandboxInstances.layer.pipe(Layer.provideMerge(layerPersistence)),
+      DockerCliAdapter.layer,
+      SandboxCliCache.layer,
+      SandboxTunnelManager.layer.pipe(Layer.provide(layerRelayClient)),
+      SandboxAdminBridge.layer,
+      AntigravityDriver.AntigravitySyncEvents.layer,
+      NetService.layer,
+    ),
+  ),
+);
+
 const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
+  Layer.provideMerge(AntigravityDriver.AntigravitySyncEvents.layer),
+  Layer.provideMerge(layerSharedLinkAttribution),
   Layer.provideMerge(layerPtyAdapter),
   Layer.provideMerge(AcpRegistrySupport.layerFromHost.pipe(Layer.provide(ProviderHostLive.layer))),
   Layer.provideMerge(
@@ -993,7 +1024,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
 );
 
 const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
-  Layer.provideMerge(layerUsage),
+  Layer.provideMerge(layerUsage.pipe(Layer.provideMerge(layerSandbox))),
   Layer.provideMerge(layerBackground),
   // The same layer the event sink uses; memoized, subscriptions and batch ranking share it.
   Layer.provideMerge(ThreadViewers.layer),
@@ -1767,9 +1798,23 @@ export const layerApplication = Layer.unwrap(
       withRootRequestSpans,
       Layer.tap(() => Deferred.succeed(routesReady, undefined).pipe(Effect.orDie)),
     );
+    const layerSandboxReconcile = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const sandboxManager = yield* SandboxManager.SandboxManager;
+        yield* sandboxManager.reconcileOnStartup().pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Sandbox startup reconciliation failed", { cause }),
+          ),
+          Effect.forkScoped,
+        );
+      }),
+    );
     const layerServerApplication = Layer.mergeAll(
       // Discard unused forks before runtime shutdown closes the provider connections.
       layerBackgroundCompactionWorker,
+      layerSandboxReconcile,
       layerRoutes,
       layerHttpListening,
       layerDesktopReadySignal,

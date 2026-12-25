@@ -55,6 +55,10 @@ import {
 } from "@t3tools/contracts/environment";
 import { type FilesystemBrowseFailure, FilesystemBrowseError } from "@t3tools/contracts/filesystem";
 import {
+  SourceControlProviderKind,
+  SourceControlRepositoryError,
+} from "@t3tools/contracts/sourceControl";
+import {
   GitCommandError,
   type GitActionProgressEvent,
   type GitManagerServiceError,
@@ -317,6 +321,7 @@ import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
+import * as ProjectGitConfigService from "./git/ProjectGitConfigService.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import { assertCheckoutIdle } from "./git/sharedCheckoutGuard.ts";
 import { refreshPushedPullRequests } from "./git/refreshPushedPullRequests.ts";
@@ -355,6 +360,11 @@ import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
 import type { TelemetryOwner } from "./telemetry/Identify.ts";
 import * as UsageService from "./usage/UsageService.ts";
+import {
+  SharedLinkTurnAttribution,
+  type SharedLinkThreadAttribution,
+} from "./usage/SharedLinkTurnAttribution.ts";
+import * as SandboxManager from "./sandbox/SandboxManager.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
@@ -378,6 +388,14 @@ import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
+import {
+  CallerModelPolicy,
+  assertCommandModelPolicy,
+  assertModelSelectionAllowed,
+  assertSandboxFilesystemBrowseAllowed,
+  filterProvidersForModelPolicy,
+  makePolicyFilteredProvidersStream,
+} from "./auth/modelPolicyGuard.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
 import { isDirectRouteRequest, isTailscalePeerRequest } from "./auth/utils.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -1306,8 +1324,30 @@ export const ServerLifecycleAndTelemetryWsRpcGroup = pickServerWsRpcGroup(
   SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
 );
 
-const AUTH_ACCESS_WS_RPC_TAGS = [WS_METHODS.subscribeAuthAccess] as const;
+const AUTH_ACCESS_WS_RPC_TAGS = [
+  WS_METHODS.subscribeAuthAccess,
+  WS_METHODS.authSessionUpdateModelPolicy,
+] as const;
 export const AuthAccessWsRpcGroup = pickServerWsRpcGroup(AUTH_ACCESS_WS_RPC_TAGS);
+
+const SANDBOX_WS_RPC_TAGS = [
+  WS_METHODS.sandboxHealth,
+  WS_METHODS.sandboxList,
+  WS_METHODS.sandboxCreate,
+  WS_METHODS.sandboxRename,
+  WS_METHODS.sandboxStart,
+  WS_METHODS.sandboxStop,
+  WS_METHODS.sandboxRestart,
+  WS_METHODS.sandboxRecreate,
+  WS_METHODS.sandboxDelete,
+  WS_METHODS.sandboxResetWorkspaces,
+  WS_METHODS.sandboxSyncNow,
+  WS_METHODS.sandboxCreateCollaboratorGrant,
+  WS_METHODS.sandboxListCollaboratorSessions,
+  WS_METHODS.sandboxUpdateCollaboratorModelPolicy,
+  WS_METHODS.sandboxRevokeCollaboratorSession,
+] as const;
+export const SandboxWsRpcGroup = pickServerWsRpcGroup(SANDBOX_WS_RPC_TAGS);
 
 const ORCHESTRATION_READ_WS_RPC_TAGS = [
   ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
@@ -1358,6 +1398,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...SERVER_CONFIG_WS_RPC_TAGS,
   ...SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
   ...AUTH_ACCESS_WS_RPC_TAGS,
+  ...SANDBOX_WS_RPC_TAGS,
   ...ORCHESTRATION_READ_WS_RPC_TAGS,
   ...ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
   ...VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS,
@@ -1368,6 +1409,7 @@ type ExtractedWsRpcTag =
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
   | (typeof SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS)[number]
   | (typeof AUTH_ACCESS_WS_RPC_TAGS)[number]
+  | (typeof SANDBOX_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_READ_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_DISPATCH_WS_RPC_TAGS)[number]
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
@@ -1408,7 +1450,7 @@ const RemainingWsRpcGroup = RpcGroup.make(...remainingWsRpcs);
 function toAuthAccessStreamEvent(
   change: Exclude<
     PairingGrantStore.BootstrapCredentialChange | SessionStore.SessionCredentialChange,
-    { readonly type: "connectDevicesChanged" }
+    { readonly type: "connectDevicesChanged" } | { readonly type: "sessionPolicyUpdated" }
   >,
   revision: number,
   currentSessionId: AuthSessionId,
@@ -2309,6 +2351,8 @@ export const refreshGitStatus = (
     .refreshStatus(cwd)
     .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid);
 
+const isGitCommandError = Schema.is(GitCommandError);
+
 const captureBeforeCheckout = (operation: string, cwd: string) =>
   Effect.context<Effect.Services<ReturnType<typeof assertCheckoutIdle>>>().pipe(
     Effect.map((services) => assertCheckoutIdle(operation, cwd).pipe(Effect.provide(services))),
@@ -2346,6 +2390,7 @@ export const runGitStackedActionStream = (
 
 export const layerServerConfigWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
+  readonly currentSessionRef?: Ref.Ref<EnvironmentAuth.AuthenticatedSession>;
   readonly settingsClient: ServerSettings.SettingsClient;
   /** A direct connection can upload files above the usual limit. */
   readonly directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"] | undefined;
@@ -2353,6 +2398,8 @@ export const layerServerConfigWsRpc = (options: {
   ServerConfigWsRpcGroup.toLayer(
     Effect.gen(function* () {
       const { currentSession, settingsClient, directFileAttachments } = options;
+      const currentSessionRef = options.currentSessionRef ?? (yield* Ref.make(currentSession));
+      const sessions = yield* SessionStore.SessionStore;
       const checkpointStore = yield* CheckpointStore.CheckpointStore;
       const connectionScope = yield* Effect.scope;
       const keybindings = yield* Keybindings.Keybindings;
@@ -2440,9 +2487,13 @@ export const layerServerConfigWsRpc = (options: {
           },
           { concurrency: "unbounded" },
         );
-        const commandProviders = loadOptions.usageLimitsCommand
-          ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
-          : currentProviders;
+        const currentModelPolicy = (yield* Ref.get(currentSessionRef)).modelPolicy ?? null;
+        const commandProviders = filterProvidersForModelPolicy(
+          loadOptions.usageLimitsCommand
+            ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
+            : currentProviders,
+          currentModelPolicy,
+        );
         const providers = loadOptions.workspaceSnapshotsOnDemand
           ? withoutWorkspaceSnapshots(
               commandProviders,
@@ -2686,6 +2737,10 @@ export const layerServerConfigWsRpc = (options: {
               }
             }
             const { instanceId, cwd } = input;
+            providers = filterProvidersForModelPolicy(
+              providers,
+              (yield* Ref.get(currentSessionRef)).modelPolicy ?? null,
+            );
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
             }
@@ -2786,7 +2841,8 @@ export const layerServerConfigWsRpc = (options: {
                   },
                 })),
               );
-              const providerStatuses = Stream.zipLatestWith(
+              const initialPolicy = (yield* Ref.get(currentSessionRef)).modelPolicy ?? null;
+              const rawProviderStatuses = Stream.zipLatestWith(
                 // Seed the changes-only stream so early source refreshes pair with current providers.
                 Stream.concat(
                   Stream.fromEffect(providerRegistry.getProviders),
@@ -2799,15 +2855,21 @@ export const layerServerConfigWsRpc = (options: {
                 ),
                 (providers, sources) =>
                   usageLimitsCommand ? withUsageLimitsCommands(providers, sources) : providers,
-              ).pipe(
-                (updates) =>
-                  canManageProviders
-                    ? Stream.zipLatestWith(
-                        updates,
-                        mcpSessions.startupFailureChanges,
-                        withMcpFailures,
-                      )
-                    : updates,
+              ).pipe((updates) =>
+                canManageProviders
+                  ? Stream.zipLatestWith(
+                      updates,
+                      mcpSessions.startupFailureChanges,
+                      withMcpFailures,
+                    )
+                  : updates,
+              );
+              const providerStatuses = (yield* makePolicyFilteredProvidersStream({
+                rawProviders: rawProviderStatuses,
+                initialPolicy,
+                sessionChanges: sessions.streamChanges,
+                sessionId: currentSession.sessionId,
+              })).pipe(
                 // Stripped before the de-dupe below, so snapshot-only changes send nothing.
                 Stream.mapEffect((commandProviders) =>
                   workspaceSnapshotsOnDemand
@@ -3067,6 +3129,12 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
           ),
         );
       return AuthAccessWsRpcGroup.of({
+        [WS_METHODS.authSessionUpdateModelPolicy]: (input) =>
+          serverAuth
+            .updateSessionModelPolicy(input)
+            .pipe(
+              Effect.mapError((error) => new AuthAccessStreamError({ message: error.message })),
+            ),
         [WS_METHODS.subscribeAuthAccess]: (_input) =>
           Stream.unwrap(
             Effect.gen(function* () {
@@ -3094,8 +3162,9 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
                   Stream.mapEffect((change) =>
                     Ref.updateAndGet(revisionRef, (revision) => revision + 1).pipe(
                       Effect.flatMap((revision) =>
-                        // Device trust has no incremental event older clients could decode.
-                        change.type === "connectDevicesChanged"
+                        // Device trust and session policy updates emit a fresh snapshot so older clients decode them.
+                        change.type === "connectDevicesChanged" ||
+                        change.type === "sessionPolicyUpdated"
                           ? loadAuthAccessSnapshot().pipe(
                               Effect.map((payload): AuthAccessStreamEvent => ({
                                 version: 1,
@@ -3128,6 +3197,34 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
       });
     }),
   );
+
+export const layerSandboxWsRpc = SandboxWsRpcGroup.toLayer(
+  Effect.gen(function* () {
+    const sandboxManager = yield* SandboxManager.SandboxManager;
+    return SandboxWsRpcGroup.of({
+      [WS_METHODS.sandboxHealth]: () => sandboxManager.health(),
+      [WS_METHODS.sandboxList]: () => sandboxManager.list(),
+      [WS_METHODS.sandboxCreate]: (input) => sandboxManager.create(input),
+      [WS_METHODS.sandboxRename]: (input) => sandboxManager.rename(input),
+      [WS_METHODS.sandboxStart]: (input) => sandboxManager.start(input.sandboxId),
+      [WS_METHODS.sandboxStop]: (input) => sandboxManager.stop(input.sandboxId),
+      [WS_METHODS.sandboxRestart]: (input) => sandboxManager.restart(input.sandboxId),
+      [WS_METHODS.sandboxRecreate]: (input) => sandboxManager.recreate(input.sandboxId),
+      [WS_METHODS.sandboxDelete]: (input) => sandboxManager.delete(input.sandboxId),
+      [WS_METHODS.sandboxResetWorkspaces]: (input) =>
+        sandboxManager.resetWorkspaces(input.sandboxId),
+      [WS_METHODS.sandboxSyncNow]: (input) => sandboxManager.syncNow(input.sandboxId),
+      [WS_METHODS.sandboxCreateCollaboratorGrant]: (input) =>
+        sandboxManager.createCollaboratorGrant(input),
+      [WS_METHODS.sandboxListCollaboratorSessions]: (input) =>
+        sandboxManager.listCollaboratorSessions(input.sandboxId),
+      [WS_METHODS.sandboxUpdateCollaboratorModelPolicy]: (input) =>
+        sandboxManager.updateCollaboratorModelPolicy(input),
+      [WS_METHODS.sandboxRevokeCollaboratorSession]: (input) =>
+        sandboxManager.revokeCollaboratorSession(input),
+    });
+  }),
+);
 
 export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
   Effect.gen(function* () {
@@ -3297,11 +3394,15 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
 
 export const layerOrchestrationDispatchWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
+  readonly currentSessionRef?: Ref.Ref<EnvironmentAuth.AuthenticatedSession>;
   readonly clientAnalyticsProps: Readonly<Record<string, unknown>>;
 }) =>
   OrchestrationDispatchWsRpcGroup.toLayer(
     Effect.gen(function* () {
       const { currentSession, clientAnalyticsProps: originProps } = options;
+      const currentSessionRef = options.currentSessionRef ?? (yield* Ref.make(currentSession));
+      const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
@@ -3313,6 +3414,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const analytics = yield* AnalyticsService.AnalyticsService;
+      const sharedLinkAttribution = yield* SharedLinkTurnAttribution;
       const channelViewer = yield* OpenBotChannelsApi.viewerForSession(currentSession);
       const recordClientCommandAnalytics = (command: OrchestrationV2Command) => {
         const usage = commandFeatureUsage(command);
@@ -3351,48 +3453,124 @@ export const layerOrchestrationDispatchWsRpc = (options: {
               : {}),
           }).pipe(
             Effect.andThen(
-              startup
-                .enqueueCommand(
-                  (command.type === "prepared-run.retry"
-                    ? threadLaunch.retryPreparation(command)
-                    : ThreadMessageIntake.dispatchCommand(
-                        ThreadManagementService.withCreationProvenance(command, {
-                          createdBy: "user",
-                          creationSource:
-                            ("creationSource" in command ? command.creationSource : undefined) ??
-                            "web",
-                        }),
-                        {
-                          managesProviders:
-                            currentSession.scopes.includes(AuthProvidersManageScope),
-                        },
-                      )
-                  ).pipe(
-                    Effect.provide(intakeContext),
-                    Effect.provideService(OpenBotChannelsApi.ChannelViewer, channelViewer),
-                    Effect.provideService(
-                      CanRememberProjectApproval,
-                      currentSession.scopes.includes(AuthSettingsWriteScope),
+              Ref.get(currentSessionRef).pipe(
+                Effect.flatMap((liveSession) => {
+                  const policy = liveSession.modelPolicy ?? null;
+                  const enforcePolicy =
+                    policy === null
+                      ? Effect.void
+                      : providerRegistry.getProviders.pipe(
+                          Effect.flatMap((providers) =>
+                            assertCommandModelPolicy({
+                              command,
+                              providers,
+                              policy,
+                              getThreadModelSelection: (threadId) =>
+                                threadManagement.getThreadRecords(threadId, []).pipe(
+                                  Effect.map((projection) => projection.thread.modelSelection),
+                                  Effect.orElseSucceed(() => undefined),
+                                ),
+                              getRunModelSelection: (threadId, runId) =>
+                                threadManagement
+                                  .getThreadRecords(threadId, ["runs"], { runIds: [runId] })
+                                  .pipe(
+                                    Effect.map(
+                                      (projection) =>
+                                        projection.runs.find((candidate) => candidate.id === runId)
+                                          ?.modelSelection,
+                                    ),
+                                    Effect.orElseSucceed(() => undefined),
+                                  ),
+                            }),
+                          ),
+                        );
+                  const attribution: SharedLinkThreadAttribution | null =
+                    liveSession.pairingLinkId !== undefined
+                      ? {
+                          pairingLinkId: liveSession.pairingLinkId,
+                          sessionId: liveSession.sessionId,
+                          modelPolicy: policy,
+                        }
+                      : null;
+                  const attributedThreadId =
+                    command.type === "message.dispatch"
+                      ? command.threadId
+                      : command.type === "delegated_task.request" && attribution !== null
+                        ? command.parentThreadId
+                        : undefined;
+                  return enforcePolicy.pipe(
+                    Effect.andThen(
+                      Effect.gen(function* () {
+                        const previousAttribution =
+                          attributedThreadId !== undefined
+                            ? yield* sharedLinkAttribution.getThreadAttribution(attributedThreadId)
+                            : null;
+                        if (attributedThreadId !== undefined) {
+                          yield* sharedLinkAttribution.setThreadAttribution(
+                            attributedThreadId,
+                            attribution,
+                          );
+                        }
+                        return yield* startup
+                          .enqueueCommand(
+                            (command.type === "prepared-run.retry"
+                              ? threadLaunch.retryPreparation(command)
+                              : ThreadMessageIntake.dispatchCommand(
+                                  ThreadManagementService.withCreationProvenance(command, {
+                                    createdBy: "user",
+                                    creationSource:
+                                      ("creationSource" in command
+                                        ? command.creationSource
+                                        : undefined) ?? "web",
+                                  }),
+                                  {
+                                    managesProviders:
+                                      liveSession.scopes.includes(AuthProvidersManageScope),
+                                  },
+                                )
+                            ).pipe(
+                              Effect.provide(intakeContext),
+                              Effect.provideService(CallerModelPolicy, policy),
+                              Effect.provideService(
+                                OpenBotChannelsApi.ChannelViewer,
+                                channelViewer,
+                              ),
+                              Effect.provideService(
+                                CanRememberProjectApproval,
+                                liveSession.scopes.includes(AuthSettingsWriteScope),
+                              ),
+                            ),
+                          )
+                          .pipe(
+                            Effect.onError(() =>
+                              attributedThreadId !== undefined
+                                ? sharedLinkAttribution.setThreadAttribution(
+                                    attributedThreadId,
+                                    previousAttribution,
+                                  )
+                                : Effect.void,
+                            ),
+                          );
+                      }),
                     ),
-                  ),
-                )
-                .pipe(
-                  Effect.tap((result) =>
-                    result.replayed ? Effect.void : recordClientCommandAnalytics(command),
-                  ),
-                  Effect.map((result) => ({ sequence: result.sequence })),
-                  Effect.mapError((cause) => {
-                    if (cause._tag === "EnvironmentAuthorizationError") return cause;
-                    const detail = userFacingDispatchErrorMessage(cause);
-                    return new OrchestrationV2DispatchCommandError({
-                      commandId: command.commandId,
-                      commandType: command.type,
-                      message: detail ?? "Failed to dispatch orchestration V2 command",
-                      ...(detail === undefined ? {} : { detail }),
-                      cause,
-                    });
-                  }),
+                  );
+                }),
+                Effect.tap((result) =>
+                  result.replayed ? Effect.void : recordClientCommandAnalytics(command),
                 ),
+                Effect.map((result) => ({ sequence: result.sequence })),
+                Effect.mapError((cause) => {
+                  if (cause._tag === "EnvironmentAuthorizationError") return cause;
+                  const detail = userFacingDispatchErrorMessage(cause);
+                  return new OrchestrationV2DispatchCommandError({
+                    commandId: command.commandId,
+                    commandType: command.type,
+                    message: detail ?? "Failed to dispatch orchestration V2 command",
+                    ...(detail === undefined ? {} : { detail }),
+                    cause,
+                  });
+                }),
+              ),
             ),
           ),
       });
@@ -3559,2593 +3737,2833 @@ const layerWsRpc = (
   settingsClient: ServerSettings.SettingsClient,
   /** A direct connection can upload files above the usual limit. */
   directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"],
+  currentSessionRef?: Ref.Ref<EnvironmentAuth.AuthenticatedSession>,
 ) =>
-  Layer.mergeAll(
-    layerServerConfigWsRpc({
-      currentSession,
-      settingsClient,
-      directFileAttachments,
-    }),
-    layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId),
-    layerAuthAccessWsRpc(currentSession.sessionId),
-    layerOrchestrationReadWsRpc,
-    layerOrchestrationDispatchWsRpc({
-      currentSession,
-      clientAnalyticsProps,
-    }),
-    layerVcsStatusAndWorkspaceWsRpc,
-    layerTerminalWsRpc,
-    layerRemoteDesktopAndDeviceManagementWsRpc,
-    Layer.effectContext(
-      Effect.gen(function* () {
-        const currentSessionId = currentSession.sessionId;
-        const sql = yield* SqlClient.SqlClient;
-        const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-        const intakeContext = yield* Effect.context<
-          | ThreadManagementService.ThreadManagementService
-          | ThreadLaunchService.ThreadLaunchService
-          | FileSystem.FileSystem
-          | ServerConfig.ServerConfig
-          | ServerSettings.ServerSettingsService
-          | DocumentText.DocumentText
-        >();
-        const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
-        const projectStore = yield* ProjectStore.ProjectStoreV2;
-        const projectService = yield* ProjectService.ProjectService;
-        const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
-        const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
-        const threadSearch = yield* ThreadSearch.ThreadSearch;
+  Layer.unwrap(
+    (currentSessionRef ? Effect.succeed(currentSessionRef) : Ref.make(currentSession)).pipe(
+      Effect.map((sessionRef) =>
+        Layer.mergeAll(
+          layerServerConfigWsRpc({
+            currentSession,
+            currentSessionRef: sessionRef,
+            settingsClient,
+            directFileAttachments,
+          }),
+          layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId),
+          layerAuthAccessWsRpc(currentSession.sessionId),
+          layerSandboxWsRpc,
+          layerOrchestrationReadWsRpc,
+          layerOrchestrationDispatchWsRpc({
+            currentSession,
+            currentSessionRef: sessionRef,
+            clientAnalyticsProps,
+          }),
+          layerVcsStatusAndWorkspaceWsRpc,
+          layerTerminalWsRpc,
+          layerRemoteDesktopAndDeviceManagementWsRpc,
+          Layer.effectContext(
+            Effect.gen(function* () {
+              const currentSessionId = currentSession.sessionId;
+              const hostEnvironment = yield* HostProcess.Environment;
+              const sharedLinkAttribution = yield* SharedLinkTurnAttribution;
+              const withCallerModelPolicy = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+                Ref.get(sessionRef).pipe(
+                  Effect.flatMap((liveSession) =>
+                    Effect.provideService(
+                      effect,
+                      CallerModelPolicy,
+                      liveSession.modelPolicy ?? null,
+                    ),
+                  ),
+                );
+              const sql = yield* SqlClient.SqlClient;
+              const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+              const intakeContext = yield* Effect.context<
+                | ThreadManagementService.ThreadManagementService
+                | ThreadLaunchService.ThreadLaunchService
+                | FileSystem.FileSystem
+                | ServerConfig.ServerConfig
+                | ServerSettings.ServerSettingsService
+                | DocumentText.DocumentText
+              >();
+              const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
+              const projectStore = yield* ProjectStore.ProjectStoreV2;
+              const projectService = yield* ProjectService.ProjectService;
+              const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
+              const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+              const threadSearch = yield* ThreadSearch.ThreadSearch;
 
-        const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
-        const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
-        const mcpSignIn = yield* McpSignIn.McpSignIn;
-        const agentMcpServers = yield* AgentMcpServers.AgentMcpServers;
-        const analytics = yield* AnalyticsService.AnalyticsService;
-        const originProps = clientAnalyticsProps;
-        const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
-        const threadViewers = yield* ThreadViewers.ThreadViewers;
-        const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-        const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
-        // Optional so servers and tests built without OpenBot answer with an error, not a crash.
-        const openbotVoice = yield* Effect.serviceOption(OpenBotVoice.OpenBotVoice);
-        const openbotBots = yield* Effect.serviceOption(OpenBotBots.OpenBotBots);
-        const openbotState = yield* Effect.serviceOption(OpenBotChannels.OpenBotChannels);
-        const openbotUnavailable = () =>
-          new OpenBotBotError({
-            reason: "failed",
-            message: "OpenBot is not running on this server.",
-          });
-        const guardBotSafeMode = (kind: "chat" | "manage" = "manage") =>
-          Option.isSome(openbotState)
-            ? openbotState.value.safeMode
-                .guardOperation(kind)
-                .pipe(
-                  Effect.mapError(
-                    (error) => new OpenBotBotError({ reason: "failed", message: error.message }),
-                  ),
-                )
-            : Effect.void;
-        const guardChannelSafeMode = (kind: "chat" | "manage" = "manage") =>
-          Option.isSome(openbotState)
-            ? openbotState.value.safeMode
-                .guardOperation(kind)
-                .pipe(
-                  Effect.mapError(
-                    (error) =>
-                      new OpenBotChannelError({ reason: "refused", message: error.message }),
-                  ),
-                )
-            : Effect.void;
-        const openbotChannels = yield* Effect.serviceOption(OpenBotChannelsApi.OpenBotChannelsApi);
-        const channelViewer = yield* OpenBotChannelsApi.viewerForSession(currentSession);
-        const withChannelViewer = Stream.provideService(
-          OpenBotChannelsApi.ChannelViewer,
-          channelViewer,
-        );
-        const withBots = <A, E>(
-          use: (bots: OpenBotBots.OpenBotBots["Service"]) => Effect.Effect<A, E>,
-        ): Effect.Effect<A, E | OpenBotBotError> =>
-          Option.isSome(openbotBots)
-            ? use(openbotBots.value).pipe(
-                Effect.provideService(OpenBotChannelsApi.ChannelViewer, channelViewer),
-              )
-            : Effect.fail(openbotUnavailable());
-        const withBotsMutation = <A, E>(
-          use: (bots: OpenBotBots.OpenBotBots["Service"]) => Effect.Effect<A, E>,
-          kind: "chat" | "manage" = "manage",
-        ): Effect.Effect<A, E | OpenBotBotError> =>
-          guardBotSafeMode(kind).pipe(Effect.andThen(withBots(use)));
-        const isBotHiddenForViewer = (botId: string): boolean => {
-          if (channelViewer.admin) return false;
-          if (Option.isNone(openbotState)) return true;
-          const bot = openbotState.value.bots.get(botId);
-          if (!bot || bot.hiddenAt) return true;
-          const level = openbotState.value.agentAccess.levelForPerson(
-            channelViewer.id,
-            botId,
-            "manage",
-            LOCAL_ACCESS_SERVER_ID,
-            "member",
-          );
-          return agentAccessRank(level) < agentAccessRank("view");
-        };
-        const assertCanChatWithVoiceThread = (
-          threadId: ThreadId,
-        ): Effect.Effect<void, OpenBotBotError> => {
-          if (channelViewer.admin) return Effect.void;
-          if (Option.isNone(openbotState)) return Effect.fail(openbotUnavailable());
-          return Effect.gen(function* () {
-            const shell = yield* threadManagement.getThreadShell(threadId).pipe(
-              Effect.tapError((cause) =>
-                Effect.logWarning("openbot.voice.open-thread-failed", { threadId, cause }),
-              ),
-              Effect.mapError(
-                () =>
-                  new OpenBotBotError({
-                    reason: "not-found",
-                    message: "Open a bot conversation before starting a call.",
-                  }),
-              ),
-            );
-            const bot = shell
-              ? openbotState.value.bots
-                  .all()
-                  .find((candidate) => candidate.projectId === shell.projectId)
-              : undefined;
-            if (!bot || bot.hiddenAt) {
-              return yield* new OpenBotBotError({
-                reason: "not-found",
-                message: "Open a bot conversation before starting a call.",
-              });
-            }
-            const level = openbotState.value.agentAccess.levelForPerson(
-              channelViewer.id,
-              bot.id,
-              "manage",
-              LOCAL_ACCESS_SERVER_ID,
-              "member",
-            );
-            if (agentAccessRank(level) < agentAccessRank("view")) {
-              return yield* new OpenBotBotError({
-                reason: "not-found",
-                message: "Open a bot conversation before starting a call.",
-              });
-            }
-            if (agentAccessRank(level) < agentAccessRank("chat")) {
-              return yield* new OpenBotBotError({
-                reason: "failed",
-                message: "Chat access to this bot is required to start a voice call.",
-              });
-            }
-          });
-        };
-        const assertCanViewBotSkills = (botId: string): Effect.Effect<void, OpenBotBotError> => {
-          if (channelViewer.admin) return Effect.void;
-          if (Option.isNone(openbotState)) return Effect.fail(openbotUnavailable());
-          const bot = openbotState.value.bots.get(botId);
-          if (!bot || bot.hiddenAt) {
-            return Effect.fail(
-              new OpenBotBotError({ reason: "not-found", message: `No bot ${botId}.` }),
-            );
-          }
-          const level = openbotState.value.agentAccess.levelForPerson(
-            channelViewer.id,
-            botId,
-            "manage",
-            LOCAL_ACCESS_SERVER_ID,
-            "member",
-          );
-          if (agentAccessRank(level) < agentAccessRank("view")) {
-            return Effect.fail(
-              new OpenBotBotError({ reason: "not-found", message: `No bot ${botId}.` }),
-            );
-          }
-          return Effect.void;
-        };
-        const channelsUnavailable = () =>
-          new OpenBotChannelError({
-            reason: "failed",
-            message: "OpenBot channels are not running on this server.",
-          });
-        const withChannels = <A, E>(
-          use: (channels: OpenBotChannelsApi.OpenBotChannelsApi["Service"]) => Effect.Effect<A, E>,
-        ): Effect.Effect<A, E | OpenBotChannelError> =>
-          Option.isSome(openbotChannels)
-            ? use(openbotChannels.value).pipe(
-                Effect.provideService(OpenBotChannelsApi.ChannelViewer, channelViewer),
-              )
-            : Effect.fail(channelsUnavailable());
-        const withChannelsMutation = <A, E>(
-          use: (channels: OpenBotChannelsApi.OpenBotChannelsApi["Service"]) => Effect.Effect<A, E>,
-          kind: "chat" | "manage" = "manage",
-        ): Effect.Effect<A, E | OpenBotChannelError> =>
-          guardChannelSafeMode(kind).pipe(Effect.andThen(withChannels(use)));
-        const homeWidgets = yield* HomeWidgets.HomeWidgetService;
-        const workflows = yield* Workflows.Workflows;
-        const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
-        // The service's messages are built from its own attributes, so they are safe to send.
-        const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
-          new WorkflowRequestError({ message: error.message });
-        const secretRequests = yield* SecretRequests.SecretRequests;
-        const feedbackStore = yield* FeedbackStore.FeedbackStore;
-        const guestShares = yield* GuestShareService.GuestShareService;
-        const pullRequests = yield* PullRequestService.PullRequestService;
-        const issues = yield* IssueService.IssueService;
-        const threadIssues = yield* ThreadIssueService.ThreadIssueService;
-        const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
-        const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
-        const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
-        const deviceService = yield* DeviceService.DeviceService;
-        const orchestrationEngine = yield* Orchestrator.OrchestratorV2;
-        const random = yield* SecureRandom.SecureRandom;
-        const serverCommandId = (tag: string) =>
-          random.uuidV4().pipe(
-            Effect.orDie,
-            Effect.map((id) => CommandId.make(`server:${tag}:${id}`)),
-          );
-        const resolvePullRequestSyncKey = (reference: PullRequestRef) =>
-          reference.host !== undefined && reference.repository.includes("/")
-            ? Effect.succeed(pullRequestSyncKey(reference))
-            : projectService.getShell(reference.projectId).pipe(
-                Effect.map((project) =>
-                  pullRequestSyncKey(reference, Option.getOrUndefined(project)?.repositoryIdentity),
-                ),
-                Effect.orElseSucceed(() => null),
+              const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
+              const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
+              const mcpSignIn = yield* McpSignIn.McpSignIn;
+              const agentMcpServers = yield* AgentMcpServers.AgentMcpServers;
+              const analytics = yield* AnalyticsService.AnalyticsService;
+              const originProps = clientAnalyticsProps;
+              const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
+              const threadViewers = yield* ThreadViewers.ThreadViewers;
+              const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+              const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
+              // Optional so servers and tests built without OpenBot answer with an error, not a crash.
+              const openbotVoice = yield* Effect.serviceOption(OpenBotVoice.OpenBotVoice);
+              const openbotBots = yield* Effect.serviceOption(OpenBotBots.OpenBotBots);
+              const openbotState = yield* Effect.serviceOption(OpenBotChannels.OpenBotChannels);
+              const openbotUnavailable = () =>
+                new OpenBotBotError({
+                  reason: "failed",
+                  message: "OpenBot is not running on this server.",
+                });
+              const guardBotSafeMode = (kind: "chat" | "manage" = "manage") =>
+                Option.isSome(openbotState)
+                  ? openbotState.value.safeMode
+                      .guardOperation(kind)
+                      .pipe(
+                        Effect.mapError(
+                          (error) =>
+                            new OpenBotBotError({ reason: "failed", message: error.message }),
+                        ),
+                      )
+                  : Effect.void;
+              const guardChannelSafeMode = (kind: "chat" | "manage" = "manage") =>
+                Option.isSome(openbotState)
+                  ? openbotState.value.safeMode
+                      .guardOperation(kind)
+                      .pipe(
+                        Effect.mapError(
+                          (error) =>
+                            new OpenBotChannelError({ reason: "refused", message: error.message }),
+                        ),
+                      )
+                  : Effect.void;
+              const openbotChannels = yield* Effect.serviceOption(
+                OpenBotChannelsApi.OpenBotChannelsApi,
               );
-        const usage = yield* UsageService.UsageService;
-        const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
-        const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
-        const repositoryIdentityResolver =
-          yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
-        const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
-        const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
-        const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
-        const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
-        const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
-        const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
-        const review = yield* ReviewService.ReviewService;
-        const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
-        const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
-        const previewManager = yield* PreviewManager.PreviewManager;
-        const portDiscovery = yield* PortScanner.PortDiscovery;
-        const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
-        const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
-        const acpRegistryCatalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
-        const acpRegistryRuntimeCoordinator =
-          yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
-        const acpRegistrySessions = yield* AcpRegistrySessions.AcpRegistrySessions;
-        const providerMaintenanceRunner =
-          yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
-        const providerAuth = yield* ProviderAuthService.ProviderAuthService;
-        const providerInstallation = yield* ProviderInstallation.ProviderInstallation;
-        const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
-        const npmRelease = yield* NpmRelease.NpmRelease;
-        const launcherOpt = yield* Effect.serviceOption(
-          ServiceLauncherClient.ServiceLauncherClient,
-        );
-        if (Option.isSome(openbotState)) {
-          openbotState.value.bindServerUpdate({
-            selfUpdate: serverSelfUpdate,
-            npmRelease,
-            ...(Option.isSome(launcherOpt) ? { launcherManaged: launcherOpt.value.managed } : {}),
-          });
-        }
-        const config = yield* ServerConfig.ServerConfig;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const t3ImportSourceDir = yield* resolveDefaultT3SourceDir();
-        const storageCleanup = yield* StorageCleanup.StorageCleanup;
-        const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
-        const serverRestart = yield* DatabaseStorage.ServerRestart;
-        const serverSettings = yield* ServerSettings.ServerSettingsService;
-        const peerLinks = yield* PeerLinks.PeerLinks;
-        const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
-        const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
-        const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
-        const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
-        const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
-        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
-        const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
-        const taskFolders = yield* TaskFolders.TaskFolders;
-        const layoutCommandApprovalWrites =
-          yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
-        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
-        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-        const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
-        const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
-        const secretCheck = yield* SecretCheck.SecretCheck;
-        const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
-        const textGenerators = yield* TextGenerators.TextGenerators;
-        const sourceControlRepositories =
-          yield* SourceControlRepositoryService.SourceControlRepositoryService;
-        const sourceControlSignIn = yield* SourceControlSignIn.SourceControlSignIn;
-        const withPullRequestViewer = pullRequests.withRoutingCredential;
-        // The panel's reads for a pull request the user opened go out during a rate-limit pause.
-        const openedPullRequestRead = Effect.provideService(
-          SourceControlRateLimit.Interactive,
-          true,
-        );
-        const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
-        const triage = yield* TriageService.TriageService;
-        const hostResources = yield* HostResources.HostResources;
-        const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
-        const relayClient = yield* RelayClient.RelayClient;
-        // Webhook URLs start agents; expose them only to operate-scoped sessions while keeping tasks readable.
-        const withVisibleWebhookUrls = (result: ScheduledTaskListResult): ScheduledTaskListResult =>
-          currentSession.scopes.includes(AuthOrchestrationOperateScope)
-            ? result
-            : {
-                ...result,
-                tasks: result.tasks.map(({ webhook: _webhook, ...task }) => task),
-              };
-        const projectCommands = projectCommandsForScopes(currentSession.scopes);
-        const authorizeEffect = <A, E, R>(
-          requiredScope: AuthEnvironmentScope,
-          effect: Effect.Effect<A, E, R>,
-        ): Effect.Effect<A, E | EnvironmentAuthorizationError, R> =>
-          currentSession.scopes.includes(requiredScope)
-            ? effect
-            : Effect.fail(rpcAuthorizationError(requiredScope));
-
-        const listAcpRegistryProviders = Effect.fn("ws.acpRegistry.listProviders")(function* (
-          input: AcpRegistryListProvidersInput,
-        ) {
-          const project = yield* acpRegistrySessions.project(input.projectId);
-          const { instance, manager } = yield* acpRegistrySessions.sessionManager(input.instanceId);
-          const snapshot = yield* instance.snapshot.getSnapshot;
-          if (snapshot.configurableProviders !== true) {
-            return yield* new AcpRegistryOperationError({
-              reason: "providers_unsupported",
-              message: "The ACP agent does not advertise provider configuration.",
-            });
-          }
-          return yield* manager.listProviders(project.workspaceRoot);
-        });
-
-        const setAcpRegistryProvider = Effect.fn("ws.acpRegistry.setProvider")(function* (
-          input: AcpRegistrySetProviderInput,
-        ) {
-          const project = yield* acpRegistrySessions.project(input.projectId);
-          const { manager } = yield* acpRegistrySessions.sessionManager(input.instanceId);
-          if (input.headers !== undefined && Object.keys(input.headers).length > 32) {
-            return yield* new AcpRegistryOperationError({
-              reason: "provider_configuration_failed",
-              message: "ACP provider configuration accepts at most 32 headers.",
-            });
-          }
-          const listed = yield* manager.listProviders(project.workspaceRoot);
-          const provider = listed.providers.find(
-            (candidate) => candidate.providerId === input.providerId,
-          );
-          if (provider === undefined || !provider.supported.includes(input.apiType)) {
-            return yield* new AcpRegistryOperationError({
-              reason: "provider_configuration_failed",
-              message: `Provider ${input.providerId} does not support ${input.apiType}.`,
-            });
-          }
-          yield* providerSessionManager.closeInstance(input.instanceId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new AcpRegistryOperationError({
-                  reason: "provider_configuration_failed",
-                  message: "Could not stop live sessions before updating the ACP provider.",
-                  cause,
-                }),
-            ),
-          );
-          yield* manager.setProvider({
-            cwd: project.workspaceRoot,
-            providerId: input.providerId,
-            apiType: input.apiType,
-            baseUrl: input.baseUrl,
-            ...(input.headers === undefined ? {} : { headers: input.headers }),
-          });
-          yield* providerRegistry.refreshInstance(input.instanceId);
-          return { configured: true } as const;
-        });
-
-        const disableAcpRegistryProvider = Effect.fn("ws.acpRegistry.disableProvider")(function* (
-          input: AcpRegistryDisableProviderInput,
-        ) {
-          const project = yield* acpRegistrySessions.project(input.projectId);
-          const { manager } = yield* acpRegistrySessions.sessionManager(input.instanceId);
-          const listed = yield* manager.listProviders(project.workspaceRoot);
-          const provider = listed.providers.find(
-            (candidate) => candidate.providerId === input.providerId,
-          );
-          if (provider === undefined || provider.required) {
-            return yield* new AcpRegistryOperationError({
-              reason: "provider_configuration_failed",
-              message:
-                provider === undefined
-                  ? `Provider ${input.providerId} was not advertised by the ACP agent.`
-                  : `Provider ${input.providerId} is required and cannot be disabled.`,
-            });
-          }
-          yield* providerSessionManager.closeInstance(input.instanceId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new AcpRegistryOperationError({
-                  reason: "provider_configuration_failed",
-                  message: "Could not stop live sessions before disabling the ACP provider.",
-                  cause,
-                }),
-            ),
-          );
-          yield* manager.disableProvider({
-            cwd: project.workspaceRoot,
-            providerId: input.providerId,
-          });
-          yield* providerRegistry.refreshInstance(input.instanceId);
-          return { disabled: true } as const;
-        });
-        const refreshStatusForCwd = (cwd: string) => refreshGitStatus(vcsStatusBroadcaster, cwd);
-
-        const getOrchestrationV2ArchivedShellSnapshot = Effect.fn(
-          "ws.orchestrationV2.getArchivedShellSnapshot",
-        )(
-          function* (input: OrchestrationV2GetArchivedShellSnapshotInput) {
-            const { threads, projects, snapshotSequence } = yield* loadShellSnapshotParts({
-              sql,
-              readThreads: threadManagement.readShellSnapshot({ location: "archive" }),
-              listProjects: projectStore.listShells(),
-              latestSequence: applicationEvents.latestApplicationSequence,
-            });
-            const enriched = yield* enrichProjectShells(projects);
-            return {
-              schemaVersion: threads.schemaVersion,
-              snapshotSequence,
-              projects: enriched.projects,
-              threads: threads.archivedThreads,
-              ...(input.compactShell === true ? { compactShell: true as const } : {}),
-              ...(input.compactIds === true ? { idTable: true as const } : {}),
-            } as const;
-          },
-          Effect.mapError(
-            (cause) =>
-              new OrchestrationV2GetShellSnapshotError({
-                message: "Failed to load archived thread snapshot",
-                cause,
-              }),
-          ),
-        );
-
-        const mutateProject = Effect.fn("ws.projects.mutate")(function* (
-          mutation: ProjectMutation,
-        ) {
-          return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
-        });
-
-        const handlers = RemainingWsRpcGroup.of({
-          [WS_METHODS.issuesList]: (input) => issues.list(input),
-          [WS_METHODS.issuesSummaries]: (input) => issues.summaries(input),
-          [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
-          [WS_METHODS.issuesComments]: (input) => issues.comments(input),
-          [WS_METHODS.issuesTemplates]: (input) => issues.templates(input),
-          [WS_METHODS.issuesCandidates]: (input) => issues.candidates(input),
-          [WS_METHODS.issuesLinkedThreads]: (input) => threadIssues.linkedThreads(input),
-          [WS_METHODS.issuesCreate]: (input) => issues.create(input),
-          [WS_METHODS.issuesComment]: (input) => issues.comment(input),
-          [WS_METHODS.issuesUpdate]: (input) => issues.update(input),
-          [WS_METHODS.issuesSetState]: (input) => issues.setState(input),
-          [WS_METHODS.issuesReact]: (input) => issues.react(input),
-          [WS_METHODS.issueTrackersList]: () => issueTrackers.list,
-          [WS_METHODS.issueTrackersConnect]: (input) => issueTrackers.connect(input),
-          [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
-          [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) =>
-            threadManagement.stopWorkflow(input),
-          [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
-            threadManagement.forceStopThread(input),
-          [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: (input) =>
-            readWorkflowScript({ scriptPath: input.scriptPath }),
-          [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: (input) =>
-            nativeChildWork.getNativeChildWork(input),
-          [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input) =>
-            threadManagement.getTurnItem(input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationV2GetThreadProjectionError({
-                    threadId: input.threadId,
-                    message: "Failed to load turn item",
-                    cause,
-                  }),
-              ),
-            ),
-          [ORCHESTRATION_V2_WS_METHODS.getTurnDiff]: (input) =>
-            checkpointDiffQuery.getTurnDiff(input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationGetTurnDiffError({
-                    message: "Failed to load turn diff",
-                    cause,
-                  }),
-              ),
-            ),
-          [ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff]: (input) =>
-            checkpointDiffQuery.getFullThreadDiff(input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationGetFullThreadDiffError({
-                    message: "Failed to load full thread diff",
-                    cause,
-                  }),
-              ),
-            ),
-          [ORCHESTRATION_V2_WS_METHODS.searchThread]: (input) =>
-            resolveSearchThreadInput(input).pipe(
-              Effect.flatMap((resolved) => threadManagement.searchThread(resolved)),
-              Effect.mapError((cause) => new OrchestrationV2SearchThreadError({ cause })),
-            ),
-          [ORCHESTRATION_V2_WS_METHODS.searchThreadStream]: (input) =>
-            Stream.unwrap(
-              resolveSearchThreadInput(input).pipe(
-                Effect.map((resolved) => threadManagement.searchThreadStream(resolved)),
-              ),
-            ).pipe(Stream.mapError((cause) => new OrchestrationV2SearchThreadError({ cause }))),
-          [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (input) =>
-            ThreadSearch.searchThreadsWithOlderSettledRows({
-              request: input,
-              search: threadSearch.search,
-              searchOlderSettled: threadSearch.searchOlderSettled,
-              sql,
-              readThreads: (threadIds) =>
-                threadManagement.readShellSnapshot({ location: "active", threadIds }),
-              latestSequence: applicationEvents.latestApplicationSequence,
-            }).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationSearchThreadsError({
-                    message: "Failed to search threads",
-                    cause,
-                  }),
-              ),
-            ),
-          [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: (input) =>
-            getOrchestrationV2ArchivedShellSnapshot(input),
-          [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: (input) =>
-            threadManagement.getThreadLinkMetadata(input.threadIds).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationV2GetShellSnapshotError({
-                    message: "Failed to load thread link metadata",
-                    cause,
-                  }),
-              ),
-            ),
-          [ORCHESTRATION_V2_WS_METHODS.getThreadTitles]: (input) =>
-            threadManagement.getThreadTitles(input.threadIds).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationV2GetShellSnapshotError({
-                    message: "Failed to load thread titles",
-                    cause,
-                  }),
-              ),
-            ),
-          [ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads]: (input) =>
-            loadOlderSettledThreadsPage({
-              sql,
-              listThreads: threadManagement.listOlderSettledThreads(input),
-              readThreads: (threadIds) =>
-                threadManagement.readShellSnapshot({ location: "active", threadIds }),
-              latestSequence: applicationEvents.latestApplicationSequence,
-            }).pipe(
-              Effect.map((page) => ({
-                ...page,
-                ...(input.compactShell === true ? { compactShell: true as const } : {}),
-                ...(input.compactIds === true ? { idTable: true as const } : {}),
-              })),
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationV2GetShellSnapshotError({
-                    message: "Failed to load older settled threads",
-                    cause,
-                  }),
-              ),
-            ),
-          [ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds]: (input) =>
-            taskFolders.worktreeThreadIds(input.worktreePath).pipe(
-              Effect.map((threadIds) => ({ threadIds })),
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationV2GetShellSnapshotError({
-                    message: "Failed to load the worktree's threads",
-                    cause,
-                  }),
-              ),
-            ),
-          [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) =>
-            Effect.annotateCurrentSpan({
-              "orchestration_v2.command_id": input.commandId,
-              "orchestration_v2.project_id": input.projectId,
-            }).pipe(
-              Effect.andThen(
-                startup
-                  .enqueueCommand(
-                    Effect.gen(function* () {
-                      const projectCheckStartedAt =
-                        input.workspaceStrategy.type === "worktree" &&
-                        input.workspaceStrategy.baseRef === undefined
-                          ? DateTime.formatIso(yield* DateTime.now)
-                          : undefined;
-                      const workspaceStrategy =
-                        yield* threadLaunch.resolveClientWorkspaceStrategy(input);
-                      yield* threadLaunch.checkWorktreeBase({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        workspaceStrategy,
-                      });
-                      return yield* ThreadMessageIntake.launchThread({
-                        ...(projectCheckStartedAt && { projectCheckStartedAt }),
-                        commandId: input.commandId,
-                        ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-                        ...(input.reuseExistingThread === undefined
-                          ? {}
-                          : { reuseExistingThread: input.reuseExistingThread }),
-                        projectId: input.projectId,
-                        title: input.title,
-                        ...(input.generateTitle === undefined
-                          ? {}
-                          : { generateTitle: input.generateTitle }),
-                        modelSelection: input.modelSelection,
-                        runtimeMode: input.runtimeMode,
-                        interactionMode: input.interactionMode,
-                        workspaceStrategy,
-                        ...(input.group === undefined ? {} : { group: input.group }),
-                        ...(input.initialMessage === undefined
-                          ? {}
-                          : {
-                              initialMessage: {
-                                ...(input.initialMessage.messageId === undefined
-                                  ? {}
-                                  : { messageId: input.initialMessage.messageId }),
-                                text: input.initialMessage.text,
-                                attachments: input.initialMessage.attachments,
-                                ...(input.initialMessage.context === undefined
-                                  ? {}
-                                  : { context: input.initialMessage.context }),
-                              },
-                            }),
-                        createdBy: "user",
-                        creationSource: input.creationSource ?? "web",
-                      });
-                    }).pipe(
-                      Effect.provide(intakeContext),
+              const channelViewer = yield* OpenBotChannelsApi.viewerForSession(currentSession);
+              const withChannelViewer = Stream.provideService(
+                OpenBotChannelsApi.ChannelViewer,
+                channelViewer,
+              );
+              const withBots = <A, E>(
+                use: (bots: OpenBotBots.OpenBotBots["Service"]) => Effect.Effect<A, E>,
+              ): Effect.Effect<A, E | OpenBotBotError> =>
+                Option.isSome(openbotBots)
+                  ? use(openbotBots.value).pipe(
                       Effect.provideService(OpenBotChannelsApi.ChannelViewer, channelViewer),
-                    ),
-                  )
-                  .pipe(
-                    // A resumed launch is a retry of one already counted.
-                    Effect.tap((result) =>
-                      result.resumed
-                        ? Effect.void
-                        : analytics
-                            .record("client.thread.started", {
-                              ...originProps,
-                              workspaceStrategy: input.workspaceStrategy.type,
-                            })
-                            .pipe(
-                              Effect.andThen(
-                                input.initialMessage === undefined
-                                  ? Effect.void
-                                  : analytics.record("client.turn.requested", originProps),
-                              ),
-                              Effect.ignore,
-                            ),
-                    ),
-                    Effect.map((result) => ({
-                      ...result,
-                      projection: projectThreadProjectionForWire(result.projection),
-                    })),
-                    Effect.catchTags({
-                      AttachmentClaimError: (cause) =>
-                        new OrchestrationV2ThreadLaunchError({
-                          commandId: input.commandId,
-                          projectId: input.projectId,
-                          message: cause.message,
-                          cause,
-                        }),
-                      ThreadLaunchError: (cause) =>
-                        new OrchestrationV2ThreadLaunchError({
-                          commandId: input.commandId,
-                          projectId: input.projectId,
-                          message: "Failed to launch thread",
-                          cause,
-                          ...(isOrchestratorThreadAlreadyExistsError(cause.cause)
-                            ? { threadIdTaken: true as const }
-                            : {}),
-                        }),
-                      ServerRuntimeStartupError: (cause) =>
-                        new OrchestrationV2ThreadLaunchError({
-                          commandId: input.commandId,
-                          projectId: input.projectId,
-                          message: "Failed to launch thread",
-                          cause,
-                        }),
-                      ThreadManagementProviderInstanceDisabledError: (cause) =>
-                        new OrchestrationV2ThreadLaunchError({
-                          commandId: input.commandId,
-                          projectId: input.projectId,
-                          message: cause.message,
-                          cause,
-                        }),
-                      ThreadLaunchBaseRefError: (cause) =>
-                        new OrchestrationV2ThreadLaunchError({
-                          commandId: input.commandId,
-                          projectId: input.projectId,
-                          message: cause.message,
-                          cause,
-                        }),
-                      ThreadLaunchBaseRefRequiredError: (cause) =>
-                        new OrchestrationV2ThreadLaunchError({
-                          commandId: input.commandId,
-                          projectId: input.projectId,
-                          message: cause.message,
-                          cause,
-                        }),
-                      ThreadLaunchBranchExistsError: (cause) =>
-                        new OrchestrationV2ThreadLaunchError({
-                          commandId: input.commandId,
-                          projectId: input.projectId,
-                          message: cause.message,
-                          cause,
-                        }),
-                      ThreadLaunchBranchConflictError: (cause) =>
-                        new OrchestrationV2ThreadLaunchError({
-                          commandId: input.commandId,
-                          projectId: input.projectId,
-                          message: cause.message,
-                          cause,
-                        }),
-                      ThreadLaunchNotRepositoryError: (cause) =>
-                        new OrchestrationV2ThreadLaunchError({
-                          commandId: input.commandId,
-                          projectId: input.projectId,
-                          message: cause.message,
-                          cause,
-                        }),
-                      ThreadLaunchRepositoryUnusableError: (cause) =>
-                        new OrchestrationV2ThreadLaunchError({
-                          commandId: input.commandId,
-                          projectId: input.projectId,
-                          message: cause.message,
-                          cause,
-                        }),
-                      TaskFolderError: (cause) =>
-                        new OrchestrationV2ThreadLaunchError({
-                          commandId: input.commandId,
-                          projectId: input.projectId,
-                          message: cause.message,
-                          cause,
-                        }),
-                    }),
-                  ),
-              ),
-            ),
-          [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
-            providerSessionManager.subscribePromptSuggestion(input.threadId),
-          [WS_METHODS.workflowsSubscribe]: (input) =>
-            input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
-          [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,
-          [WS_METHODS.workflowsGet]: (input) =>
-            workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
-          [WS_METHODS.workflowsAbout]: (input) =>
-            workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
-          [WS_METHODS.workflowsAnswer]: (input) =>
-            serverAuth.listClientSessions(currentSessionId).pipe(
-              Effect.map((sessions) =>
-                EnvironmentAuth.clientSessionLabel(
-                  sessions.find((session) => session.current)?.client,
-                ),
-              ),
-              Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
-              // The label names it to others; the session tells its own client the answer is its own.
-              Effect.map((label) => ({ label, sessionId: currentSessionId })),
-              Effect.flatMap((answeredBy) =>
-                workflows.answer(
-                  input.runId,
-                  input.name,
-                  {
-                    choice: input.choice,
-                    ...(input.reason === undefined ? {} : { reason: input.reason }),
-                  },
-                  answeredBy,
-                ),
-              ),
-              Effect.mapError(toWorkflowRequestError),
-            ),
-          [WS_METHODS.workflowsResume]: (input) =>
-            workflows.resume(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
-          [WS_METHODS.workflowsCancel]: (input) =>
-            workflows
-              .cancel(input.runId, input.reason)
-              .pipe(Effect.mapError(toWorkflowRequestError)),
-          [WS_METHODS.workflowsGetDefinition]: (_input) => workflowDefinitions.read,
-          [WS_METHODS.workflowsSaveDefinition]: (input) =>
-            workflowDefinitions.save(input.name, input.source),
-          [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
-          [WS_METHODS.openbotVoiceLive]: (input) =>
-            Option.isSome(openbotVoice)
-              ? Stream.unwrap(
-                  guardBotSafeMode("chat").pipe(
-                    Effect.andThen(assertCanChatWithVoiceThread(input.threadId)),
-                    Effect.as(openbotVoice.value.call(currentSessionId, input)),
-                  ),
-                )
-              : Stream.fail(openbotUnavailable()),
-          [WS_METHODS.openbotBotsSubscribe]: (_input) =>
-            Option.isSome(openbotBots)
-              ? openbotBots.value.changes.pipe(withChannelViewer)
-              : Stream.fail(openbotUnavailable()),
-          [WS_METHODS.openbotGenerateProfile]: (input) =>
-            withBotsMutation((bots) => bots.generateProfile(input), "manage"),
-          [WS_METHODS.openbotBotsCreate]: (input) =>
-            withBotsMutation((bots) => bots.create(input), "manage"),
-          [WS_METHODS.openbotBotsUpdate]: (input) =>
-            withBotsMutation((bots) => bots.update(input), "manage"),
-          [WS_METHODS.openbotBotsRemove]: (input) =>
-            withBotsMutation((bots) => bots.remove(input.botId), "manage").pipe(
-              Effect.as({ botId: input.botId }),
-            ),
-          [WS_METHODS.openbotBotsPurge]: (input) =>
-            withBotsMutation((bots) => bots.purge(input.botId), "manage"),
-          [WS_METHODS.openbotBotsSetMuted]: ({ botId, muted, level }) =>
-            withBotsMutation(
-              (bots) =>
-                level !== undefined
-                  ? bots.setNotificationLevel(botId, level)
-                  : bots.setMuted(botId, muted ?? false),
-              "chat",
-            ).pipe(Effect.as({ botId })),
-          [WS_METHODS.openbotBotsSetHidden]: ({ botId, hidden }) =>
-            withBotsMutation((bots) => bots.setHidden(botId, hidden), "manage"),
-          [WS_METHODS.openbotBotsRestore]: (input) =>
-            withBotsMutation((bots) => bots.restore(input.botId), "manage"),
-          [WS_METHODS.openbotBotsReadInstructions]: (input) =>
-            withBots((bots) => bots.readInstructions(input.botId)),
-          [WS_METHODS.openbotBotsSaveInstructions]: (input) =>
-            withBotsMutation((bots) => bots.saveInstructions(input), "manage"),
-          [WS_METHODS.openbotImport]: (input) =>
-            withBotsMutation(
-              (bots) => bots.importArchive(input, currentSessionId, channelViewer),
-              "manage",
-            ),
-          [WS_METHODS.openbotTransfer]: (input) =>
-            input._tag === "summary"
-              ? withBots((bots) => bots.transfer(input, currentSessionId, channelViewer))
-              : withBotsMutation(
-                  (bots) => bots.transfer(input, currentSessionId, channelViewer),
+                    )
+                  : Effect.fail(openbotUnavailable());
+              const withBotsMutation = <A, E>(
+                use: (bots: OpenBotBots.OpenBotBots["Service"]) => Effect.Effect<A, E>,
+                kind: "chat" | "manage" = "manage",
+              ): Effect.Effect<A, E | OpenBotBotError> =>
+                guardBotSafeMode(kind).pipe(Effect.andThen(withBots(use)));
+              const isBotHiddenForViewer = (botId: string): boolean => {
+                if (channelViewer.admin) return false;
+                if (Option.isNone(openbotState)) return true;
+                const bot = openbotState.value.bots.get(botId);
+                if (!bot || bot.hiddenAt) return true;
+                const level = openbotState.value.agentAccess.levelForPerson(
+                  channelViewer.id,
+                  botId,
                   "manage",
-                ),
-          [WS_METHODS.openbotMarketplace]: (input) =>
-            input._tag === "account" ||
-            input._tag === "skills" ||
-            input._tag === "skill" ||
-            input._tag === "agents" ||
-            input._tag === "agent" ||
-            input._tag === "listingLink" ||
-            input._tag === "template" ||
-            input._tag === "localSkills" ||
-            input._tag === "mine"
-              ? withBots((bots) => bots.marketplace(input))
-              : withBotsMutation((bots) => bots.marketplace(input), "manage"),
-          [WS_METHODS.openbotGithubSkills]: ({ link }) =>
-            channelViewer.admin
-              ? withBots((bots) => bots.skills.github(link))
-              : Effect.fail(
-                  new OpenBotBotError({
-                    reason: "failed",
-                    message: "Administrator access is required to browse GitHub skills.",
-                  }),
-                ),
-          [WS_METHODS.openbotReadSkill]: (input) =>
-            withBots((bots) =>
-              Effect.gen(function* () {
-                if (!channelViewer.admin) {
-                  const libraryItems = yield* bots.skills.market.listLibrary().pipe(
+                  LOCAL_ACCESS_SERVER_ID,
+                  "member",
+                );
+                return agentAccessRank(level) < agentAccessRank("view");
+              };
+              const assertCanChatWithVoiceThread = (
+                threadId: ThreadId,
+              ): Effect.Effect<void, OpenBotBotError> => {
+                if (channelViewer.admin) return Effect.void;
+                if (Option.isNone(openbotState)) return Effect.fail(openbotUnavailable());
+                return Effect.gen(function* () {
+                  const shell = yield* threadManagement.getThreadShell(threadId).pipe(
+                    Effect.tapError((cause) =>
+                      Effect.logWarning("openbot.voice.open-thread-failed", { threadId, cause }),
+                    ),
                     Effect.mapError(
-                      (error) =>
+                      () =>
                         new OpenBotBotError({
-                          reason: "failed",
-                          message:
-                            error instanceof Error ? error.message : "Could not inspect skill.",
+                          reason: "not-found",
+                          message: "Open a bot conversation before starting a call.",
                         }),
                     ),
                   );
-                  const entry = libraryItems.find((item) => item.id === input.skillId);
-                  if (
-                    !entry ||
-                    entry.agentIds.length === 0 ||
-                    entry.agentIds.some((agentId) => isBotHiddenForViewer(agentId))
-                  ) {
+                  const bot = shell
+                    ? openbotState.value.bots
+                        .all()
+                        .find((candidate) => candidate.projectId === shell.projectId)
+                    : undefined;
+                  if (!bot || bot.hiddenAt) {
                     return yield* new OpenBotBotError({
                       reason: "not-found",
-                      message: "Local skill not found.",
+                      message: "Open a bot conversation before starting a call.",
                     });
                   }
-                }
-                return yield* bots.skills.text(input);
-              }),
-            ),
-          [WS_METHODS.openbotSkills]: (input) =>
-            Option.isSome(openbotBots)
-              ? Stream.unwrap(
-                  assertCanViewBotSkills(input.botId).pipe(
-                    Effect.as(
-                      openbotBots.value.skills.live(input.botId).pipe(
-                        Stream.mapEffect((snapshot) =>
-                          Effect.gen(function* () {
-                            if (channelViewer.admin) return snapshot;
-                            yield* assertCanViewBotSkills(input.botId);
-                            const libraryItems = yield* openbotBots.value.skills.market
-                              .listLibrary()
-                              .pipe(Effect.orElseSucceed(() => []));
-                            const hiddenSkillIds = new Set(
-                              libraryItems
-                                .filter((item) =>
-                                  item.agentIds.some((agentId) => isBotHiddenForViewer(agentId)),
-                                )
-                                .map((item) => item.id),
-                            );
-                            return {
-                              ...snapshot,
-                              skills: snapshot.skills.filter(
-                                (skill) =>
-                                  skill.installed !== null || !hiddenSkillIds.has(skill.id),
-                              ),
-                            };
-                          }),
-                        ),
-                        withChannelViewer,
-                      ),
-                    ),
-                  ),
-                )
-              : Stream.fail(openbotUnavailable()),
-          [WS_METHODS.openbotSkillChange]: (input) =>
-            withBotsMutation((bots) => bots.skills.change(input, channelViewer), "manage").pipe(
-              Effect.as({ botId: input.botId }),
-            ),
-          [WS_METHODS.openbotBotsMemories]: (input) =>
-            Option.isSome(openbotBots)
-              ? openbotBots.value.memories(input.botId).pipe(withChannelViewer)
-              : Stream.fail(openbotUnavailable()),
-          [WS_METHODS.openbotBotsMemory]: (input) =>
-            withBotsMutation((bots) => bots.memory(input), "manage").pipe(
-              Effect.as({ botId: input.botId }),
-            ),
-          [WS_METHODS.openbotMessageState]: (input) =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.messageState(input).pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotMessageChange]: (input) =>
-            withChannelsMutation((api) => api.changeMessage(input), "chat").pipe(
-              Effect.as({ botId: input.botId, threadId: input.threadId }),
-            ),
-          [WS_METHODS.openbotUnread]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.unread.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotUnreadChange]: (input) =>
-            withChannelsMutation((api) => api.changeUnread(input), "chat").pipe(
-              Effect.as({ botId: input.botId, threadId: input.threadId }),
-            ),
-          [WS_METHODS.openbotRoutineCalendar]: (input) =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.routineCalendar(input).pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotWorkflows]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.workflows.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotWorkflowDetail]: ({ workflowId }) =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.workflowDetail(workflowId).pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotWorkflowRuns]: ({ workflowId }) =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.workflowRuns(workflowId).pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotWorkflowAction]: (input) =>
-            input._tag === "models" ||
-            input._tag === "quote" ||
-            input._tag === "version" ||
-            input._tag === "older" ||
-            input._tag === "settings" ||
-            input._tag === "queue" ||
-            input._tag === "githubCatalog" ||
-            input._tag === "githubOptions" ||
-            input._tag === "githubHistory" ||
-            input._tag === "builderOpen"
-              ? withChannels((api) => api.workflowAction(input))
-              : withChannelsMutation(
-                  (api) => api.workflowAction(input),
-                  input._tag === "start" ||
-                    input._tag === "step" ||
-                    input._tag === "stopStep" ||
-                    input._tag === "stopRun" ||
-                    input._tag === "retry" ||
-                    input._tag === "decide" ||
-                    input._tag === "setSpot"
-                    ? "chat"
-                    : "manage",
-                ),
-          [WS_METHODS.openbotVault]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.vault
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotVaultAction]: (input) =>
-            withChannelsMutation((api) => api.vaultAction(input), "manage"),
-          [WS_METHODS.openbotCrm]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.crm.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotCrmAction]: (input) =>
-            input._tag === "customers" || input._tag === "payments" || input._tag === "activity"
-              ? withChannels((api) => api.crmAction(input))
-              : withChannelsMutation((api) => api.crmAction(input), "manage"),
-          [WS_METHODS.openbotGitHub]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.github
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotGitHubAction]: (input) =>
-            withChannelsMutation((api) => api.githubAction(input), "manage"),
-          [WS_METHODS.openbotMessaging]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.messaging
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotMessagingAction]: (input) =>
-            withChannelsMutation((api) => api.messagingAction(input), "manage"),
-          [WS_METHODS.openbotEmail]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.email
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotEmailAction]: (input) => {
-            const access = emailActionRequiredAccess(input);
-            return access === "view"
-              ? withChannels((api) => api.emailAction(input))
-              : withChannelsMutation((api) => api.emailAction(input), access);
-          },
-          [WS_METHODS.openbotComputerUse]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.computerUse
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotComputerUseAction]: (input) =>
-            withChannelsMutation(
-              (api) => api.computerUseAction(input),
-              input._tag === "recordClientActivity" ? "chat" : "manage",
-            ),
-          [WS_METHODS.openbotComputerActivity]: (input) =>
-            withChannels((api) => api.computerActivity(input)),
-          [WS_METHODS.openbotWrappedSummary]: (input) =>
-            withChannels((api) => api.wrappedSummary(input)),
-          [WS_METHODS.openbotAgentAnalytics]: (input) =>
-            withChannels((api) => api.agentAnalytics(input)),
-          [WS_METHODS.openbotHostAnalytics]: (input) =>
-            withChannels((api) => api.hostAnalytics(input)),
-          [WS_METHODS.openbotMemberMessageStats]: (input) =>
-            withChannels((api) => api.memberMessageStats(input)),
-          [WS_METHODS.openbotExtensions]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.extensions
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotExtensionsAction]: (input) =>
-            input._tag === "getSnapshot" ||
-            input._tag === "listCatalog" ||
-            input._tag === "readProcessLogs" ||
-            input._tag === "listOrgs" ||
-            input._tag === "listOrgMemberSessions" ||
-            input._tag === "listOrphanedProcesses" ||
-            input._tag === "checkRemoteDesktopSetup"
-              ? withChannels((api) => api.extensionsAction(input))
-              : withChannelsMutation((api) => api.extensionsAction(input), "manage"),
-          [WS_METHODS.openbotDashboardPages]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.dashboardPages
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotDashboardPagesAction]: (input) =>
-            input._tag === "read"
-              ? withChannels((api) => api.dashboardPagesAction(input))
-              : withChannelsMutation((api) => api.dashboardPagesAction(input), "manage"),
-          [WS_METHODS.openbotWidgets]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.widgets
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotWidgetsAction]: (input) =>
-            input._tag === "readPicture"
-              ? withChannels((api) => api.widgetsAction(input))
-              : withChannelsMutation((api) => api.widgetsAction(input), "manage"),
-          [WS_METHODS.openbotAgentExtras]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.agentExtras.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotAgentExtrasAction]: (input) =>
-            input._tag === "storageGetRemovableRuntimes"
-              ? withChannels((api) => api.agentExtrasAction(input))
-              : input._tag === "geminiLiveSessionStart" ||
-                  input._tag === "geminiLiveSessionStop" ||
-                  input._tag === "geminiLiveAsk" ||
-                  input._tag === "screenAsk"
-                ? withChannelsMutation((api) => api.agentExtrasAction(input), "chat")
-                : withChannelsMutation((api) => api.agentExtrasAction(input), "manage"),
-          [WS_METHODS.openbotAskUi]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.askUi
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotAskUiAction]: (input) =>
-            withChannelsMutation((api) => api.askUiAction(input), "chat"),
-          [WS_METHODS.openbotAgentTasks]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.agentTasks.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotAgentTaskAction]: (input) =>
-            input._tag === "listArchived" ||
-            input._tag === "threadMessages" ||
-            input._tag === "readOlder" ||
-            input._tag === "listReads" ||
-            input._tag === "unread"
-              ? withChannels((api) => api.agentTaskAction(input))
-              : withChannelsMutation((api) => api.agentTaskAction(input), "chat"),
-          [WS_METHODS.openbotConversationSearch]: (input) =>
-            withChannels((api) => api.conversationSearch(input)),
-          [WS_METHODS.openbotMcpAccess]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.mcpAccess.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotMcpAccessAction]: (input) =>
-            input._tag === "list" || input._tag === "getServerAccess"
-              ? withChannels((api) => api.mcpAccessAction(input))
-              : withChannelsMutation((api) => api.mcpAccessAction(input), "manage"),
-          [WS_METHODS.openbotClientComputer]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.clientComputer.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotClientComputerAction]: (input) =>
-            withChannelsMutation((api) => api.clientComputerAction(input), "chat"),
-          [WS_METHODS.openbotRoutineResults]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.routineResults.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotRoutineResultsAction]: (input) =>
-            input._tag === "options" || input._tag === "destination" || input._tag === "deliveries"
-              ? withChannels((api) => api.routineResultsAction(input))
-              : withChannelsMutation((api) => api.routineResultsAction(input), "manage"),
-          [WS_METHODS.openbotRoutineFlows]: (input) =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.routineFlows(input).pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotRoutineFlowsAction]: (input) =>
-            input._tag === "canvas"
-              ? withChannels((api) => api.routineFlowsAction(input))
-              : withChannelsMutation((api) => api.routineFlowsAction(input), "manage"),
-          [WS_METHODS.openbotLibrary]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.library
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotLibraryAction]: (input) =>
-            input._tag === "snapshot" ||
-            input._tag === "search" ||
-            input._tag === "preview" ||
-            input._tag === "storage" ||
-            input._tag === "storageOverview" ||
-            input._tag === "storageOpenLocation"
-              ? withChannels((api) => api.libraryAction(input))
-              : withChannelsMutation((api) => api.libraryAction(input), "manage"),
-          [WS_METHODS.openbotAdminPolicies]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.adminPolicies
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotAdminPoliciesAction]: (input) =>
-            input._tag === "listAudit" ||
-            input._tag === "usageLimitStatus" ||
-            input._tag === "getPlanCard" ||
-            input._tag === "getBrowserComputerSharing" ||
-            input._tag === "getAgentDefaults" ||
-            input._tag === "getClaudeCompactWindow" ||
-            input._tag === "getContextCompactionSizes" ||
-            input._tag === "getMediaApprovalCredits" ||
-            input._tag === "readCreditsAskMuted" ||
-            input._tag === "readMediaApproval"
-              ? withChannels((api) => api.adminPoliciesAction(input))
-              : input._tag === "setCreditsAskMuted" ||
-                  input._tag === "respondToMediaApproval" ||
-                  input._tag === "respondToCreditsHold"
-                ? withChannelsMutation((api) => api.adminPoliciesAction(input), "chat")
-                : withChannelsMutation((api) => api.adminPoliciesAction(input), "manage"),
-          [WS_METHODS.openbotBrowserProfiles]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.browserProfiles.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotBrowserProfilesAction]: (input) =>
-            withChannelsMutation(
-              (api) => api.browserProfilesAction(input),
-              input._tag === "ensureComputerProxy" ? "chat" : "manage",
-            ),
-          [WS_METHODS.openbotGoogleApps]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.googleApps
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotGoogleAppsAction]: (input) =>
-            withChannelsMutation((api) => api.googleAppsAction(input), "manage"),
-          [WS_METHODS.openbotSideQuestion]: (input) =>
-            withChannelsMutation((api) => api.sideQuestion(input), "chat"),
-          [WS_METHODS.openbotQueueAction]: (input) =>
-            input._tag === "list"
-              ? withChannels((api) => api.queueAction(input, currentSessionId))
-              : withChannelsMutation((api) => api.queueAction(input, currentSessionId), "chat"),
-          [WS_METHODS.openbotApprovalAutomation]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.approvalAutomation
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotApprovalAutomationAction]: (input) =>
-            withChannelsMutation((api) => api.approvalAutomationAction(input), "manage"),
-          [WS_METHODS.openbotContextAction]: (input) =>
-            input._tag === "status"
-              ? withChannels((api) => api.contextAction(input))
-              : withChannelsMutation(
-                  (api) => api.contextAction(input),
-                  input._tag === "setCacheExpiry" ? "manage" : "chat",
-                ),
-          [WS_METHODS.openbotAccess]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.access.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotAccessAction]: (input) =>
-            input._tag === "saveAccess"
-              ? withChannelsMutation((api) => api.accessAction(input), "manage")
-              : withChannels((api) => api.accessAction(input)),
-          [WS_METHODS.openbotNotificationRules]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.notificationRules.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotNotificationRulesAction]: (input) =>
-            input._tag === "get" || input._tag === "recordComputerInput"
-              ? withChannels((api) => api.notificationRulesAction(input, currentSessionId))
-              : withChannelsMutation(
-                  (api) => api.notificationRulesAction(input, currentSessionId),
-                  "chat",
-                ),
-          [WS_METHODS.openbotAttention]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.attention.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotAttentionAction]: (input) =>
-            input._tag === "list"
-              ? withChannels((api) => api.attentionAction(input))
-              : withChannelsMutation((api) => api.attentionAction(input), "chat"),
-          [WS_METHODS.openbotClientBrowser]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.clientBrowser.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotClientBrowserAction]: (input) =>
-            input._tag === "list" || input._tag === "listTokens"
-              ? withChannels((api) => api.clientBrowserAction(input))
-              : withChannelsMutation(
-                  (api) => api.clientBrowserAction(input),
-                  input._tag === "issueToken" || input._tag === "revokeToken" ? "manage" : "chat",
-                ),
-          [WS_METHODS.openbotMobileBridge]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.mobileBridge.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotMobileBridgeAction]: (input) =>
-            withChannelsMutation(
-              (api) => api.mobileBridgeAction(input),
-              input._tag === "createInstallCommand" ? "manage" : "chat",
-            ),
-          [WS_METHODS.openbotFollowUps]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.followUps.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotFollowUpsAction]: (input) =>
-            withChannelsMutation(
-              (api) => api.followUpsAction(input),
-              input._tag === "updateSettings" ||
-                input._tag === "forgetAll" ||
-                input._tag === "account" ||
-                input._tag === "updateAssistanceAccountLimit" ||
-                input._tag === "updateAssistanceSettings"
-                ? "manage"
-                : "chat",
-            ),
-          [WS_METHODS.openbotOutlook]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.outlook
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotOutlookAction]: (input) =>
-            withChannelsMutation((api) => api.outlookAction(input), "manage"),
-          [WS_METHODS.openbotArchivedThreads]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.archivedThreads
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotArchivedThreadsAction]: (input) =>
-            input._tag === "list"
-              ? withChannels((api) => api.archivedThreadsAction(input))
-              : withChannelsMutation((api) => api.archivedThreadsAction(input), "manage"),
-          [WS_METHODS.openbotSpreadsheetAction]: (input) =>
-            input._tag === "readSheet" ||
-            input._tag === "readCell" ||
-            input._tag === "previewOpen" ||
-            input._tag === "previewRead" ||
-            input._tag === "previewSelect" ||
-            input._tag === "previewFormula" ||
-            input._tag === "previewClose"
-              ? withChannels((api) => api.spreadsheetAction(input))
-              : withChannelsMutation((api) => api.spreadsheetAction(input), "manage"),
-          [WS_METHODS.openbotMeet]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.meet.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotMeetAction]: (input) =>
-            input._tag === "listCalls" ||
-            input._tag === "getCall" ||
-            input._tag === "getModelSettings"
-              ? withChannels((api) => api.meetAction(input))
-              : withChannelsMutation((api) => api.meetAction(input), "manage"),
-          [WS_METHODS.agentSkillsAction]: (input) =>
-            handleAgentSkillsAction(input).pipe(
-              Effect.tap(() => {
-                if (
-                  input._tag !== "save" &&
-                  input._tag !== "remove" &&
-                  input._tag !== "syncTargets" &&
-                  input._tag !== "installOnline" &&
-                  input._tag !== "installSource" &&
-                  input._tag !== "syncSource" &&
-                  input._tag !== "removeSource"
-                ) {
-                  return Effect.void;
-                }
-                return providerRegistry.getProviders.pipe(
-                  Effect.flatMap((providers) => {
-                    const cwds = new Set(
-                      providers.flatMap(
-                        (provider) => provider.workspaceSnapshots?.map((s) => s.cwd) ?? [],
-                      ),
-                    );
-                    return Effect.forEach(cwds, (cwd) => providerRegistry.rescanWorkspace(cwd), {
-                      discard: true,
+                  const level = openbotState.value.agentAccess.levelForPerson(
+                    channelViewer.id,
+                    bot.id,
+                    "manage",
+                    LOCAL_ACCESS_SERVER_ID,
+                    "member",
+                  );
+                  if (agentAccessRank(level) < agentAccessRank("view")) {
+                    return yield* new OpenBotBotError({
+                      reason: "not-found",
+                      message: "Open a bot conversation before starting a call.",
                     });
-                  }),
-                  Effect.ignoreCause({ log: true }),
+                  }
+                  if (agentAccessRank(level) < agentAccessRank("chat")) {
+                    return yield* new OpenBotBotError({
+                      reason: "failed",
+                      message: "Chat access to this bot is required to start a voice call.",
+                    });
+                  }
+                });
+              };
+              const assertCanViewBotSkills = (
+                botId: string,
+              ): Effect.Effect<void, OpenBotBotError> => {
+                if (channelViewer.admin) return Effect.void;
+                if (Option.isNone(openbotState)) return Effect.fail(openbotUnavailable());
+                const bot = openbotState.value.bots.get(botId);
+                if (!bot || bot.hiddenAt) {
+                  return Effect.fail(
+                    new OpenBotBotError({ reason: "not-found", message: `No bot ${botId}.` }),
+                  );
+                }
+                const level = openbotState.value.agentAccess.levelForPerson(
+                  channelViewer.id,
+                  botId,
+                  "manage",
+                  LOCAL_ACCESS_SERVER_ID,
+                  "member",
                 );
-              }),
-            ),
-          [WS_METHODS.openbotWebhooks]: ({ target }) =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.webhooks(target)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotWebhookChange]: (input) =>
-            withChannelsMutation((api) => api.changeWebhook(input), "manage"),
-          [WS_METHODS.openbotRoutineFeed]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.routineFeed
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotRoutineAutomation]: (input) =>
-            withChannelsMutation((api) => api.routineAutomation(input), "manage"),
-          [WS_METHODS.openbotRoutineFeedChange]: ({ action }) =>
-            withChannelsMutation((api) => api.changeRoutineFeed(action), "manage"),
-          [WS_METHODS.openbotSharedTables]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.tables
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotDeleteSharedTable]: ({ name }) =>
-            withChannelsMutation((api) => api.deleteTable(name), "manage"),
-          [WS_METHODS.openbotDashboard]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.dashboard
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotDashboardChange]: (input) =>
-            withChannelsMutation((api) => api.changeDashboard(input), "manage"),
-          [WS_METHODS.openbotSidebarLayout]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.layout
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotSidebarChange]: (input) =>
-            withChannelsMutation((api) => api.changeLayout(input), "manage"),
-          [WS_METHODS.openbotSidebarPins]: () =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.pins.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotSidebarPinChange]: (input) =>
-            withChannelsMutation((api) => api.changePin(input), "manage"),
-          [WS_METHODS.openbotChannelsSubscribe]: (_input) =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.list.pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotChannelSubscribe]: (input) =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.page(input.channelId).pipe(withChannelViewer)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotChannelMemories]: (input) =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.memories(input.channelId)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotChannelMemory]: (input) =>
-            withChannelsMutation((channels) => channels.memory(input), "manage").pipe(
-              Effect.as({ channelId: input.channelId }),
-            ),
-          [WS_METHODS.openbotChannelFolders]: (input) =>
-            withChannels((channels) => channels.folders(input)),
-          [WS_METHODS.openbotChannelFolder]: (input) =>
-            withChannelsMutation((channels) => channels.folder(input), "manage"),
-          [WS_METHODS.openbotChannelRoutines]: (input) =>
-            Option.isSome(openbotChannels)
-              ? openbotChannels.value.routines(input)
-              : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotChannelRoutine]: (input) =>
-            withChannelsMutation((channels) => channels.routine(input), "manage").pipe(
-              Effect.as("botId" in input ? { botId: input.botId } : { channelId: input.channelId }),
-            ),
-          [WS_METHODS.openbotChannelRoutineRuns]: (input) =>
-            withChannels((channels) => channels.routineRuns(input)),
-          [WS_METHODS.openbotChannelOlder]: (input) =>
-            withChannels((channels) => channels.older(input.channelId, input.beforeSequence)),
-          [WS_METHODS.openbotChannelSave]: (input) =>
-            withChannelsMutation((channels) => channels.save(input), "manage"),
-          [WS_METHODS.openbotChannelArchive]: (input) =>
-            withChannelsMutation((channels) => channels.archive(input.channelId), "manage").pipe(
-              Effect.as(input),
-            ),
-          [WS_METHODS.openbotChannelRestore]: (input) =>
-            withChannelsMutation((channels) => channels.restore(input.channelId), "manage").pipe(
-              Effect.as(input),
-            ),
-          [WS_METHODS.openbotChannelDelete]: (input) =>
-            withChannelsMutation((channels) => channels.remove(input.channelId), "manage").pipe(
-              Effect.as(input),
-            ),
-          [WS_METHODS.openbotChannelSend]: (input) =>
-            withChannelsMutation((channels) => channels.send(input), "chat").pipe(
-              Effect.as({ channelId: input.channelId }),
-            ),
-          [WS_METHODS.openbotChannelTask]: (input) =>
-            withChannelsMutation((channels) => channels.task(input), "chat").pipe(
-              Effect.as({ channelId: input.channelId }),
-            ),
-          [WS_METHODS.openbotChannelRetry]: (input) =>
-            withChannelsMutation((channels) => channels.setRetry(input), "manage").pipe(
-              Effect.as({ channelId: input.channelId }),
-            ),
-          [WS_METHODS.openbotChannelContext]: (input) =>
-            withChannelsMutation((channels) => channels.context(input), "chat").pipe(
-              Effect.as({ channelId: input.channelId }),
-            ),
-          [WS_METHODS.openbotChannelImage]: (input) =>
-            withChannelsMutation((channels) => channels.setImage(input), "manage").pipe(
-              Effect.as({ channelId: input.channelId }),
-            ),
-          [WS_METHODS.openbotChannelRead]: (input) =>
-            withChannelsMutation((channels) => channels.read(input), "chat").pipe(
-              Effect.as({ channelId: input.channelId }),
-            ),
-          [WS_METHODS.openbotChannelMessageMarks]: (input) =>
-            withChannels((channels) => channels.channelMessageMarks(input.channelId)),
-          [WS_METHODS.openbotChannelMessageMark]: (input) =>
-            withChannelsMutation((channels) => channels.channelMessageMark(input), "chat"),
-          [WS_METHODS.openbotChannelDeleteMessage]: (input) =>
-            withChannelsMutation(
-              (channels) => channels.deleteMessage(input.channelId, input.messageId),
-              "chat",
-            ).pipe(Effect.as({ channelId: input.channelId })),
-          [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
-            scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
-          [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
-          [WS_METHODS.scheduledTasksSetEnabled]: (input) =>
-            Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
-              Effect.andThen(scheduledTasks.setEnabled(input)),
-            ),
-          [WS_METHODS.homeWidgetsSubscribe]: (_input) => homeWidgets.subscribeList(),
-          [WS_METHODS.homeWidgetsApplyEdits]: (input) =>
-            Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
-              Effect.andThen(homeWidgets.applyEdits(input)),
-            ),
-          [WS_METHODS.homeWidgetsDelete]: (input) =>
-            Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
-              Effect.andThen(homeWidgets.delete(input.id)),
-            ),
-          [WS_METHODS.scheduledTasksDelete]: (input) =>
-            Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
-              Effect.andThen(scheduledTasks.delete(input)),
-            ),
-          [WS_METHODS.scheduledTasksRunNow]: (input) =>
-            Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
-              Effect.andThen(scheduledTasks.runNow(input)),
-            ),
-          [WS_METHODS.scheduledTasksRotateWebhookToken]: (input) =>
-            Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
-              Effect.andThen(scheduledTasks.rotateWebhookToken(input)),
-            ),
-          [WS_METHODS.guestShareCreate]: (input) =>
-            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(guestShares.create(input)),
-            ),
-          [WS_METHODS.secretsAnswerRequest]: (input) =>
-            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(secretRequests.answer(input)),
-            ),
-          [WS_METHODS.secretsStorePasted]: (input) =>
-            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(random.uuidV4().pipe(Effect.orDie)),
-              Effect.flatMap((requestKey) =>
-                secretRequests.savePasted({
-                  threadId: input.threadId,
-                  requestNamespace: "composer",
-                  requestKey,
-                  ...("reference" in input
-                    ? { reference: input.reference }
-                    : { value: input.value }),
-                }),
-              ),
-              Effect.map((file) => ({ file })),
-            ),
-          [WS_METHODS.agentFeedbackAnswerRequest]: (input) => feedbackStore.answer(input),
-          [WS_METHODS.scheduledTasksListWebhookDeliveries]: (input) =>
-            Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
-              Effect.andThen(scheduledTasks.listWebhookDeliveries(input)),
-            ),
-          [WS_METHODS.scheduledTasksGetWebhookDelivery]: (input) =>
-            Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
-              Effect.andThen(scheduledTasks.getWebhookDelivery(input)),
-            ),
-          [WS_METHODS.serverSearchAcpRegistry]: (input) =>
-            acpRegistryCatalog
-              .search(input)
-              .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError)),
-          [WS_METHODS.serverPrepareAcpRegistryAgent]: (input) =>
-            Effect.annotateCurrentSpan({ "acp_registry.agent_id": input.agentId }).pipe(
-              Effect.andThen(
-                Effect.suspend(() => {
-                  const blocked = ManagedProviders.disallowedDriverReason(
-                    serverSettings.managedPolicy,
-                    ProviderDriverKind.make("acpRegistry"),
+                if (agentAccessRank(level) < agentAccessRank("view")) {
+                  return Effect.fail(
+                    new OpenBotBotError({ reason: "not-found", message: `No bot ${botId}.` }),
                   );
-                  return blocked === undefined
-                    ? acpRegistryCatalog
-                        .prepare(input)
-                        .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError))
-                    : Effect.fail(
-                        new AcpRegistryOperationError({
-                          reason: "install_failed",
-                          message: blocked,
-                        }),
-                      );
-                }),
-              ),
-            ),
-          [WS_METHODS.serverUninstallAcpRegistryManagedBinary]: (input) =>
-            Effect.annotateCurrentSpan({ "acp_registry.agent_id": input.agentId }).pipe(
-              Effect.andThen(
-                acpRegistryCatalog
-                  .uninstallManagedBinary(input)
-                  .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError)),
-              ),
-            ),
-          [WS_METHODS.serverAcceptAcpRegistryUrlAuth]: (input) =>
-            Effect.annotateCurrentSpan({ "provider.instance_id": input.instanceId }).pipe(
-              Effect.andThen(
-                acpRegistryRuntimeCoordinator
-                  .acceptUrlAuthentication(input)
-                  .pipe(Effect.map((accepted) => ({ accepted }))),
-              ),
-            ),
-          [WS_METHODS.serverListAcpRegistrySessions]: (input) =>
-            Effect.annotateCurrentSpan({
-              "provider.instance_id": input.instanceId,
-              "project.id": input.projectId,
-            }).pipe(Effect.andThen(acpRegistrySessions.listSessions(input))),
-          [WS_METHODS.serverImportAcpRegistrySession]: (input) =>
-            Effect.annotateCurrentSpan({
-              "provider.instance_id": input.instanceId,
-              "project.id": input.projectId,
-            }).pipe(Effect.andThen(acpRegistrySessions.importSession(input))),
-          [WS_METHODS.serverDeleteAcpRegistrySession]: (input) =>
-            Effect.annotateCurrentSpan({
-              "provider.instance_id": input.instanceId,
-              "project.id": input.projectId,
-            }).pipe(Effect.andThen(acpRegistrySessions.deleteSession(input))),
-          [WS_METHODS.serverListAcpRegistryProviders]: (input) =>
-            Effect.annotateCurrentSpan({
-              "provider.instance_id": input.instanceId,
-              "project.id": input.projectId,
-            }).pipe(Effect.andThen(listAcpRegistryProviders(input))),
-          [WS_METHODS.serverSetAcpRegistryProvider]: (input) =>
-            Effect.annotateCurrentSpan({
-              "provider.instance_id": input.instanceId,
-              "project.id": input.projectId,
-            }).pipe(Effect.andThen(setAcpRegistryProvider(input))),
-          [WS_METHODS.serverDisableAcpRegistryProvider]: (input) =>
-            Effect.annotateCurrentSpan({
-              "provider.instance_id": input.instanceId,
-              "project.id": input.projectId,
-            }).pipe(Effect.andThen(disableAcpRegistryProvider(input))),
-          [WS_METHODS.serverLogoutAcpRegistry]: (input) =>
-            Effect.annotateCurrentSpan({ "provider.instance_id": input.instanceId }).pipe(
-              Effect.andThen(
-                Effect.gen(function* () {
-                  const { instance, manager } = yield* acpRegistrySessions.sessionManager(
-                    input.instanceId,
-                  );
-                  const snapshot = yield* instance.snapshot.getSnapshot;
-                  if (snapshot.auth.canLogout !== true) {
-                    return yield* new AcpRegistryOperationError({
-                      reason: "logout_unsupported",
-                      message: "The ACP agent does not advertise logout.",
-                    });
-                  }
-                  if (instance.auth) {
-                    yield* providerAuth.logout(input).pipe(
-                      Effect.mapError(
-                        (cause) =>
-                          new AcpRegistryOperationError({
-                            reason: "logout_failed",
-                            message: "Could not sign out of the ACP agent.",
-                            cause,
-                          }),
-                      ),
-                    );
-                  } else {
-                    yield* providerSessionManager.closeInstance(input.instanceId).pipe(
-                      Effect.mapError(
-                        (cause) =>
-                          new AcpRegistryOperationError({
-                            reason: "logout_failed",
-                            message: "Could not stop live sessions before ACP logout.",
-                            cause,
-                          }),
-                      ),
-                    );
-                    yield* manager.logout(config.cwd);
-                  }
-                  yield* providerRegistry.refreshInstance(input.instanceId);
-                  return { loggedOut: true } as const;
-                }),
-              ),
-            ),
-          [WS_METHODS.serverGetProviderRuntimeModeLimits]: Effect.fnUntraced(function* (input) {
-            return {
-              limits: yield* providerRegistry.runtimeModeLimits({
-                instanceId: input.instanceId,
-                scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
-              }),
-            };
-          }),
-          [WS_METHODS.mcpAppsCallTool]: (input) => mcpAppRequests.callTool(input),
-          [WS_METHODS.mcpAppsToolInfo]: (input) => mcpAppRequests.toolInfo(input),
-          [WS_METHODS.mcpAppsUpdateModelContext]: (input) =>
-            mcpAppRequests.updateModelContext(input),
-          [WS_METHODS.mcpAppsReadResource]: (input) => mcpAppRequests.readResource(input),
-          [WS_METHODS.providerMcpSignInStart]: (input) => mcpSignIn.start(input),
-          [WS_METHODS.providerMcpSignInComplete]: (input) => mcpSignIn.complete(input),
-          [WS_METHODS.mcpGatewayServers]: (input) => mcpSignIn.gatewayServers(input),
-          [WS_METHODS.mcpServerIcons]: () => mcpSignIn.serverIcons,
-          [WS_METHODS.mcpGatewaySignInStart]: (input) => mcpSignIn.gatewaySignInStart(input),
-          [WS_METHODS.mcpGatewaySignInComplete]: (input) => mcpSignIn.gatewaySignInComplete(input),
-          [WS_METHODS.mcpGatewaySignOut]: (input) => mcpSignIn.gatewaySignOut(input),
-          [WS_METHODS.providerUploadFeedback]:
-            /* Request instrumentation already owns the span; keep this helper in that context. */
-            Effect.fnUntraced(
-              function* (input) {
-                const projection = yield* threadManagement.getThreadRecords(input.threadId, [
-                  "providerThreads",
-                ]);
-                const providerThread =
-                  projection.providerThreads.find(
-                    (candidate) => candidate.id === projection.thread.activeProviderThreadId,
-                  ) ?? projection.providerThreads.at(-1);
-                const providerSessionId = providerThread?.providerSessionId ?? null;
-                if (providerThread === undefined || providerSessionId === null) {
-                  return yield* new ProviderUploadFeedbackError({
-                    threadId: input.threadId,
-                    cause: "No provider session has run in this thread yet.",
-                  });
                 }
-                const runtime = Option.getOrNull(yield* providerSessionsV2.get(providerSessionId));
-                if (runtime === null) {
-                  return yield* new ProviderUploadFeedbackError({
-                    threadId: input.threadId,
-                    cause: "The provider session is no longer running. Send a message first.",
-                  });
-                }
-                if (runtime.uploadFeedback === undefined) {
-                  return yield* new ProviderUploadFeedbackError({
-                    threadId: input.threadId,
-                    cause: `Provider '${runtime.driver}' does not support feedback uploads.`,
-                  });
-                }
-                return yield* runtime.uploadFeedback({
-                  providerThread,
-                  ...(input.reason === undefined ? {} : { reason: input.reason }),
+                return Effect.void;
+              };
+              const channelsUnavailable = () =>
+                new OpenBotChannelError({
+                  reason: "failed",
+                  message: "OpenBot channels are not running on this server.",
                 });
-              },
-              (effect, input) =>
-                effect.pipe(
-                  Effect.mapError((cause) =>
-                    isProviderUploadFeedbackError(cause)
-                      ? cause
-                      : new ProviderUploadFeedbackError({
-                          threadId: input.threadId,
-                          cause,
-                        }),
-                  ),
-                ),
-            ),
-          [WS_METHODS.serverUpdateProvider]: (input) =>
-            providerMaintenanceRunner.updateProvider(input),
-          [WS_METHODS.providerConsumeResetCredit]:
-            /* Request instrumentation already owns the span; keep this helper in that context. */
-            Effect.fnUntraced(function* (input) {
-              if ("sourceId" in input) return yield* usageLimitSources.consumeResetCredit(input);
-              const instance = yield* providerInstances.getInstance(input.instanceId);
-              if (instance === undefined || !instance.enabled) {
-                return yield* new ProviderSetupError({
-                  instanceId: input.instanceId,
-                  operation: "consume-reset-credit",
-                  detail: instance ? "This provider is disabled." : "Provider instance not found.",
-                });
-              }
-              if (instance.consumeResetCredit === undefined) {
-                return yield* new ProviderSetupError({
-                  instanceId: input.instanceId,
-                  operation: "consume-reset-credit",
-                  detail: "This provider does not bank reset credits.",
-                });
-              }
-              const outcome = yield* instance.consumeResetCredit(input.creditId).pipe(
-                Effect.mapError(
-                  (error) =>
-                    new ProviderSetupError({
-                      instanceId: input.instanceId,
-                      operation: "consume-reset-credit",
-                      detail: error.detail,
-                      cause: error,
-                    }),
-                ),
-              );
-              return { outcome };
-            }),
-          [WS_METHODS.providerAuthStart]: (input) => providerAuth.start(input, currentSessionId),
-          [WS_METHODS.providerAuthRespond]: (input) =>
-            Effect.annotateCurrentSpan({ instanceId: input.instanceId }).pipe(
-              Effect.andThen(providerAuth.respond(input, currentSessionId)),
-            ),
-          [WS_METHODS.providerAuthComplete]: (input) =>
-            providerAuth.complete(input, currentSessionId),
-          [WS_METHODS.chatGptReconnectProfile]: (input) => providerAuth.reconnectProfile(input),
-          [WS_METHODS.chatGptImportProfile]: (input) => providerAuth.importProfile(input),
-          [WS_METHODS.chatGptHandoffSubscribe]: (input) =>
-            subscribeChatGptHandoff(input, currentSessionId),
-          [WS_METHODS.providerAuthCancel]: (input) => providerAuth.cancel(input, currentSessionId),
-          [WS_METHODS.providerAuthRemoveMethod]: (input) => providerAuth.removeMethod(input),
-          [WS_METHODS.providerAuthLogout]: (input) => providerAuth.logout(input),
-          [WS_METHODS.providerAuthSubscribe]: (input) =>
-            providerAuth.subscribe(input, currentSessionId),
-          [WS_METHODS.providerInstallStart]: (input) => providerInstallation.start(input),
-          [WS_METHODS.providerInstallCancel]: (input) => providerInstallation.cancel(input),
-          [WS_METHODS.providerInstallSubscribe]: (input) => providerInstallation.subscribe(input),
-          [WS_METHODS.providerInstallRemove]: (input) => providerInstallation.remove(input),
-          [WS_METHODS.serverUpdateServer]: (input) => serverSelfUpdate.update(input),
-          [WS_METHODS.serverGetNpmRelease]: (input) => npmRelease.get(input),
-          [WS_METHODS.serverUpdateServerWithProgress]: (input) =>
-            ServerSelfUpdate.updateProgressStream(serverSelfUpdate, input),
-          [WS_METHODS.serverCommitDesktopUpdate]: (input) =>
-            serverSelfUpdate.commitDesktopUpdate(input.requestId),
-          [WS_METHODS.serverRunStorageCleanup]: () => storageCleanup.runNow,
-          [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
-          [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
-          [WS_METHODS.serverReclaimDatabaseSpace]: () => databaseStorage.requestReclaim,
-          [WS_METHODS.serverGetT3ImportStatus]: () =>
-            getT3ImportStatus({
-              sourceDir: t3ImportSourceDir,
-              targetDir: config.stateDir,
-            }).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-            ),
-          [WS_METHODS.serverImportFromT3]: (input) =>
-            importFromT3Code(
-              {
-                sourceDir: t3ImportSourceDir,
-                targetDir: config.stateDir,
-              },
-              input,
-            ).pipe(
-              Effect.tap((result) => {
-                if (!result.requiresRestart || serverRestart === null) return Effect.void;
-                // Let the RPC response flush before restarting the supervised backend.
-                return Effect.forkDetach(
-                  Effect.sleep("500 millis").pipe(Effect.andThen(serverRestart)),
-                ).pipe(Effect.asVoid);
-              }),
-              Effect.map((result) =>
-                result.requiresRestart && serverRestart !== null
-                  ? { ...result, requiresRestart: false, autoRestarting: true }
-                  : result,
-              ),
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-            ),
-          [WS_METHODS.serverDismissT3Import]: () =>
-            dismissT3Import(config.stateDir).pipe(
-              Effect.as({}),
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-            ),
-          [WS_METHODS.peerLinksList]: (_input) =>
-            peerLinks.list.pipe(Effect.map((links) => ({ links }))),
-          [WS_METHODS.peerLinksNames]: (_input) =>
-            peerLinks.names.pipe(Effect.map((links) => ({ links }))),
-          [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
-          [WS_METHODS.peerLinksUnlink]: ({ environmentId }) => peerLinks.unlink(environmentId),
-          [WS_METHODS.peerLinksSubscribeThread]: (input) => peerThreadRelay.subscribe(input),
-          [WS_METHODS.peerLinksThreadHistoryPage]: (input) =>
-            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(peerThreadRelay.historyPage(input)),
-            ),
-          [WS_METHODS.peerLinksThreadItem]: (input) =>
-            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(peerThreadRelay.item(input)),
-            ),
-          [WS_METHODS.peerLinksPairClient]: (input) =>
-            peerClientPairing.request(input, currentSession),
-          [WS_METHODS.peerLinksPairLink]: (input) =>
-            peerClientPairing.requestForLink(input, currentSession),
-          [WS_METHODS.peerLinksAnswerRequest]: (input) =>
-            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(peerLinkRequests.answer(input)),
-            ),
-          [WS_METHODS.toolsAgentMcpServers]: () => agentMcpServers.list,
-          [WS_METHODS.toolsList]: Effect.fnUntraced(function* (input) {
-            const thread =
-              input.threadId === undefined
-                ? undefined
-                : (yield* threadManagement.getThreadRecords(input.threadId, []).pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new AgentToolsListError({
-                          message: `Couldn't read thread ${input.threadId}.`,
-                          cause,
-                        }),
-                    ),
-                  )).thread;
-            const projectId = thread?.projectId ?? input.projectId ?? null;
-            // Some providers (Claude) scan skills per folder: the thread's worktree or project root.
-            const cwd =
-              thread?.worktreePath ??
-              (projectId === null
-                ? undefined
-                : Option.getOrUndefined(
-                    Option.map(
-                      yield* projectService
-                        .getById(projectId)
-                        .pipe(Effect.orElseSucceed(() => Option.none())),
-                      (project) => project.workspaceRoot,
-                    ),
-                  ));
-            if (cwd !== undefined) {
-              const scanCwd = yield* projectService.workspaceScanDirectory(cwd);
-              yield* Effect.forEach(
-                (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
-                (provider) =>
-                  providerRegistry.refreshWorkspaceSnapshot({
-                    instanceId: provider.instanceId,
-                    cwd,
-                    scanCwd,
-                  }),
-                { concurrency: "unbounded", discard: true },
-              );
-            }
-            return listAgentTools({
-              settings: yield* serverSettings.getSettings,
-              projectId,
-              overrides: thread?.toolOverrides,
-              providers: yield* providerRegistry.getProviders,
-              cwd,
-            });
-          }),
-          [WS_METHODS.threadHandoffOptions]: ({ threadId }) =>
-            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
-              Effect.andThen(threadHandoff.options(threadId)),
-            ),
-          [WS_METHODS.threadHandoffStart]: (input) =>
-            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(threadHandoff.start(input)),
-            ),
-          [WS_METHODS.threadHandoffAdopt]: ({ threadId }) =>
-            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
-              Effect.andThen(threadHandoff.adopt(threadId)),
-              Effect.as({}),
-            ),
-          [WS_METHODS.threadHandoffCancel]: (input) =>
-            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(threadHandoff.cancel(input)),
-              Effect.as({}),
-            ),
-          [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
-          [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
-          [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
-            TraceDiagnostics.readTraceDiagnostics({
-              traceFilePath: config.serverTracePath,
-              maxFiles: config.traceMaxFiles,
-            }),
-          [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
-          [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
-          [WS_METHODS.serverGetProcessResourceHistory]: (input) =>
-            processResourceMonitor.readHistory(input),
-          [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
-          [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
-          [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
-          [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
-          [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
-          [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
-          [WS_METHODS.cloudGetRelayClientStatus]: (_input) => relayClient.resolve,
-          [WS_METHODS.cloudInstallRelayClient]: (_input) =>
-            Stream.callback<RelayClientInstallProgressEvent, RelayClientInstallFailedError>(
-              (queue) =>
-                relayClient
-                  .installWithProgress((event) => Queue.offer(queue, event).pipe(Effect.asVoid))
-                  .pipe(
-                    Effect.flatMap((status) =>
-                      Queue.offer(queue, {
-                        type: "complete",
-                        status,
-                      }),
-                    ),
-                    Effect.catchTags({
-                      RelayClientInstallError: (error) =>
-                        Queue.fail(
-                          queue,
-                          new RelayClientInstallFailedError({
-                            reason: error.reason,
-                            message: error.message,
-                          }),
-                        ),
-                    }),
-                    Effect.andThen(Queue.end(queue)),
-                    Effect.forkScoped,
-                  ),
-            ),
-          [WS_METHODS.pullRequestsList]: (input) => pullRequests.list(input),
-          [WS_METHODS.pullRequestsListStats]: (input) => pullRequests.listStats(input),
-          [WS_METHODS.pullRequestsFilterOptions]: (input) => pullRequests.filterOptions(input),
-          [WS_METHODS.pullRequestsRoutingIdentity]: (input) => pullRequests.routingIdentity(input),
-          [WS_METHODS.pullRequestsRouting]: (input) => pullRequests.routing(input),
-          [WS_METHODS.pullRequestsSummary]: (input) =>
-            withPullRequestViewer(input, pullRequests.summary(input)),
-          [WS_METHODS.pullRequestsStack]: (input) =>
-            withPullRequestViewer(input, pullRequests.stack(input)),
-          [WS_METHODS.pullRequestsLinkedThreads]: (input) =>
-            resolvePullRequestSyncKey(input).pipe(
-              Effect.flatMap((key) =>
-                key === null
-                  ? Effect.succeed({ threads: [] })
-                  : listLinkedPullRequestThreads(key).pipe(
-                      Effect.provideService(SqlClient.SqlClient, sql),
-                    ),
-              ),
-            ),
-          [WS_METHODS.pullRequestsDetail]: (input) =>
-            withPullRequestViewer(input, openedPullRequestRead(pullRequests.detail(input))),
-          [WS_METHODS.pullRequestsPreview]: (input) =>
-            withPullRequestViewer(input, pullRequests.preview(input)),
-          [WS_METHODS.pullRequestsChecks]: (input) =>
-            withPullRequestViewer(input, pullRequests.checks(input)),
-          [WS_METHODS.pullRequestsActivity]: (input) =>
-            withPullRequestViewer(input, openedPullRequestRead(pullRequests.activity(input))),
-          [WS_METHODS.pullRequestsArtifacts]: (input) =>
-            withPullRequestViewer(input, pullRequests.artifacts(input)).pipe(
-              Effect.map(({ items, hasNextPage }) => {
-                const requested = input.html;
-                if (requested) {
-                  const report = items.find(
-                    (item) =>
-                      item.number === requested.number && item.updatedAt === requested.updatedAt,
-                  );
-                  return { items: [], hasNextPage, html: report?.html };
-                }
-                return {
-                  items: items.map(
-                    ({ number, name, author, commitSha, markdown, html, updatedAt }) => ({
-                      number,
-                      name,
-                      author,
-                      commitSha,
-                      markdown,
-                      htmlUpdatedAt: html === undefined ? undefined : updatedAt,
-                    }),
-                  ),
-                  hasNextPage,
-                };
-              }),
-            ),
-          [WS_METHODS.pullRequestsReviewGuide]: (input) =>
-            withPullRequestViewer(input, reviewGuides.get(input)),
-          [WS_METHODS.pullRequestsGenerateReviewGuide]: (input) =>
-            withPullRequestViewer(input, reviewGuides.generate(input)),
-          [WS_METHODS.pullRequestsThreadComments]: (input) =>
-            withPullRequestViewer(input, pullRequests.threadComments(input)),
-          [WS_METHODS.pullRequestsDiffFileContents]: (input) =>
-            withPullRequestViewer(input, pullRequests.diffFileContents(input)),
-          [WS_METHODS.pullRequestsFilesViewed]: (input) =>
-            withPullRequestViewer(input, pullRequests.filesViewed(input)),
-          [WS_METHODS.pullRequestsChangeBreakdown]: (input) =>
-            withPullRequestViewer(input, pullRequests.changeBreakdown(input)),
-          [WS_METHODS.pullRequestsSetFilesViewed]: (input) =>
-            withPullRequestViewer(input, pullRequests.setFilesViewed(input)),
-          [WS_METHODS.pullRequestsRunAction]: (input) =>
-            withPullRequestViewer(input, pullRequests.runAction(input)).pipe(
-              Effect.tap(() =>
-                resolvePullRequestSyncKey(input).pipe(
-                  Effect.flatMap((key) =>
-                    key === null ? Effect.void : pullRequestSync.requestSync(key),
-                  ),
-                ),
-              ),
-            ),
-          [WS_METHODS.pullRequestsUpdate]: (input) =>
-            withPullRequestViewer(input, pullRequests.update(input)),
-          [WS_METHODS.pullRequestsComment]: (input) =>
-            withPullRequestViewer(input, pullRequests.comment(input)),
-          [WS_METHODS.pullRequestsUpdateComment]: (input) =>
-            withPullRequestViewer(input, pullRequests.updateComment(input)),
-          [WS_METHODS.pullRequestsSubmitReview]: (input) =>
-            withPullRequestViewer(input, pullRequests.submitReview(input)),
-          [WS_METHODS.pullRequestsReplyToThread]: (input) =>
-            withPullRequestViewer(input, pullRequests.replyToThread(input)),
-          [WS_METHODS.pullRequestsSetThreadResolution]: (input) =>
-            withPullRequestViewer(input, pullRequests.setThreadResolution(input)),
-          [WS_METHODS.pullRequestsSetReaction]: (input) =>
-            withPullRequestViewer(input, pullRequests.setReaction(input)),
-          [WS_METHODS.pullRequestsReportState]: (input) => pullRequests.reportState(input),
-          [WS_METHODS.pullRequestsInvalidate]: (input) =>
-            pullRequests
-              .invalidate(input, { notifyReaders: true })
-              .pipe(
-                Effect.andThen(
-                  input.reference === undefined || input.filesViewedOnly === true
-                    ? Effect.void
-                    : resolvePullRequestSyncKey(input.reference).pipe(
-                        Effect.flatMap((key) =>
-                          key === null ? Effect.void : pullRequestSync.requestSync(key),
+              const withChannels = <A, E>(
+                use: (
+                  channels: OpenBotChannelsApi.OpenBotChannelsApi["Service"],
+                ) => Effect.Effect<A, E>,
+              ): Effect.Effect<A, E | OpenBotChannelError> =>
+                Option.isSome(openbotChannels)
+                  ? use(openbotChannels.value).pipe(
+                      Effect.provideService(OpenBotChannelsApi.ChannelViewer, channelViewer),
+                    )
+                  : Effect.fail(channelsUnavailable());
+              const withChannelsMutation = <A, E>(
+                use: (
+                  channels: OpenBotChannelsApi.OpenBotChannelsApi["Service"],
+                ) => Effect.Effect<A, E>,
+                kind: "chat" | "manage" = "manage",
+              ): Effect.Effect<A, E | OpenBotChannelError> =>
+                guardChannelSafeMode(kind).pipe(Effect.andThen(withChannels(use)));
+              const homeWidgets = yield* HomeWidgets.HomeWidgetService;
+              const workflows = yield* Workflows.Workflows;
+              const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
+              // The service's messages are built from its own attributes, so they are safe to send.
+              const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
+                new WorkflowRequestError({ message: error.message });
+              const secretRequests = yield* SecretRequests.SecretRequests;
+              const feedbackStore = yield* FeedbackStore.FeedbackStore;
+              const guestShares = yield* GuestShareService.GuestShareService;
+              const pullRequests = yield* PullRequestService.PullRequestService;
+              const issues = yield* IssueService.IssueService;
+              const threadIssues = yield* ThreadIssueService.ThreadIssueService;
+              const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
+              const reviewGuides =
+                yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
+              const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
+              const deviceService = yield* DeviceService.DeviceService;
+              const orchestrationEngine = yield* Orchestrator.OrchestratorV2;
+              const random = yield* SecureRandom.SecureRandom;
+              const serverCommandId = (tag: string) =>
+                random.uuidV4().pipe(
+                  Effect.orDie,
+                  Effect.map((id) => CommandId.make(`server:${tag}:${id}`)),
+                );
+              const resolvePullRequestSyncKey = (reference: PullRequestRef) =>
+                reference.host !== undefined && reference.repository.includes("/")
+                  ? Effect.succeed(pullRequestSyncKey(reference))
+                  : projectService.getShell(reference.projectId).pipe(
+                      Effect.map((project) =>
+                        pullRequestSyncKey(
+                          reference,
+                          Option.getOrUndefined(project)?.repositoryIdentity,
                         ),
                       ),
-                ),
-              ),
-          [WS_METHODS.pullRequestsSubscribeRefreshes]: (input) =>
-            input.scoped === true
-              ? pullRequests.subscribeRefreshEvents
-              : pullRequests.subscribeRefreshes,
-          [WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes]: () =>
-            pullRequests.subscribeLinkedThreadRefreshes,
-          [WS_METHODS.pullRequestsReviewerCandidates]: (input) =>
-            withPullRequestViewer(input, pullRequests.reviewerCandidates(input)),
-          [WS_METHODS.pullRequestsRequestReviewers]: (input) =>
-            withPullRequestViewer(input, pullRequests.requestReviewers(input)),
-          [WS_METHODS.pullRequestsLabelCandidates]: (input) =>
-            withPullRequestViewer(input, pullRequests.labelCandidates(input)),
-          [WS_METHODS.pullRequestsSetLabels]: (input) =>
-            withPullRequestViewer(input, pullRequests.setLabels(input)),
-          [WS_METHODS.sourceControlLookupRepository]: (input) =>
-            sourceControlRepositories.lookupRepository(input),
-          [WS_METHODS.sourceControlCloneRepository]: (input) =>
-            sourceControlRepositories.cloneRepository(input),
-          [WS_METHODS.sourceControlPublishHost]: (input) =>
-            sourceControlRepositories.publishHost(input),
-          [WS_METHODS.sourceControlSignInStart]: (input) => sourceControlSignIn.start(input),
-          [WS_METHODS.sourceControlSignInWait]: (input) => sourceControlSignIn.wait(input),
-          [WS_METHODS.sourceControlSignInCancel]: (input) => sourceControlSignIn.cancel(input),
-          [WS_METHODS.sourceControlAppAccess]: (input) => sourceControlSignIn.access(input),
-          [WS_METHODS.sourceControlStarred]: (input) => sourceControlSignIn.starred(input),
-          [WS_METHODS.sourceControlStar]: (input) => sourceControlSignIn.star(input),
-          [WS_METHODS.projectCloneStart]: (input) =>
-            projectCloneTracker.start(input, {
-              createProject: (project) =>
-                projectService
-                  .create({
-                    commandId: CommandId.make(`project-clone-create:${project.projectId}`),
-                    projectId: project.projectId,
-                    title: project.title,
-                    workspaceRoot: project.workspaceRoot,
-                    createWorkspaceRootIfMissing: true,
-                  })
-                  .pipe(
-                    Effect.asVoid,
-                    Effect.mapError((cause) =>
-                      cause._tag === "ProjectConflictError"
-                        ? cause
-                        : new OrchestrationDispatchCommandError({
-                            message: "Failed to create clone project.",
-                            cause,
-                          }),
-                    ),
-                  ),
-              onCloned: (clone) =>
-                projectService.finishClone(clone).pipe(
-                  Effect.flatMap((project) => refreshStatusForCwd(project.workspaceRoot)),
-                  Effect.ignoreCause({ log: true }),
-                ),
-            }),
-          [WS_METHODS.projectsEnsureScratch]: () =>
-            managedFolders.ensureScratchProject.pipe(
-              Effect.mapError(
-                (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
-              ),
-            ),
-          [WS_METHODS.projectsCreateNew]: (input) =>
-            managedFolders
-              .createNamedProject(input)
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestrationDispatchCommandError({ message: cause.message, cause }),
-                ),
-              ),
-          [WS_METHODS.threadsMoveWorkspace]: (input) =>
-            threadWorkspace
-              .moveWorkspace(input)
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestrationDispatchCommandError({ message: cause.message, cause }),
-                ),
-              ),
-          [WS_METHODS.projectsCreateFromThread]: (input) =>
-            threadWorkspace
-              .promote(input)
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestrationDispatchCommandError({ message: cause.message, cause }),
-                ),
-              ),
-          [WS_METHODS.projectCloneCancel]: (input) =>
-            projectCloneTracker
-              .cancel(input.projectId)
-              .pipe(Effect.map((applied) => ({ applied }))),
-          [WS_METHODS.projectCloneRetry]: (input) =>
-            projectCloneTracker.retry(input.projectId).pipe(Effect.map((applied) => ({ applied }))),
-          [WS_METHODS.subscribeProjectClones]: () => projectCloneTracker.stream,
-          [WS_METHODS.sourceControlPublishRepository]: (input) =>
-            sourceControlRepositories.publishRepository(input).pipe(
-              // A failed push still leaves the new remote added.
-              Effect.ensuring(
-                repositoryIdentityResolver
-                  .resolve(input.cwd, { refresh: true })
-                  .pipe(Effect.ignore, Effect.andThen(refreshStatusForCwd(input.cwd))),
-              ),
-            ),
-          [WS_METHODS.projectsSearchEntries]: (input) =>
-            workspaceEntries.search(input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProjectSearchEntriesError({
-                    cwd: input.cwd,
-                    queryLength: input.query.length,
-                    limit: input.limit,
-                    ...projectEntriesFailureContext(cause),
-                    cause,
-                  }),
-              ),
-            ),
-          [WS_METHODS.projectsSearchContents]: (input) =>
-            workspaceEntries.searchContents(input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProjectSearchContentsError({
-                    cwd: input.cwd,
-                    queryLength: input.query.length,
-                    limit: input.limit,
-                    ...projectEntriesFailureContext(cause),
-                    cause,
-                  }),
-              ),
-            ),
-          [WS_METHODS.projectsListIgnoredFiles]: (input) =>
-            workspaceEntries.listIgnoredFiles(input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProjectListEntriesError({
-                    ...input,
-                    ...projectEntriesFailureContext(cause),
-                    cause,
-                  }),
-              ),
-            ),
-          [WS_METHODS.projectsReadFile]: (input) =>
-            workspaceFileSystem.readFile(input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProjectReadFileError({
-                    ...input,
-                    ...projectFileFailureContext(cause),
-                    cause,
-                  }),
-              ),
-            ),
-          [WS_METHODS.projectsWriteFile]: (input) =>
-            workspaceFileSystem.writeFile(input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProjectWriteFileError({
-                    cwd: input.cwd,
-                    relativePath: input.relativePath,
-                    ...projectFileFailureContext(cause),
-                    cause,
-                  }),
-              ),
-            ),
-          [WS_METHODS.projectsMutate]: (mutation) =>
-            startup.enqueueCommand(mutateProject(mutation)).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProjectMutationError({
-                    commandId: mutation.commandId,
-                    message:
-                      cause._tag === "ProjectNotEmptyError" || cause._tag === "ProjectInvalidError"
-                        ? cause.message
-                        : "Failed to mutate project.",
-                    cause,
-                  }),
-              ),
-            ),
-          [WS_METHODS.shellOpenInEditor]: (input) => externalLauncher.launchEditor(input),
-          [WS_METHODS.filesystemGetMetadata]: (input) => workspaceFileSystem.getMetadata(input),
-          [WS_METHODS.filesystemBrowse]: (input) =>
-            workspaceEntries.browse(input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new FilesystemBrowseError({
-                    ...input,
-                    ...filesystemBrowseFailureContext(cause),
-                    cause,
-                  }),
-              ),
-            ),
-          [WS_METHODS.workspaceListFolders]: (input) => workspaceFolders.list(input),
-          [WS_METHODS.workspaceScanFolders]: (input) => workspaceFolders.scan(input),
-          [WS_METHODS.workspaceTaskFolder]: (input) =>
-            taskFolders.find(input.worktreePath).pipe(Effect.map((taskFolder) => ({ taskFolder }))),
-          [WS_METHODS.workspaceAddTaskFolderRepository]: (input) =>
-            taskFolders.addRepository(input),
-          [WS_METHODS.workspaceLayoutCommands]: (input) =>
-            taskFolders.layoutCommands(input.projectId),
-          // The one place an approval is recorded: a person's client session, behind the scope.
-          [WS_METHODS.workspaceApproveLayoutCommands]: (input) =>
-            Effect.forEach(
-              input.approvals,
-              (approval) =>
-                layoutCommandApprovalWrites.set({ projectId: input.projectId, ...approval }),
-              { discard: true },
-            ).pipe(Effect.andThen(taskFolders.layoutCommands(input.projectId))),
-          [WS_METHODS.attachmentsCreateUploadUrl]: (input) => issueAttachmentUploadUrl(input),
-          [WS_METHODS.attachmentsDelete]: (input) => deletePendingAttachment(input.attachmentId),
-          [WS_METHODS.agentSessionsScan]: () => agentSessionScanner.scan,
-          [WS_METHODS.agentSessionsImport]: (input) =>
-            agentSessionImporter.importRecentAgentThreads(input),
-          [WS_METHODS.assetsCreateUrl]:
-            /* Request instrumentation already owns the span; keep this helper in that context. */
-            Effect.fnUntraced(function* (input) {
+                      Effect.orElseSucceed(() => null),
+                    );
+              const usage = yield* UsageService.UsageService;
+              const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+              const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
+              const repositoryIdentityResolver =
+                yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+              const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
+              const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
+              const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
+              const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
+              const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
+              const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
+              const projectGitConfig = yield* ProjectGitConfigService.ProjectGitConfigService;
+              const review = yield* ReviewService.ReviewService;
+              const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
+              const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+              const previewManager = yield* PreviewManager.PreviewManager;
+              const portDiscovery = yield* PortScanner.PortDiscovery;
+              const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+              const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+              const acpRegistryCatalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+              const acpRegistryRuntimeCoordinator =
+                yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
+              const acpRegistrySessions = yield* AcpRegistrySessions.AcpRegistrySessions;
+              const providerMaintenanceRunner =
+                yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
+              const providerAuth = yield* ProviderAuthService.ProviderAuthService;
+              const providerInstallation = yield* ProviderInstallation.ProviderInstallation;
+              const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
+              const npmRelease = yield* NpmRelease.NpmRelease;
+              const launcherOpt = yield* Effect.serviceOption(
+                ServiceLauncherClient.ServiceLauncherClient,
+              );
+              if (Option.isSome(openbotState)) {
+                openbotState.value.bindServerUpdate({
+                  selfUpdate: serverSelfUpdate,
+                  npmRelease,
+                  ...(Option.isSome(launcherOpt)
+                    ? { launcherManaged: launcherOpt.value.managed }
+                    : {}),
+                });
+              }
+              const config = yield* ServerConfig.ServerConfig;
+              const fileSystem = yield* FileSystem.FileSystem;
               const path = yield* Path.Path;
-              if (
-                input.resource._tag === "attachment" ||
-                input.resource._tag === "native-app-icon" ||
-                input.resource._tag === "environment-theme-background" ||
-                input.resource._tag === "tool-output-image" ||
-                input.resource._tag === SOURCE_CONTROL_MEDIA_ASSET ||
-                // A network path is served only from the thread's project, looked up below.
-                (input.resource._tag === "media-file" &&
-                  path.isAbsolute(input.resource.path) &&
-                  !isNetworkPath(input.resource.path))
+              const t3ImportSourceDir = yield* resolveDefaultT3SourceDir();
+              const storageCleanup = yield* StorageCleanup.StorageCleanup;
+              const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
+              const serverRestart = yield* DatabaseStorage.ServerRestart;
+              const serverSettings = yield* ServerSettings.ServerSettingsService;
+              const peerLinks = yield* PeerLinks.PeerLinks;
+              const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
+              const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
+              const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
+              const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
+              const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+              const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+              const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+              const taskFolders = yield* TaskFolders.TaskFolders;
+              const layoutCommandApprovalWrites =
+                yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
+              const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+              const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+              const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
+              const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
+              const secretCheck = yield* SecretCheck.SecretCheck;
+              const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
+              const textGenerators = yield* TextGenerators.TextGenerators;
+              const sourceControlRepositories =
+                yield* SourceControlRepositoryService.SourceControlRepositoryService;
+              const sourceControlSignIn = yield* SourceControlSignIn.SourceControlSignIn;
+              const withPullRequestViewer = pullRequests.withRoutingCredential;
+              // The panel's reads for a pull request the user opened go out during a rate-limit pause.
+              const openedPullRequestRead = Effect.provideService(
+                SourceControlRateLimit.Interactive,
+                true,
+              );
+              const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
+              const triage = yield* TriageService.TriageService;
+              const hostResources = yield* HostResources.HostResources;
+              const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
+              const relayClient = yield* RelayClient.RelayClient;
+              // Webhook URLs start agents; expose them only to operate-scoped sessions while keeping tasks readable.
+              const withVisibleWebhookUrls = (
+                result: ScheduledTaskListResult,
+              ): ScheduledTaskListResult =>
+                currentSession.scopes.includes(AuthOrchestrationOperateScope)
+                  ? result
+                  : {
+                      ...result,
+                      tasks: result.tasks.map(({ webhook: _webhook, ...task }) => task),
+                    };
+              const projectCommands = projectCommandsForScopes(currentSession.scopes);
+              const authorizeEffect = <A, E, R>(
+                requiredScope: AuthEnvironmentScope,
+                effect: Effect.Effect<A, E, R>,
+              ): Effect.Effect<A, E | EnvironmentAuthorizationError, R> =>
+                currentSession.scopes.includes(requiredScope)
+                  ? effect
+                  : Effect.fail(rpcAuthorizationError(requiredScope));
+
+              const listAcpRegistryProviders = Effect.fn("ws.acpRegistry.listProviders")(function* (
+                input: AcpRegistryListProvidersInput,
               ) {
-                return yield* issueAssetUrl({ resource: input.resource });
-              }
-              if (input.resource._tag === "draft-workspace-file") {
-                return yield* issueAssetUrl({
-                  resource: input.resource,
-                  workspaceRoot: input.resource.cwd,
-                });
-              }
-              if (input.resource._tag === "project-favicon") {
-                const project = yield* projectStore
-                  .findActiveByWorkspaceRoot(input.resource.cwd)
-                  .pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new AssetWorkspaceContextResolutionError({
-                          resource: input.resource,
-                          cause,
-                        }),
-                    ),
-                  );
-                if (Option.isNone(project)) {
-                  return yield* new AssetWorkspaceContextNotFoundError({
-                    resource: input.resource,
+                const project = yield* acpRegistrySessions.project(input.projectId);
+                const { instance, manager } = yield* acpRegistrySessions.sessionManager(
+                  input.instanceId,
+                );
+                const snapshot = yield* instance.snapshot.getSnapshot;
+                if (snapshot.configurableProviders !== true) {
+                  return yield* new AcpRegistryOperationError({
+                    reason: "providers_unsupported",
+                    message: "The ACP agent does not advertise provider configuration.",
                   });
                 }
-                // Clone projects precede their files; clients retry asset URLs after clone completion.
-                const clone = yield* projectCloneTracker.get(project.value.projectId);
-                return yield* issueAssetUrl({
-                  resource: input.resource,
-                  ...(project.value.faviconPath
-                    ? { projectFaviconPath: project.value.faviconPath }
-                    : {}),
-                  ...(clone !== null && clone.destinationPath === project.value.workspaceRoot
-                    ? { projectCheckout: clone.phase === "done" ? "cloned" : "pending" }
-                    : {}),
-                });
-              }
-              const thread = yield* threadManagement
-                .getThreadRecords(input.resource.threadId, [])
-                .pipe(
+                return yield* manager.listProviders(project.workspaceRoot);
+              });
+
+              const setAcpRegistryProvider = Effect.fn("ws.acpRegistry.setProvider")(function* (
+                input: AcpRegistrySetProviderInput,
+              ) {
+                const project = yield* acpRegistrySessions.project(input.projectId);
+                const { manager } = yield* acpRegistrySessions.sessionManager(input.instanceId);
+                if (input.headers !== undefined && Object.keys(input.headers).length > 32) {
+                  return yield* new AcpRegistryOperationError({
+                    reason: "provider_configuration_failed",
+                    message: "ACP provider configuration accepts at most 32 headers.",
+                  });
+                }
+                const listed = yield* manager.listProviders(project.workspaceRoot);
+                const provider = listed.providers.find(
+                  (candidate) => candidate.providerId === input.providerId,
+                );
+                if (provider === undefined || !provider.supported.includes(input.apiType)) {
+                  return yield* new AcpRegistryOperationError({
+                    reason: "provider_configuration_failed",
+                    message: `Provider ${input.providerId} does not support ${input.apiType}.`,
+                  });
+                }
+                yield* providerSessionManager.closeInstance(input.instanceId).pipe(
                   Effect.mapError(
                     (cause) =>
-                      new AssetWorkspaceContextResolutionError({
-                        resource: input.resource,
+                      new AcpRegistryOperationError({
+                        reason: "provider_configuration_failed",
+                        message: "Could not stop live sessions before updating the ACP provider.",
                         cause,
                       }),
                   ),
                 );
-              const project = yield* projectService.getById(thread.thread.projectId).pipe(
+                yield* manager.setProvider({
+                  cwd: project.workspaceRoot,
+                  providerId: input.providerId,
+                  apiType: input.apiType,
+                  baseUrl: input.baseUrl,
+                  ...(input.headers === undefined ? {} : { headers: input.headers }),
+                });
+                yield* providerRegistry.refreshInstance(input.instanceId);
+                return { configured: true } as const;
+              });
+
+              const disableAcpRegistryProvider = Effect.fn("ws.acpRegistry.disableProvider")(
+                function* (input: AcpRegistryDisableProviderInput) {
+                  const project = yield* acpRegistrySessions.project(input.projectId);
+                  const { manager } = yield* acpRegistrySessions.sessionManager(input.instanceId);
+                  const listed = yield* manager.listProviders(project.workspaceRoot);
+                  const provider = listed.providers.find(
+                    (candidate) => candidate.providerId === input.providerId,
+                  );
+                  if (provider === undefined || provider.required) {
+                    return yield* new AcpRegistryOperationError({
+                      reason: "provider_configuration_failed",
+                      message:
+                        provider === undefined
+                          ? `Provider ${input.providerId} was not advertised by the ACP agent.`
+                          : `Provider ${input.providerId} is required and cannot be disabled.`,
+                    });
+                  }
+                  yield* providerSessionManager.closeInstance(input.instanceId).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new AcpRegistryOperationError({
+                          reason: "provider_configuration_failed",
+                          message:
+                            "Could not stop live sessions before disabling the ACP provider.",
+                          cause,
+                        }),
+                    ),
+                  );
+                  yield* manager.disableProvider({
+                    cwd: project.workspaceRoot,
+                    providerId: input.providerId,
+                  });
+                  yield* providerRegistry.refreshInstance(input.instanceId);
+                  return { disabled: true } as const;
+                },
+              );
+              const refreshStatusForCwd = (cwd: string) =>
+                refreshGitStatus(vcsStatusBroadcaster, cwd);
+
+              const getOrchestrationV2ArchivedShellSnapshot = Effect.fn(
+                "ws.orchestrationV2.getArchivedShellSnapshot",
+              )(
+                function* (input: OrchestrationV2GetArchivedShellSnapshotInput) {
+                  const { threads, projects, snapshotSequence } = yield* loadShellSnapshotParts({
+                    sql,
+                    readThreads: threadManagement.readShellSnapshot({ location: "archive" }),
+                    listProjects: projectStore.listShells(),
+                    latestSequence: applicationEvents.latestApplicationSequence,
+                  });
+                  const enriched = yield* enrichProjectShells(projects);
+                  return {
+                    schemaVersion: threads.schemaVersion,
+                    snapshotSequence,
+                    projects: enriched.projects,
+                    threads: threads.archivedThreads,
+                    ...(input.compactShell === true ? { compactShell: true as const } : {}),
+                    ...(input.compactIds === true ? { idTable: true as const } : {}),
+                  } as const;
+                },
                 Effect.mapError(
                   (cause) =>
-                    new AssetWorkspaceContextResolutionError({
-                      resource: input.resource,
+                    new OrchestrationV2GetShellSnapshotError({
+                      message: "Failed to load archived thread snapshot",
                       cause,
                     }),
                 ),
               );
-              if (Option.isNone(project)) {
-                return yield* new AssetWorkspaceContextNotFoundError({
-                  resource: input.resource,
-                });
-              }
-              return yield* issueAssetUrl({
-                resource: input.resource,
-                workspaceRoot: thread.thread.worktreePath ?? project.value.workspaceRoot,
+
+              const mutateProject = Effect.fn("ws.projects.mutate")(function* (
+                mutation: ProjectMutation,
+              ) {
+                return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
               });
-            }),
-          [WS_METHODS.assetsPersistChatAttachments]: (input) =>
-            persistChatAttachments(input).pipe(Effect.map((attachments) => ({ attachments }))),
-          [WS_METHODS.subscribeVcsBranch]: (input) =>
-            vcsStatusBroadcaster.streamBranchStatus(input),
-          [WS_METHODS.vcsRefreshBranch]: (input) =>
-            vcsStatusBroadcaster.refreshBranchStatus(input).pipe(Effect.asVoid),
-          [WS_METHODS.subscribeWorktreeSetup]: (input) => worktreeSetupTracker.stream(input),
-          [WS_METHODS.worktreeSetupCancel]: (input) =>
-            worktreeSetupTracker
-              .cancel(input.threadId)
-              .pipe(Effect.map((cancelled) => ({ cancelled }))),
-          [WS_METHODS.vcsRefreshStatus]: (input) =>
-            vcsStatusBroadcaster
-              .refreshStatus(input.cwd, { localOnly: input.localOnly ?? false })
-              .pipe(
-                Effect.map((result) =>
-                  input.omitResult === true
-                    ? {
-                        omitted: true as const,
-                        ...(result.refsDigest === undefined
-                          ? {}
-                          : { refsDigest: result.refsDigest }),
-                      }
-                    : result,
-                ),
-              ),
-          [WS_METHODS.vcsPull]: (input) =>
-            gitWorkflow.pullCurrentBranch(input.cwd).pipe(
-              Effect.matchCauseEffect({
-                onFailure: (cause) => Effect.failCause(cause),
-                onSuccess: (result) =>
-                  refreshStatusForCwd(input.cwd).pipe(
-                    Effect.ignore({ log: true }),
-                    Effect.as(result),
+
+              const handlers = RemainingWsRpcGroup.of({
+                [WS_METHODS.issuesList]: (input) => issues.list(input),
+                [WS_METHODS.issuesSummaries]: (input) => issues.summaries(input),
+                [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
+                [WS_METHODS.issuesComments]: (input) => issues.comments(input),
+                [WS_METHODS.issuesTemplates]: (input) => issues.templates(input),
+                [WS_METHODS.issuesCandidates]: (input) => issues.candidates(input),
+                [WS_METHODS.issuesLinkedThreads]: (input) => threadIssues.linkedThreads(input),
+                [WS_METHODS.issuesCreate]: (input) => issues.create(input),
+                [WS_METHODS.issuesComment]: (input) => issues.comment(input),
+                [WS_METHODS.issuesUpdate]: (input) => issues.update(input),
+                [WS_METHODS.issuesSetState]: (input) => issues.setState(input),
+                [WS_METHODS.issuesReact]: (input) => issues.react(input),
+                [WS_METHODS.issueTrackersList]: () => issueTrackers.list,
+                [WS_METHODS.issueTrackersConnect]: (input) => issueTrackers.connect(input),
+                [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
+                [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) =>
+                  threadManagement.stopWorkflow(input),
+                [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
+                  threadManagement.forceStopThread(input),
+                [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: (input) =>
+                  readWorkflowScript({ scriptPath: input.scriptPath }),
+                [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: (input) =>
+                  nativeChildWork.getNativeChildWork(input),
+                [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input) =>
+                  threadManagement.getTurnItem(input).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new OrchestrationV2GetThreadProjectionError({
+                          threadId: input.threadId,
+                          message: "Failed to load turn item",
+                          cause,
+                        }),
+                    ),
                   ),
-              }),
-            ),
-          [WS_METHODS.gitRunStackedAction]: (input) =>
-            Stream.unwrap(
-              Effect.context<Effect.Services<ReturnType<typeof assertCheckoutIdle>>>().pipe(
-                Effect.map((services) =>
-                  runGitStackedActionStream(input, {
-                    gitWorkflow,
-                    refreshStatus: refreshStatusForCwd,
-                    beforeCheckout: assertCheckoutIdle(
-                      "GitWorkflowService.runStackedAction",
-                      input.cwd,
-                    ).pipe(Effect.provide(services)),
-                    onSuccess: (result) =>
-                      (input.threadId === undefined
-                        ? Effect.void
-                        : linkCreatedPullRequest({
-                            threadId: input.threadId,
-                            cwd: input.cwd,
-                            result,
-                            commandId: serverCommandId("pr-created-link"),
-                          }).pipe(
-                            Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
-                            Effect.provideService(ProjectService.ProjectService, projectService),
-                            Effect.provideService(
-                              RepositoryIdentityResolver.RepositoryIdentityResolver,
-                              repositoryIdentityResolver,
+                [ORCHESTRATION_V2_WS_METHODS.getTurnDiff]: (input) =>
+                  checkpointDiffQuery.getTurnDiff(input).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new OrchestrationGetTurnDiffError({
+                          message: "Failed to load turn diff",
+                          cause,
+                        }),
+                    ),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff]: (input) =>
+                  checkpointDiffQuery.getFullThreadDiff(input).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new OrchestrationGetFullThreadDiffError({
+                          message: "Failed to load full thread diff",
+                          cause,
+                        }),
+                    ),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.searchThread]: (input) =>
+                  resolveSearchThreadInput(input).pipe(
+                    Effect.flatMap((resolved) => threadManagement.searchThread(resolved)),
+                    Effect.mapError((cause) => new OrchestrationV2SearchThreadError({ cause })),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.searchThreadStream]: (input) =>
+                  Stream.unwrap(
+                    resolveSearchThreadInput(input).pipe(
+                      Effect.map((resolved) => threadManagement.searchThreadStream(resolved)),
+                    ),
+                  ).pipe(
+                    Stream.mapError((cause) => new OrchestrationV2SearchThreadError({ cause })),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (input) =>
+                  ThreadSearch.searchThreadsWithOlderSettledRows({
+                    request: input,
+                    search: threadSearch.search,
+                    searchOlderSettled: threadSearch.searchOlderSettled,
+                    sql,
+                    readThreads: (threadIds) =>
+                      threadManagement.readShellSnapshot({ location: "active", threadIds }),
+                    latestSequence: applicationEvents.latestApplicationSequence,
+                  }).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new OrchestrationSearchThreadsError({
+                          message: "Failed to search threads",
+                          cause,
+                        }),
+                    ),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: (input) =>
+                  getOrchestrationV2ArchivedShellSnapshot(input),
+                [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: (input) =>
+                  threadManagement.getThreadLinkMetadata(input.threadIds).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new OrchestrationV2GetShellSnapshotError({
+                          message: "Failed to load thread link metadata",
+                          cause,
+                        }),
+                    ),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.getThreadTitles]: (input) =>
+                  threadManagement.getThreadTitles(input.threadIds).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new OrchestrationV2GetShellSnapshotError({
+                          message: "Failed to load thread titles",
+                          cause,
+                        }),
+                    ),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads]: (input) =>
+                  loadOlderSettledThreadsPage({
+                    sql,
+                    listThreads: threadManagement.listOlderSettledThreads(input),
+                    readThreads: (threadIds) =>
+                      threadManagement.readShellSnapshot({ location: "active", threadIds }),
+                    latestSequence: applicationEvents.latestApplicationSequence,
+                  }).pipe(
+                    Effect.map((page) => ({
+                      ...page,
+                      ...(input.compactShell === true ? { compactShell: true as const } : {}),
+                      ...(input.compactIds === true ? { idTable: true as const } : {}),
+                    })),
+                    Effect.mapError(
+                      (cause) =>
+                        new OrchestrationV2GetShellSnapshotError({
+                          message: "Failed to load older settled threads",
+                          cause,
+                        }),
+                    ),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds]: (input) =>
+                  taskFolders.worktreeThreadIds(input.worktreePath).pipe(
+                    Effect.map((threadIds) => ({ threadIds })),
+                    Effect.mapError(
+                      (cause) =>
+                        new OrchestrationV2GetShellSnapshotError({
+                          message: "Failed to load the worktree's threads",
+                          cause,
+                        }),
+                    ),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) =>
+                  Effect.annotateCurrentSpan({
+                    "orchestration_v2.command_id": input.commandId,
+                    "orchestration_v2.project_id": input.projectId,
+                  }).pipe(
+                    Effect.andThen(
+                      Ref.get(sessionRef).pipe(
+                        Effect.flatMap((liveSession) => {
+                          const policy = liveSession.modelPolicy ?? null;
+                          const enforcePolicy =
+                            policy === null
+                              ? Effect.void
+                              : providerRegistry.getProviders.pipe(
+                                  Effect.flatMap((providers) =>
+                                    assertModelSelectionAllowed(
+                                      input.modelSelection,
+                                      providers,
+                                      policy,
+                                    ),
+                                  ),
+                                );
+                          const attribution: SharedLinkThreadAttribution | null =
+                            liveSession.pairingLinkId !== undefined
+                              ? {
+                                  pairingLinkId: liveSession.pairingLinkId,
+                                  sessionId: liveSession.sessionId,
+                                  modelPolicy: policy,
+                                }
+                              : null;
+                          return enforcePolicy.pipe(
+                            Effect.andThen(
+                              Effect.gen(function* () {
+                                const previousAttribution =
+                                  input.threadId !== undefined
+                                    ? yield* sharedLinkAttribution.getThreadAttribution(
+                                        input.threadId,
+                                      )
+                                    : null;
+                                if (input.threadId !== undefined) {
+                                  yield* sharedLinkAttribution.setThreadAttribution(
+                                    input.threadId,
+                                    attribution,
+                                  );
+                                }
+                                return yield* startup
+                                  .enqueueCommand(
+                                    Effect.gen(function* () {
+                                      const projectCheckStartedAt =
+                                        input.workspaceStrategy.type === "worktree" &&
+                                        input.workspaceStrategy.baseRef === undefined
+                                          ? DateTime.formatIso(yield* DateTime.now)
+                                          : undefined;
+                                      const workspaceStrategy =
+                                        yield* threadLaunch.resolveClientWorkspaceStrategy(input);
+                                      yield* threadLaunch.checkWorktreeBase({
+                                        commandId: input.commandId,
+                                        projectId: input.projectId,
+                                        workspaceStrategy,
+                                      });
+                                      return yield* ThreadMessageIntake.launchThread({
+                                        ...(projectCheckStartedAt && { projectCheckStartedAt }),
+                                        commandId: input.commandId,
+                                        ...(input.threadId === undefined
+                                          ? {}
+                                          : { threadId: input.threadId }),
+                                        ...(input.reuseExistingThread === undefined
+                                          ? {}
+                                          : { reuseExistingThread: input.reuseExistingThread }),
+                                        projectId: input.projectId,
+                                        title: input.title,
+                                        ...(input.generateTitle === undefined
+                                          ? {}
+                                          : { generateTitle: input.generateTitle }),
+                                        modelSelection: input.modelSelection,
+                                        runtimeMode: input.runtimeMode,
+                                        interactionMode: input.interactionMode,
+                                        workspaceStrategy,
+                                        ...(input.group === undefined
+                                          ? {}
+                                          : { group: input.group }),
+                                        ...(input.initialMessage === undefined
+                                          ? {}
+                                          : {
+                                              initialMessage: {
+                                                ...(input.initialMessage.messageId === undefined
+                                                  ? {}
+                                                  : {
+                                                      messageId: input.initialMessage.messageId,
+                                                    }),
+                                                text: input.initialMessage.text,
+                                                attachments: input.initialMessage.attachments,
+                                                ...(input.initialMessage.context === undefined
+                                                  ? {}
+                                                  : { context: input.initialMessage.context }),
+                                              },
+                                            }),
+                                        createdBy: "user",
+                                        creationSource: input.creationSource ?? "web",
+                                      });
+                                    }).pipe(
+                                      Effect.provide(intakeContext),
+                                      Effect.provideService(CallerModelPolicy, policy),
+                                      Effect.provideService(
+                                        OpenBotChannelsApi.ChannelViewer,
+                                        channelViewer,
+                                      ),
+                                    ),
+                                  )
+                                  .pipe(
+                                    Effect.tap((result) =>
+                                      sharedLinkAttribution.setThreadAttribution(
+                                        result.projection.thread.id,
+                                        attribution,
+                                      ),
+                                    ),
+                                    Effect.onError(() =>
+                                      input.threadId !== undefined
+                                        ? sharedLinkAttribution.setThreadAttribution(
+                                            input.threadId,
+                                            previousAttribution,
+                                          )
+                                        : Effect.void,
+                                    ),
+                                  );
+                              }),
                             ),
-                          )
+                          );
+                        }),
+                        // A resumed launch is a retry of one already counted.
+                        Effect.tap((result) =>
+                          result.resumed
+                            ? Effect.void
+                            : analytics
+                                .record("client.thread.started", {
+                                  ...originProps,
+                                  workspaceStrategy: input.workspaceStrategy.type,
+                                })
+                                .pipe(
+                                  Effect.andThen(
+                                    input.initialMessage === undefined
+                                      ? Effect.void
+                                      : analytics.record("client.turn.requested", originProps),
+                                  ),
+                                  Effect.ignore,
+                                ),
+                        ),
+                        Effect.map((result) => ({
+                          ...result,
+                          projection: projectThreadProjectionForWire(result.projection),
+                        })),
+                        Effect.catchTags({
+                          AttachmentClaimError: (cause) =>
+                            new OrchestrationV2ThreadLaunchError({
+                              commandId: input.commandId,
+                              projectId: input.projectId,
+                              message: cause.message,
+                              cause,
+                            }),
+                          ThreadLaunchError: (cause) =>
+                            new OrchestrationV2ThreadLaunchError({
+                              commandId: input.commandId,
+                              projectId: input.projectId,
+                              message: "Failed to launch thread",
+                              cause,
+                              ...(isOrchestratorThreadAlreadyExistsError(cause.cause)
+                                ? { threadIdTaken: true as const }
+                                : {}),
+                            }),
+                          ServerRuntimeStartupError: (cause) =>
+                            new OrchestrationV2ThreadLaunchError({
+                              commandId: input.commandId,
+                              projectId: input.projectId,
+                              message: "Failed to launch thread",
+                              cause,
+                            }),
+                          ThreadManagementProviderInstanceDisabledError: (cause) =>
+                            new OrchestrationV2ThreadLaunchError({
+                              commandId: input.commandId,
+                              projectId: input.projectId,
+                              message: cause.message,
+                              cause,
+                            }),
+                          ThreadLaunchBaseRefError: (cause) =>
+                            new OrchestrationV2ThreadLaunchError({
+                              commandId: input.commandId,
+                              projectId: input.projectId,
+                              message: cause.message,
+                              cause,
+                            }),
+                          ThreadLaunchBaseRefRequiredError: (cause) =>
+                            new OrchestrationV2ThreadLaunchError({
+                              commandId: input.commandId,
+                              projectId: input.projectId,
+                              message: cause.message,
+                              cause,
+                            }),
+                          ThreadLaunchBranchExistsError: (cause) =>
+                            new OrchestrationV2ThreadLaunchError({
+                              commandId: input.commandId,
+                              projectId: input.projectId,
+                              message: cause.message,
+                              cause,
+                            }),
+                          ThreadLaunchBranchConflictError: (cause) =>
+                            new OrchestrationV2ThreadLaunchError({
+                              commandId: input.commandId,
+                              projectId: input.projectId,
+                              message: cause.message,
+                              cause,
+                            }),
+                          ThreadLaunchNotRepositoryError: (cause) =>
+                            new OrchestrationV2ThreadLaunchError({
+                              commandId: input.commandId,
+                              projectId: input.projectId,
+                              message: cause.message,
+                              cause,
+                            }),
+                          ThreadLaunchRepositoryUnusableError: (cause) =>
+                            new OrchestrationV2ThreadLaunchError({
+                              commandId: input.commandId,
+                              projectId: input.projectId,
+                              message: cause.message,
+                              cause,
+                            }),
+                          TaskFolderError: (cause) =>
+                            new OrchestrationV2ThreadLaunchError({
+                              commandId: input.commandId,
+                              projectId: input.projectId,
+                              message: cause.message,
+                              cause,
+                            }),
+                        }),
+                      ),
+                    ),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
+                  providerSessionManager.subscribePromptSuggestion(input.threadId),
+                [WS_METHODS.workflowsSubscribe]: (input) =>
+                  input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
+                [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,
+                [WS_METHODS.workflowsGet]: (input) =>
+                  workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
+                [WS_METHODS.workflowsAbout]: (input) =>
+                  workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
+                [WS_METHODS.workflowsAnswer]: (input) =>
+                  serverAuth.listClientSessions(currentSessionId).pipe(
+                    Effect.map((sessions) =>
+                      EnvironmentAuth.clientSessionLabel(
+                        sessions.find((session) => session.current)?.client,
+                      ),
+                    ),
+                    Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
+                    // The label names it to others; the session tells its own client the answer is its own.
+                    Effect.map((label) => ({ label, sessionId: currentSessionId })),
+                    Effect.flatMap((answeredBy) =>
+                      workflows.answer(
+                        input.runId,
+                        input.name,
+                        {
+                          choice: input.choice,
+                          ...(input.reason === undefined ? {} : { reason: input.reason }),
+                        },
+                        answeredBy,
+                      ),
+                    ),
+                    Effect.mapError(toWorkflowRequestError),
+                  ),
+                [WS_METHODS.workflowsResume]: (input) =>
+                  workflows.resume(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
+                [WS_METHODS.workflowsCancel]: (input) =>
+                  workflows
+                    .cancel(input.runId, input.reason)
+                    .pipe(Effect.mapError(toWorkflowRequestError)),
+                [WS_METHODS.workflowsGetDefinition]: (_input) => workflowDefinitions.read,
+                [WS_METHODS.workflowsSaveDefinition]: (input) =>
+                  workflowDefinitions.save(input.name, input.source),
+                [WS_METHODS.workflowsDeleteDefinition]: (input) =>
+                  workflowDefinitions.remove(input.name),
+                [WS_METHODS.openbotVoiceLive]: (input) =>
+                  Option.isSome(openbotVoice)
+                    ? Stream.unwrap(
+                        guardBotSafeMode("chat").pipe(
+                          Effect.andThen(assertCanChatWithVoiceThread(input.threadId)),
+                          Effect.as(openbotVoice.value.call(currentSessionId, input)),
+                        ),
+                      )
+                    : Stream.fail(openbotUnavailable()),
+                [WS_METHODS.openbotBotsSubscribe]: (_input) =>
+                  Option.isSome(openbotBots)
+                    ? openbotBots.value.changes.pipe(withChannelViewer)
+                    : Stream.fail(openbotUnavailable()),
+                [WS_METHODS.openbotGenerateProfile]: (input) =>
+                  withBotsMutation((bots) => bots.generateProfile(input), "manage"),
+                [WS_METHODS.openbotBotsCreate]: (input) =>
+                  withBotsMutation((bots) => bots.create(input), "manage"),
+                [WS_METHODS.openbotBotsUpdate]: (input) =>
+                  withBotsMutation((bots) => bots.update(input), "manage"),
+                [WS_METHODS.openbotBotsRemove]: (input) =>
+                  withBotsMutation((bots) => bots.remove(input.botId), "manage").pipe(
+                    Effect.as({ botId: input.botId }),
+                  ),
+                [WS_METHODS.openbotBotsPurge]: (input) =>
+                  withBotsMutation((bots) => bots.purge(input.botId), "manage"),
+                [WS_METHODS.openbotBotsSetMuted]: ({ botId, muted, level }) =>
+                  withBotsMutation(
+                    (bots) =>
+                      level !== undefined
+                        ? bots.setNotificationLevel(botId, level)
+                        : bots.setMuted(botId, muted ?? false),
+                    "chat",
+                  ).pipe(Effect.as({ botId })),
+                [WS_METHODS.openbotBotsSetHidden]: ({ botId, hidden }) =>
+                  withBotsMutation((bots) => bots.setHidden(botId, hidden), "manage"),
+                [WS_METHODS.openbotBotsRestore]: (input) =>
+                  withBotsMutation((bots) => bots.restore(input.botId), "manage"),
+                [WS_METHODS.openbotBotsReadInstructions]: (input) =>
+                  withBots((bots) => bots.readInstructions(input.botId)),
+                [WS_METHODS.openbotBotsSaveInstructions]: (input) =>
+                  withBotsMutation((bots) => bots.saveInstructions(input), "manage"),
+                [WS_METHODS.openbotImport]: (input) =>
+                  withBotsMutation(
+                    (bots) => bots.importArchive(input, currentSessionId, channelViewer),
+                    "manage",
+                  ),
+                [WS_METHODS.openbotTransfer]: (input) =>
+                  input._tag === "summary"
+                    ? withBots((bots) => bots.transfer(input, currentSessionId, channelViewer))
+                    : withBotsMutation(
+                        (bots) => bots.transfer(input, currentSessionId, channelViewer),
+                        "manage",
+                      ),
+                [WS_METHODS.openbotMarketplace]: (input) =>
+                  input._tag === "account" ||
+                  input._tag === "skills" ||
+                  input._tag === "skill" ||
+                  input._tag === "agents" ||
+                  input._tag === "agent" ||
+                  input._tag === "listingLink" ||
+                  input._tag === "template" ||
+                  input._tag === "localSkills" ||
+                  input._tag === "mine"
+                    ? withBots((bots) => bots.marketplace(input))
+                    : withBotsMutation((bots) => bots.marketplace(input), "manage"),
+                [WS_METHODS.openbotGithubSkills]: ({ link }) =>
+                  channelViewer.admin
+                    ? withBots((bots) => bots.skills.github(link))
+                    : Effect.fail(
+                        new OpenBotBotError({
+                          reason: "failed",
+                          message: "Administrator access is required to browse GitHub skills.",
+                        }),
+                      ),
+                [WS_METHODS.openbotReadSkill]: (input) =>
+                  withBots((bots) =>
+                    Effect.gen(function* () {
+                      if (!channelViewer.admin) {
+                        const libraryItems = yield* bots.skills.market.listLibrary().pipe(
+                          Effect.mapError(
+                            (error) =>
+                              new OpenBotBotError({
+                                reason: "failed",
+                                message:
+                                  error instanceof Error
+                                    ? error.message
+                                    : "Could not inspect skill.",
+                              }),
+                          ),
+                        );
+                        const entry = libraryItems.find((item) => item.id === input.skillId);
+                        if (
+                          !entry ||
+                          entry.agentIds.length === 0 ||
+                          entry.agentIds.some((agentId) => isBotHiddenForViewer(agentId))
+                        ) {
+                          return yield* new OpenBotBotError({
+                            reason: "not-found",
+                            message: "Local skill not found.",
+                          });
+                        }
+                      }
+                      return yield* bots.skills.text(input);
+                    }),
+                  ),
+                [WS_METHODS.openbotSkills]: (input) =>
+                  Option.isSome(openbotBots)
+                    ? Stream.unwrap(
+                        assertCanViewBotSkills(input.botId).pipe(
+                          Effect.as(
+                            openbotBots.value.skills.live(input.botId).pipe(
+                              Stream.mapEffect((snapshot) =>
+                                Effect.gen(function* () {
+                                  if (channelViewer.admin) return snapshot;
+                                  yield* assertCanViewBotSkills(input.botId);
+                                  const libraryItems = yield* openbotBots.value.skills.market
+                                    .listLibrary()
+                                    .pipe(Effect.orElseSucceed(() => []));
+                                  const hiddenSkillIds = new Set(
+                                    libraryItems
+                                      .filter((item) =>
+                                        item.agentIds.some((agentId) =>
+                                          isBotHiddenForViewer(agentId),
+                                        ),
+                                      )
+                                      .map((item) => item.id),
+                                  );
+                                  return {
+                                    ...snapshot,
+                                    skills: snapshot.skills.filter(
+                                      (skill) =>
+                                        skill.installed !== null || !hiddenSkillIds.has(skill.id),
+                                    ),
+                                  };
+                                }),
+                              ),
+                              withChannelViewer,
+                            ),
+                          ),
+                        ),
+                      )
+                    : Stream.fail(openbotUnavailable()),
+                [WS_METHODS.openbotSkillChange]: (input) =>
+                  withBotsMutation(
+                    (bots) => bots.skills.change(input, channelViewer),
+                    "manage",
+                  ).pipe(Effect.as({ botId: input.botId })),
+                [WS_METHODS.openbotBotsMemories]: (input) =>
+                  Option.isSome(openbotBots)
+                    ? openbotBots.value.memories(input.botId).pipe(withChannelViewer)
+                    : Stream.fail(openbotUnavailable()),
+                [WS_METHODS.openbotBotsMemory]: (input) =>
+                  withBotsMutation((bots) => bots.memory(input), "manage").pipe(
+                    Effect.as({ botId: input.botId }),
+                  ),
+                [WS_METHODS.openbotMessageState]: (input) =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.messageState(input).pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotMessageChange]: (input) =>
+                  withChannelsMutation((api) => api.changeMessage(input), "chat").pipe(
+                    Effect.as({ botId: input.botId, threadId: input.threadId }),
+                  ),
+                [WS_METHODS.openbotUnread]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.unread.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotUnreadChange]: (input) =>
+                  withChannelsMutation((api) => api.changeUnread(input), "chat").pipe(
+                    Effect.as({ botId: input.botId, threadId: input.threadId }),
+                  ),
+                [WS_METHODS.openbotRoutineCalendar]: (input) =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.routineCalendar(input).pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotWorkflows]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.workflows.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotWorkflowDetail]: ({ workflowId }) =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.workflowDetail(workflowId).pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotWorkflowRuns]: ({ workflowId }) =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.workflowRuns(workflowId).pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotWorkflowAction]: (input) =>
+                  input._tag === "models" ||
+                  input._tag === "quote" ||
+                  input._tag === "version" ||
+                  input._tag === "older" ||
+                  input._tag === "settings" ||
+                  input._tag === "queue" ||
+                  input._tag === "githubCatalog" ||
+                  input._tag === "githubOptions" ||
+                  input._tag === "githubHistory" ||
+                  input._tag === "builderOpen"
+                    ? withChannels((api) => api.workflowAction(input))
+                    : withChannelsMutation(
+                        (api) => api.workflowAction(input),
+                        input._tag === "start" ||
+                          input._tag === "step" ||
+                          input._tag === "stopStep" ||
+                          input._tag === "stopRun" ||
+                          input._tag === "retry" ||
+                          input._tag === "decide" ||
+                          input._tag === "setSpot"
+                          ? "chat"
+                          : "manage",
+                      ),
+                [WS_METHODS.openbotVault]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.vault
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotVaultAction]: (input) =>
+                  withChannelsMutation((api) => api.vaultAction(input), "manage"),
+                [WS_METHODS.openbotCrm]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.crm.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotCrmAction]: (input) =>
+                  input._tag === "customers" ||
+                  input._tag === "payments" ||
+                  input._tag === "activity"
+                    ? withChannels((api) => api.crmAction(input))
+                    : withChannelsMutation((api) => api.crmAction(input), "manage"),
+                [WS_METHODS.openbotGitHub]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.github
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotGitHubAction]: (input) =>
+                  withChannelsMutation((api) => api.githubAction(input), "manage"),
+                [WS_METHODS.openbotMessaging]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.messaging
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotMessagingAction]: (input) =>
+                  withChannelsMutation((api) => api.messagingAction(input), "manage"),
+                [WS_METHODS.openbotEmail]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.email
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotEmailAction]: (input) => {
+                  const access = emailActionRequiredAccess(input);
+                  return access === "view"
+                    ? withChannels((api) => api.emailAction(input))
+                    : withChannelsMutation((api) => api.emailAction(input), access);
+                },
+                [WS_METHODS.openbotComputerUse]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.computerUse
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotComputerUseAction]: (input) =>
+                  withChannelsMutation(
+                    (api) => api.computerUseAction(input),
+                    input._tag === "recordClientActivity" ? "chat" : "manage",
+                  ),
+                [WS_METHODS.openbotComputerActivity]: (input) =>
+                  withChannels((api) => api.computerActivity(input)),
+                [WS_METHODS.openbotWrappedSummary]: (input) =>
+                  withChannels((api) => api.wrappedSummary(input)),
+                [WS_METHODS.openbotAgentAnalytics]: (input) =>
+                  withChannels((api) => api.agentAnalytics(input)),
+                [WS_METHODS.openbotHostAnalytics]: (input) =>
+                  withChannels((api) => api.hostAnalytics(input)),
+                [WS_METHODS.openbotMemberMessageStats]: (input) =>
+                  withChannels((api) => api.memberMessageStats(input)),
+                [WS_METHODS.openbotExtensions]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.extensions
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotExtensionsAction]: (input) =>
+                  input._tag === "getSnapshot" ||
+                  input._tag === "listCatalog" ||
+                  input._tag === "readProcessLogs" ||
+                  input._tag === "listOrgs" ||
+                  input._tag === "listOrgMemberSessions" ||
+                  input._tag === "listOrphanedProcesses" ||
+                  input._tag === "checkRemoteDesktopSetup"
+                    ? withChannels((api) => api.extensionsAction(input))
+                    : withChannelsMutation((api) => api.extensionsAction(input), "manage"),
+                [WS_METHODS.openbotDashboardPages]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.dashboardPages
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotDashboardPagesAction]: (input) =>
+                  input._tag === "read"
+                    ? withChannels((api) => api.dashboardPagesAction(input))
+                    : withChannelsMutation((api) => api.dashboardPagesAction(input), "manage"),
+                [WS_METHODS.openbotWidgets]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.widgets
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotWidgetsAction]: (input) =>
+                  input._tag === "readPicture"
+                    ? withChannels((api) => api.widgetsAction(input))
+                    : withChannelsMutation((api) => api.widgetsAction(input), "manage"),
+                [WS_METHODS.openbotAgentExtras]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.agentExtras.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotAgentExtrasAction]: (input) =>
+                  input._tag === "storageGetRemovableRuntimes"
+                    ? withChannels((api) => api.agentExtrasAction(input))
+                    : input._tag === "geminiLiveSessionStart" ||
+                        input._tag === "geminiLiveSessionStop" ||
+                        input._tag === "geminiLiveAsk" ||
+                        input._tag === "screenAsk"
+                      ? withChannelsMutation((api) => api.agentExtrasAction(input), "chat")
+                      : withChannelsMutation((api) => api.agentExtrasAction(input), "manage"),
+                [WS_METHODS.openbotAskUi]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.askUi
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotAskUiAction]: (input) =>
+                  withChannelsMutation((api) => api.askUiAction(input), "chat"),
+                [WS_METHODS.openbotAgentTasks]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.agentTasks.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotAgentTaskAction]: (input) =>
+                  input._tag === "listArchived" ||
+                  input._tag === "threadMessages" ||
+                  input._tag === "readOlder" ||
+                  input._tag === "listReads" ||
+                  input._tag === "unread"
+                    ? withChannels((api) => api.agentTaskAction(input))
+                    : withChannelsMutation((api) => api.agentTaskAction(input), "chat"),
+                [WS_METHODS.openbotConversationSearch]: (input) =>
+                  withChannels((api) => api.conversationSearch(input)),
+                [WS_METHODS.openbotMcpAccess]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.mcpAccess.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotMcpAccessAction]: (input) =>
+                  input._tag === "list" || input._tag === "getServerAccess"
+                    ? withChannels((api) => api.mcpAccessAction(input))
+                    : withChannelsMutation((api) => api.mcpAccessAction(input), "manage"),
+                [WS_METHODS.openbotClientComputer]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.clientComputer.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotClientComputerAction]: (input) =>
+                  withChannelsMutation((api) => api.clientComputerAction(input), "chat"),
+                [WS_METHODS.openbotRoutineResults]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.routineResults.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotRoutineResultsAction]: (input) =>
+                  input._tag === "options" ||
+                  input._tag === "destination" ||
+                  input._tag === "deliveries"
+                    ? withChannels((api) => api.routineResultsAction(input))
+                    : withChannelsMutation((api) => api.routineResultsAction(input), "manage"),
+                [WS_METHODS.openbotRoutineFlows]: (input) =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.routineFlows(input).pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotRoutineFlowsAction]: (input) =>
+                  input._tag === "canvas"
+                    ? withChannels((api) => api.routineFlowsAction(input))
+                    : withChannelsMutation((api) => api.routineFlowsAction(input), "manage"),
+                [WS_METHODS.openbotLibrary]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.library
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotLibraryAction]: (input) =>
+                  input._tag === "snapshot" ||
+                  input._tag === "search" ||
+                  input._tag === "preview" ||
+                  input._tag === "storage" ||
+                  input._tag === "storageOverview" ||
+                  input._tag === "storageOpenLocation"
+                    ? withChannels((api) => api.libraryAction(input))
+                    : withChannelsMutation((api) => api.libraryAction(input), "manage"),
+                [WS_METHODS.openbotAdminPolicies]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.adminPolicies
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotAdminPoliciesAction]: (input) =>
+                  input._tag === "listAudit" ||
+                  input._tag === "usageLimitStatus" ||
+                  input._tag === "getPlanCard" ||
+                  input._tag === "getBrowserComputerSharing" ||
+                  input._tag === "getAgentDefaults" ||
+                  input._tag === "getClaudeCompactWindow" ||
+                  input._tag === "getContextCompactionSizes" ||
+                  input._tag === "getMediaApprovalCredits" ||
+                  input._tag === "readCreditsAskMuted" ||
+                  input._tag === "readMediaApproval"
+                    ? withChannels((api) => api.adminPoliciesAction(input))
+                    : input._tag === "setCreditsAskMuted" ||
+                        input._tag === "respondToMediaApproval" ||
+                        input._tag === "respondToCreditsHold"
+                      ? withChannelsMutation((api) => api.adminPoliciesAction(input), "chat")
+                      : withChannelsMutation((api) => api.adminPoliciesAction(input), "manage"),
+                [WS_METHODS.openbotBrowserProfiles]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.browserProfiles.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotBrowserProfilesAction]: (input) =>
+                  withChannelsMutation(
+                    (api) => api.browserProfilesAction(input),
+                    input._tag === "ensureComputerProxy" ? "chat" : "manage",
+                  ),
+                [WS_METHODS.openbotGoogleApps]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.googleApps
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotGoogleAppsAction]: (input) =>
+                  withChannelsMutation((api) => api.googleAppsAction(input), "manage"),
+                [WS_METHODS.openbotSideQuestion]: (input) =>
+                  withChannelsMutation((api) => api.sideQuestion(input), "chat"),
+                [WS_METHODS.openbotQueueAction]: (input) =>
+                  input._tag === "list"
+                    ? withChannels((api) => api.queueAction(input, currentSessionId))
+                    : withChannelsMutation(
+                        (api) => api.queueAction(input, currentSessionId),
+                        "chat",
+                      ),
+                [WS_METHODS.openbotApprovalAutomation]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.approvalAutomation
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotApprovalAutomationAction]: (input) =>
+                  withChannelsMutation((api) => api.approvalAutomationAction(input), "manage"),
+                [WS_METHODS.openbotContextAction]: (input) =>
+                  input._tag === "status"
+                    ? withChannels((api) => api.contextAction(input))
+                    : withChannelsMutation(
+                        (api) => api.contextAction(input),
+                        input._tag === "setCacheExpiry" ? "manage" : "chat",
+                      ),
+                [WS_METHODS.openbotAccess]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.access.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotAccessAction]: (input) =>
+                  input._tag === "saveAccess"
+                    ? withChannelsMutation((api) => api.accessAction(input), "manage")
+                    : withChannels((api) => api.accessAction(input)),
+                [WS_METHODS.openbotNotificationRules]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.notificationRules.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotNotificationRulesAction]: (input) =>
+                  input._tag === "get" || input._tag === "recordComputerInput"
+                    ? withChannels((api) => api.notificationRulesAction(input, currentSessionId))
+                    : withChannelsMutation(
+                        (api) => api.notificationRulesAction(input, currentSessionId),
+                        "chat",
+                      ),
+                [WS_METHODS.openbotAttention]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.attention.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotAttentionAction]: (input) =>
+                  input._tag === "list"
+                    ? withChannels((api) => api.attentionAction(input))
+                    : withChannelsMutation((api) => api.attentionAction(input), "chat"),
+                [WS_METHODS.openbotClientBrowser]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.clientBrowser.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotClientBrowserAction]: (input) =>
+                  input._tag === "list" || input._tag === "listTokens"
+                    ? withChannels((api) => api.clientBrowserAction(input))
+                    : withChannelsMutation(
+                        (api) => api.clientBrowserAction(input),
+                        input._tag === "issueToken" || input._tag === "revokeToken"
+                          ? "manage"
+                          : "chat",
+                      ),
+                [WS_METHODS.openbotMobileBridge]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.mobileBridge.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotMobileBridgeAction]: (input) =>
+                  withChannelsMutation(
+                    (api) => api.mobileBridgeAction(input),
+                    input._tag === "createInstallCommand" ? "manage" : "chat",
+                  ),
+                [WS_METHODS.openbotFollowUps]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.followUps.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotFollowUpsAction]: (input) =>
+                  withChannelsMutation(
+                    (api) => api.followUpsAction(input),
+                    input._tag === "updateSettings" ||
+                      input._tag === "forgetAll" ||
+                      input._tag === "account" ||
+                      input._tag === "updateAssistanceAccountLimit" ||
+                      input._tag === "updateAssistanceSettings"
+                      ? "manage"
+                      : "chat",
+                  ),
+                [WS_METHODS.openbotOutlook]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.outlook
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotOutlookAction]: (input) =>
+                  withChannelsMutation((api) => api.outlookAction(input), "manage"),
+                [WS_METHODS.openbotArchivedThreads]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.archivedThreads
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotArchivedThreadsAction]: (input) =>
+                  input._tag === "list"
+                    ? withChannels((api) => api.archivedThreadsAction(input))
+                    : withChannelsMutation((api) => api.archivedThreadsAction(input), "manage"),
+                [WS_METHODS.openbotSpreadsheetAction]: (input) =>
+                  input._tag === "readSheet" ||
+                  input._tag === "readCell" ||
+                  input._tag === "previewOpen" ||
+                  input._tag === "previewRead" ||
+                  input._tag === "previewSelect" ||
+                  input._tag === "previewFormula" ||
+                  input._tag === "previewClose"
+                    ? withChannels((api) => api.spreadsheetAction(input))
+                    : withChannelsMutation((api) => api.spreadsheetAction(input), "manage"),
+                [WS_METHODS.openbotMeet]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.meet.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotMeetAction]: (input) =>
+                  input._tag === "listCalls" ||
+                  input._tag === "getCall" ||
+                  input._tag === "getModelSettings"
+                    ? withChannels((api) => api.meetAction(input))
+                    : withChannelsMutation((api) => api.meetAction(input), "manage"),
+                [WS_METHODS.agentSkillsAction]: (input) =>
+                  handleAgentSkillsAction(input).pipe(
+                    Effect.tap(() => {
+                      if (
+                        input._tag !== "save" &&
+                        input._tag !== "remove" &&
+                        input._tag !== "syncTargets" &&
+                        input._tag !== "installOnline" &&
+                        input._tag !== "installSource" &&
+                        input._tag !== "syncSource" &&
+                        input._tag !== "removeSource"
+                      ) {
+                        return Effect.void;
+                      }
+                      return providerRegistry.getProviders.pipe(
+                        Effect.flatMap((providers) => {
+                          const cwds = new Set(
+                            providers.flatMap(
+                              (provider) => provider.workspaceSnapshots?.map((s) => s.cwd) ?? [],
+                            ),
+                          );
+                          return Effect.forEach(
+                            cwds,
+                            (cwd) => providerRegistry.rescanWorkspace(cwd),
+                            {
+                              discard: true,
+                            },
+                          );
+                        }),
+                        Effect.ignoreCause({ log: true }),
+                      );
+                    }),
+                  ),
+                [WS_METHODS.openbotWebhooks]: ({ target }) =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.webhooks(target)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotWebhookChange]: (input) =>
+                  withChannelsMutation((api) => api.changeWebhook(input), "manage"),
+                [WS_METHODS.openbotRoutineFeed]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.routineFeed
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotRoutineAutomation]: (input) =>
+                  withChannelsMutation((api) => api.routineAutomation(input), "manage"),
+                [WS_METHODS.openbotRoutineFeedChange]: ({ action }) =>
+                  withChannelsMutation((api) => api.changeRoutineFeed(action), "manage"),
+                [WS_METHODS.openbotSharedTables]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.tables
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotDeleteSharedTable]: ({ name }) =>
+                  withChannelsMutation((api) => api.deleteTable(name), "manage"),
+                [WS_METHODS.openbotDashboard]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.dashboard
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotDashboardChange]: (input) =>
+                  withChannelsMutation((api) => api.changeDashboard(input), "manage"),
+                [WS_METHODS.openbotSidebarLayout]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.layout
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotSidebarChange]: (input) =>
+                  withChannelsMutation((api) => api.changeLayout(input), "manage"),
+                [WS_METHODS.openbotSidebarPins]: () =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.pins.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotSidebarPinChange]: (input) =>
+                  withChannelsMutation((api) => api.changePin(input), "manage"),
+                [WS_METHODS.openbotChannelsSubscribe]: (_input) =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.list.pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotChannelSubscribe]: (input) =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.page(input.channelId).pipe(withChannelViewer)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotChannelMemories]: (input) =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.memories(input.channelId)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotChannelMemory]: (input) =>
+                  withChannelsMutation((channels) => channels.memory(input), "manage").pipe(
+                    Effect.as({ channelId: input.channelId }),
+                  ),
+                [WS_METHODS.openbotChannelFolders]: (input) =>
+                  withChannels((channels) => channels.folders(input)),
+                [WS_METHODS.openbotChannelFolder]: (input) =>
+                  withChannelsMutation((channels) => channels.folder(input), "manage"),
+                [WS_METHODS.openbotChannelRoutines]: (input) =>
+                  Option.isSome(openbotChannels)
+                    ? openbotChannels.value.routines(input)
+                    : Stream.fail(channelsUnavailable()),
+                [WS_METHODS.openbotChannelRoutine]: (input) =>
+                  withChannelsMutation((channels) => channels.routine(input), "manage").pipe(
+                    Effect.as(
+                      "botId" in input ? { botId: input.botId } : { channelId: input.channelId },
+                    ),
+                  ),
+                [WS_METHODS.openbotChannelRoutineRuns]: (input) =>
+                  withChannels((channels) => channels.routineRuns(input)),
+                [WS_METHODS.openbotChannelOlder]: (input) =>
+                  withChannels((channels) => channels.older(input.channelId, input.beforeSequence)),
+                [WS_METHODS.openbotChannelSave]: (input) =>
+                  withChannelsMutation((channels) => channels.save(input), "manage"),
+                [WS_METHODS.openbotChannelArchive]: (input) =>
+                  withChannelsMutation(
+                    (channels) => channels.archive(input.channelId),
+                    "manage",
+                  ).pipe(Effect.as(input)),
+                [WS_METHODS.openbotChannelRestore]: (input) =>
+                  withChannelsMutation(
+                    (channels) => channels.restore(input.channelId),
+                    "manage",
+                  ).pipe(Effect.as(input)),
+                [WS_METHODS.openbotChannelDelete]: (input) =>
+                  withChannelsMutation(
+                    (channels) => channels.remove(input.channelId),
+                    "manage",
+                  ).pipe(Effect.as(input)),
+                [WS_METHODS.openbotChannelSend]: (input) =>
+                  withChannelsMutation((channels) => channels.send(input), "chat").pipe(
+                    Effect.as({ channelId: input.channelId }),
+                  ),
+                [WS_METHODS.openbotChannelTask]: (input) =>
+                  withChannelsMutation((channels) => channels.task(input), "chat").pipe(
+                    Effect.as({ channelId: input.channelId }),
+                  ),
+                [WS_METHODS.openbotChannelRetry]: (input) =>
+                  withChannelsMutation((channels) => channels.setRetry(input), "manage").pipe(
+                    Effect.as({ channelId: input.channelId }),
+                  ),
+                [WS_METHODS.openbotChannelContext]: (input) =>
+                  withChannelsMutation((channels) => channels.context(input), "chat").pipe(
+                    Effect.as({ channelId: input.channelId }),
+                  ),
+                [WS_METHODS.openbotChannelImage]: (input) =>
+                  withChannelsMutation((channels) => channels.setImage(input), "manage").pipe(
+                    Effect.as({ channelId: input.channelId }),
+                  ),
+                [WS_METHODS.openbotChannelRead]: (input) =>
+                  withChannelsMutation((channels) => channels.read(input), "chat").pipe(
+                    Effect.as({ channelId: input.channelId }),
+                  ),
+                [WS_METHODS.openbotChannelMessageMarks]: (input) =>
+                  withChannels((channels) => channels.channelMessageMarks(input.channelId)),
+                [WS_METHODS.openbotChannelMessageMark]: (input) =>
+                  withChannelsMutation((channels) => channels.channelMessageMark(input), "chat"),
+                [WS_METHODS.openbotChannelDeleteMessage]: (input) =>
+                  withChannelsMutation(
+                    (channels) => channels.deleteMessage(input.channelId, input.messageId),
+                    "chat",
+                  ).pipe(Effect.as({ channelId: input.channelId })),
+                [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
+                  scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
+                [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
+                [WS_METHODS.scheduledTasksSetEnabled]: (input) =>
+                  Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
+                    Effect.andThen(scheduledTasks.setEnabled(input)),
+                  ),
+                [WS_METHODS.homeWidgetsSubscribe]: (_input) => homeWidgets.subscribeList(),
+                [WS_METHODS.homeWidgetsApplyEdits]: (input) =>
+                  Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
+                    Effect.andThen(homeWidgets.applyEdits(input)),
+                  ),
+                [WS_METHODS.homeWidgetsDelete]: (input) =>
+                  Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
+                    Effect.andThen(homeWidgets.delete(input.id)),
+                  ),
+                [WS_METHODS.scheduledTasksDelete]: (input) =>
+                  Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
+                    Effect.andThen(scheduledTasks.delete(input)),
+                  ),
+                [WS_METHODS.scheduledTasksRunNow]: (input) =>
+                  Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
+                    Effect.andThen(scheduledTasks.runNow(input)),
+                  ),
+                [WS_METHODS.scheduledTasksRotateWebhookToken]: (input) =>
+                  Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
+                    Effect.andThen(scheduledTasks.rotateWebhookToken(input)),
+                  ),
+                [WS_METHODS.guestShareCreate]: (input) =>
+                  Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+                    Effect.andThen(guestShares.create(input)),
+                  ),
+                [WS_METHODS.secretsAnswerRequest]: (input) =>
+                  Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+                    Effect.andThen(secretRequests.answer(input)),
+                  ),
+                [WS_METHODS.secretsStorePasted]: (input) =>
+                  Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+                    Effect.andThen(random.uuidV4().pipe(Effect.orDie)),
+                    Effect.flatMap((requestKey) =>
+                      secretRequests.savePasted({
+                        threadId: input.threadId,
+                        requestNamespace: "composer",
+                        requestKey,
+                        ...("reference" in input
+                          ? { reference: input.reference }
+                          : { value: input.value }),
+                      }),
+                    ),
+                    Effect.map((file) => ({ file })),
+                  ),
+                [WS_METHODS.agentFeedbackAnswerRequest]: (input) => feedbackStore.answer(input),
+                [WS_METHODS.scheduledTasksListWebhookDeliveries]: (input) =>
+                  Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
+                    Effect.andThen(scheduledTasks.listWebhookDeliveries(input)),
+                  ),
+                [WS_METHODS.scheduledTasksGetWebhookDelivery]: (input) =>
+                  Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
+                    Effect.andThen(scheduledTasks.getWebhookDelivery(input)),
+                  ),
+                [WS_METHODS.serverSearchAcpRegistry]: (input) =>
+                  acpRegistryCatalog
+                    .search(input)
+                    .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError)),
+                [WS_METHODS.serverPrepareAcpRegistryAgent]: (input) =>
+                  Effect.annotateCurrentSpan({ "acp_registry.agent_id": input.agentId }).pipe(
+                    Effect.andThen(
+                      Effect.suspend(() => {
+                        const blocked = ManagedProviders.disallowedDriverReason(
+                          serverSettings.managedPolicy,
+                          ProviderDriverKind.make("acpRegistry"),
+                        );
+                        return blocked === undefined
+                          ? acpRegistryCatalog
+                              .prepare(input)
+                              .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError))
+                          : Effect.fail(
+                              new AcpRegistryOperationError({
+                                reason: "install_failed",
+                                message: blocked,
+                              }),
+                            );
+                      }),
+                    ),
+                  ),
+                [WS_METHODS.serverUninstallAcpRegistryManagedBinary]: (input) =>
+                  Effect.annotateCurrentSpan({ "acp_registry.agent_id": input.agentId }).pipe(
+                    Effect.andThen(
+                      acpRegistryCatalog
+                        .uninstallManagedBinary(input)
+                        .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError)),
+                    ),
+                  ),
+                [WS_METHODS.serverAcceptAcpRegistryUrlAuth]: (input) =>
+                  Effect.annotateCurrentSpan({ "provider.instance_id": input.instanceId }).pipe(
+                    Effect.andThen(
+                      acpRegistryRuntimeCoordinator
+                        .acceptUrlAuthentication(input)
+                        .pipe(Effect.map((accepted) => ({ accepted }))),
+                    ),
+                  ),
+                [WS_METHODS.serverListAcpRegistrySessions]: (input) =>
+                  Effect.annotateCurrentSpan({
+                    "provider.instance_id": input.instanceId,
+                    "project.id": input.projectId,
+                  }).pipe(Effect.andThen(acpRegistrySessions.listSessions(input))),
+                [WS_METHODS.serverImportAcpRegistrySession]: (input) =>
+                  Effect.annotateCurrentSpan({
+                    "provider.instance_id": input.instanceId,
+                    "project.id": input.projectId,
+                  }).pipe(Effect.andThen(acpRegistrySessions.importSession(input))),
+                [WS_METHODS.serverDeleteAcpRegistrySession]: (input) =>
+                  Effect.annotateCurrentSpan({
+                    "provider.instance_id": input.instanceId,
+                    "project.id": input.projectId,
+                  }).pipe(Effect.andThen(acpRegistrySessions.deleteSession(input))),
+                [WS_METHODS.serverListAcpRegistryProviders]: (input) =>
+                  Effect.annotateCurrentSpan({
+                    "provider.instance_id": input.instanceId,
+                    "project.id": input.projectId,
+                  }).pipe(Effect.andThen(listAcpRegistryProviders(input))),
+                [WS_METHODS.serverSetAcpRegistryProvider]: (input) =>
+                  Effect.annotateCurrentSpan({
+                    "provider.instance_id": input.instanceId,
+                    "project.id": input.projectId,
+                  }).pipe(Effect.andThen(setAcpRegistryProvider(input))),
+                [WS_METHODS.serverDisableAcpRegistryProvider]: (input) =>
+                  Effect.annotateCurrentSpan({
+                    "provider.instance_id": input.instanceId,
+                    "project.id": input.projectId,
+                  }).pipe(Effect.andThen(disableAcpRegistryProvider(input))),
+                [WS_METHODS.serverLogoutAcpRegistry]: (input) =>
+                  Effect.annotateCurrentSpan({ "provider.instance_id": input.instanceId }).pipe(
+                    Effect.andThen(
+                      Effect.gen(function* () {
+                        const { instance, manager } = yield* acpRegistrySessions.sessionManager(
+                          input.instanceId,
+                        );
+                        const snapshot = yield* instance.snapshot.getSnapshot;
+                        if (snapshot.auth.canLogout !== true) {
+                          return yield* new AcpRegistryOperationError({
+                            reason: "logout_unsupported",
+                            message: "The ACP agent does not advertise logout.",
+                          });
+                        }
+                        if (instance.auth) {
+                          yield* providerAuth.logout(input).pipe(
+                            Effect.mapError(
+                              (cause) =>
+                                new AcpRegistryOperationError({
+                                  reason: "logout_failed",
+                                  message: "Could not sign out of the ACP agent.",
+                                  cause,
+                                }),
+                            ),
+                          );
+                        } else {
+                          yield* providerSessionManager.closeInstance(input.instanceId).pipe(
+                            Effect.mapError(
+                              (cause) =>
+                                new AcpRegistryOperationError({
+                                  reason: "logout_failed",
+                                  message: "Could not stop live sessions before ACP logout.",
+                                  cause,
+                                }),
+                            ),
+                          );
+                          yield* manager.logout(config.cwd);
+                        }
+                        yield* providerRegistry.refreshInstance(input.instanceId);
+                        return { loggedOut: true } as const;
+                      }),
+                    ),
+                  ),
+                [WS_METHODS.serverGetProviderRuntimeModeLimits]: Effect.fnUntraced(
+                  function* (input) {
+                    return {
+                      limits: yield* providerRegistry.runtimeModeLimits({
+                        instanceId: input.instanceId,
+                        scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
+                      }),
+                    };
+                  },
+                ),
+                [WS_METHODS.mcpAppsCallTool]: (input) => mcpAppRequests.callTool(input),
+                [WS_METHODS.mcpAppsToolInfo]: (input) => mcpAppRequests.toolInfo(input),
+                [WS_METHODS.mcpAppsUpdateModelContext]: (input) =>
+                  mcpAppRequests.updateModelContext(input),
+                [WS_METHODS.mcpAppsReadResource]: (input) => mcpAppRequests.readResource(input),
+                [WS_METHODS.providerMcpSignInStart]: (input) => mcpSignIn.start(input),
+                [WS_METHODS.providerMcpSignInComplete]: (input) => mcpSignIn.complete(input),
+                [WS_METHODS.mcpGatewayServers]: (input) => mcpSignIn.gatewayServers(input),
+                [WS_METHODS.mcpServerIcons]: () => mcpSignIn.serverIcons,
+                [WS_METHODS.mcpGatewaySignInStart]: (input) => mcpSignIn.gatewaySignInStart(input),
+                [WS_METHODS.mcpGatewaySignInComplete]: (input) =>
+                  mcpSignIn.gatewaySignInComplete(input),
+                [WS_METHODS.mcpGatewaySignOut]: (input) => mcpSignIn.gatewaySignOut(input),
+                [WS_METHODS.providerUploadFeedback]:
+                  /* Request instrumentation already owns the span; keep this helper in that context. */
+                  Effect.fnUntraced(
+                    function* (input) {
+                      const projection = yield* threadManagement.getThreadRecords(input.threadId, [
+                        "providerThreads",
+                      ]);
+                      const providerThread =
+                        projection.providerThreads.find(
+                          (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+                        ) ?? projection.providerThreads.at(-1);
+                      const providerSessionId = providerThread?.providerSessionId ?? null;
+                      if (providerThread === undefined || providerSessionId === null) {
+                        return yield* new ProviderUploadFeedbackError({
+                          threadId: input.threadId,
+                          cause: "No provider session has run in this thread yet.",
+                        });
+                      }
+                      const runtime = Option.getOrNull(
+                        yield* providerSessionsV2.get(providerSessionId),
+                      );
+                      if (runtime === null) {
+                        return yield* new ProviderUploadFeedbackError({
+                          threadId: input.threadId,
+                          cause: "The provider session is no longer running. Send a message first.",
+                        });
+                      }
+                      if (runtime.uploadFeedback === undefined) {
+                        return yield* new ProviderUploadFeedbackError({
+                          threadId: input.threadId,
+                          cause: `Provider '${runtime.driver}' does not support feedback uploads.`,
+                        });
+                      }
+                      return yield* runtime.uploadFeedback({
+                        providerThread,
+                        ...(input.reason === undefined ? {} : { reason: input.reason }),
+                      });
+                    },
+                    (effect, input) =>
+                      effect.pipe(
+                        Effect.mapError((cause) =>
+                          isProviderUploadFeedbackError(cause)
+                            ? cause
+                            : new ProviderUploadFeedbackError({
+                                threadId: input.threadId,
+                                cause,
+                              }),
+                        ),
+                      ),
+                  ),
+                [WS_METHODS.serverUpdateProvider]: (input) =>
+                  providerMaintenanceRunner.updateProvider(input),
+                [WS_METHODS.providerConsumeResetCredit]:
+                  /* Request instrumentation already owns the span; keep this helper in that context. */
+                  Effect.fnUntraced(function* (input) {
+                    if ("sourceId" in input)
+                      return yield* usageLimitSources.consumeResetCredit(input);
+                    const instance = yield* providerInstances.getInstance(input.instanceId);
+                    if (instance === undefined || !instance.enabled) {
+                      return yield* new ProviderSetupError({
+                        instanceId: input.instanceId,
+                        operation: "consume-reset-credit",
+                        detail: instance
+                          ? "This provider is disabled."
+                          : "Provider instance not found.",
+                      });
+                    }
+                    if (instance.consumeResetCredit === undefined) {
+                      return yield* new ProviderSetupError({
+                        instanceId: input.instanceId,
+                        operation: "consume-reset-credit",
+                        detail: "This provider does not bank reset credits.",
+                      });
+                    }
+                    const outcome = yield* instance.consumeResetCredit(input.creditId).pipe(
+                      Effect.mapError(
+                        (error) =>
+                          new ProviderSetupError({
+                            instanceId: input.instanceId,
+                            operation: "consume-reset-credit",
+                            detail: error.detail,
+                            cause: error,
+                          }),
+                      ),
+                    );
+                    return { outcome };
+                  }),
+                [WS_METHODS.providerAuthStart]: (input) =>
+                  providerAuth.start(input, currentSessionId),
+                [WS_METHODS.providerAuthRespond]: (input) =>
+                  Effect.annotateCurrentSpan({ instanceId: input.instanceId }).pipe(
+                    Effect.andThen(providerAuth.respond(input, currentSessionId)),
+                  ),
+                [WS_METHODS.providerAuthComplete]: (input) =>
+                  providerAuth.complete(input, currentSessionId),
+                [WS_METHODS.chatGptReconnectProfile]: (input) =>
+                  providerAuth.reconnectProfile(input),
+                [WS_METHODS.chatGptImportProfile]: (input) => providerAuth.importProfile(input),
+                [WS_METHODS.chatGptHandoffSubscribe]: (input) =>
+                  subscribeChatGptHandoff(input, currentSessionId),
+                [WS_METHODS.providerAuthCancel]: (input) =>
+                  providerAuth.cancel(input, currentSessionId),
+                [WS_METHODS.providerAuthRemoveMethod]: (input) => providerAuth.removeMethod(input),
+                [WS_METHODS.providerAuthLogout]: (input) => providerAuth.logout(input),
+                [WS_METHODS.providerAuthSubscribe]: (input) =>
+                  providerAuth.subscribe(input, currentSessionId),
+                [WS_METHODS.providerInstallStart]: (input) => providerInstallation.start(input),
+                [WS_METHODS.providerInstallCancel]: (input) => providerInstallation.cancel(input),
+                [WS_METHODS.providerInstallSubscribe]: (input) =>
+                  providerInstallation.subscribe(input),
+                [WS_METHODS.providerInstallRemove]: (input) => providerInstallation.remove(input),
+                [WS_METHODS.serverUpdateServer]: (input) => serverSelfUpdate.update(input),
+                [WS_METHODS.serverGetNpmRelease]: (input) => npmRelease.get(input),
+                [WS_METHODS.serverUpdateServerWithProgress]: (input) =>
+                  ServerSelfUpdate.updateProgressStream(serverSelfUpdate, input),
+                [WS_METHODS.serverCommitDesktopUpdate]: (input) =>
+                  serverSelfUpdate.commitDesktopUpdate(input.requestId),
+                [WS_METHODS.serverRunStorageCleanup]: () => storageCleanup.runNow,
+                [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
+                [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
+                [WS_METHODS.serverReclaimDatabaseSpace]: () => databaseStorage.requestReclaim,
+                [WS_METHODS.serverGetT3ImportStatus]: () =>
+                  getT3ImportStatus({
+                    sourceDir: t3ImportSourceDir,
+                    targetDir: config.stateDir,
+                  }).pipe(
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                    Effect.provideService(Path.Path, path),
+                  ),
+                [WS_METHODS.serverImportFromT3]: (input) =>
+                  importFromT3Code(
+                    {
+                      sourceDir: t3ImportSourceDir,
+                      targetDir: config.stateDir,
+                    },
+                    input,
+                  ).pipe(
+                    Effect.tap((result) => {
+                      if (!result.requiresRestart || serverRestart === null) return Effect.void;
+                      // Let the RPC response flush before restarting the supervised backend.
+                      return Effect.forkDetach(
+                        Effect.sleep("500 millis").pipe(Effect.andThen(serverRestart)),
+                      ).pipe(Effect.asVoid);
+                    }),
+                    Effect.map((result) =>
+                      result.requiresRestart && serverRestart !== null
+                        ? { ...result, requiresRestart: false, autoRestarting: true }
+                        : result,
+                    ),
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                    Effect.provideService(Path.Path, path),
+                  ),
+                [WS_METHODS.serverDismissT3Import]: () =>
+                  dismissT3Import(config.stateDir).pipe(
+                    Effect.as({}),
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                    Effect.provideService(Path.Path, path),
+                  ),
+                [WS_METHODS.peerLinksList]: (_input) =>
+                  peerLinks.list.pipe(Effect.map((links) => ({ links }))),
+                [WS_METHODS.peerLinksNames]: (_input) =>
+                  peerLinks.names.pipe(Effect.map((links) => ({ links }))),
+                [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
+                [WS_METHODS.peerLinksUnlink]: ({ environmentId }) =>
+                  peerLinks.unlink(environmentId),
+                [WS_METHODS.peerLinksSubscribeThread]: (input) => peerThreadRelay.subscribe(input),
+                [WS_METHODS.peerLinksThreadHistoryPage]: (input) =>
+                  Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+                    Effect.andThen(peerThreadRelay.historyPage(input)),
+                  ),
+                [WS_METHODS.peerLinksThreadItem]: (input) =>
+                  Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+                    Effect.andThen(peerThreadRelay.item(input)),
+                  ),
+                [WS_METHODS.peerLinksPairClient]: (input) =>
+                  peerClientPairing.request(input, currentSession),
+                [WS_METHODS.peerLinksPairLink]: (input) =>
+                  peerClientPairing.requestForLink(input, currentSession),
+                [WS_METHODS.peerLinksAnswerRequest]: (input) =>
+                  Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+                    Effect.andThen(peerLinkRequests.answer(input)),
+                  ),
+                [WS_METHODS.toolsAgentMcpServers]: () => agentMcpServers.list,
+                [WS_METHODS.toolsList]: Effect.fnUntraced(function* (input) {
+                  const thread =
+                    input.threadId === undefined
+                      ? undefined
+                      : (yield* threadManagement.getThreadRecords(input.threadId, []).pipe(
+                          Effect.mapError(
+                            (cause) =>
+                              new AgentToolsListError({
+                                message: `Couldn't read thread ${input.threadId}.`,
+                                cause,
+                              }),
+                          ),
+                        )).thread;
+                  const projectId = thread?.projectId ?? input.projectId ?? null;
+                  // Some providers (Claude) scan skills per folder: the thread's worktree or project root.
+                  const cwd =
+                    thread?.worktreePath ??
+                    (projectId === null
+                      ? undefined
+                      : Option.getOrUndefined(
+                          Option.map(
+                            yield* projectService
+                              .getById(projectId)
+                              .pipe(Effect.orElseSucceed(() => Option.none())),
+                            (project) => project.workspaceRoot,
+                          ),
+                        ));
+                  if (cwd !== undefined) {
+                    const scanCwd = yield* projectService.workspaceScanDirectory(cwd);
+                    yield* Effect.forEach(
+                      (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
+                      (provider) =>
+                        providerRegistry.refreshWorkspaceSnapshot({
+                          instanceId: provider.instanceId,
+                          cwd,
+                          scanCwd,
+                        }),
+                      { concurrency: "unbounded", discard: true },
+                    );
+                  }
+                  return listAgentTools({
+                    settings: yield* serverSettings.getSettings,
+                    projectId,
+                    overrides: thread?.toolOverrides,
+                    providers: yield* providerRegistry.getProviders,
+                    cwd,
+                  });
+                }),
+                [WS_METHODS.threadHandoffOptions]: ({ threadId }) =>
+                  Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
+                    Effect.andThen(threadHandoff.options(threadId)),
+                  ),
+                [WS_METHODS.threadHandoffStart]: (input) =>
+                  Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+                    Effect.andThen(threadHandoff.start(input)),
+                  ),
+                [WS_METHODS.threadHandoffAdopt]: ({ threadId }) =>
+                  Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
+                    Effect.andThen(threadHandoff.adopt(threadId)),
+                    Effect.as({}),
+                  ),
+                [WS_METHODS.threadHandoffCancel]: (input) =>
+                  Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+                    Effect.andThen(threadHandoff.cancel(input)),
+                    Effect.as({}),
+                  ),
+                [WS_METHODS.serverDiscoverSourceControl]: (_input) =>
+                  sourceControlDiscovery.discover,
+                [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
+                [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
+                  TraceDiagnostics.readTraceDiagnostics({
+                    traceFilePath: config.serverTracePath,
+                    maxFiles: config.traceMaxFiles,
+                  }),
+                [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
+                [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
+                [WS_METHODS.serverGetProcessResourceHistory]: (input) =>
+                  processResourceMonitor.readHistory(input),
+                [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
+                [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
+                [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
+                [WS_METHODS.serverListTextGeneratorModels]: (input) =>
+                  textGenerators.listModels(input),
+                [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
+                [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
+                [WS_METHODS.cloudGetRelayClientStatus]: (_input) => relayClient.resolve,
+                [WS_METHODS.cloudInstallRelayClient]: (_input) =>
+                  Stream.callback<RelayClientInstallProgressEvent, RelayClientInstallFailedError>(
+                    (queue) =>
+                      relayClient
+                        .installWithProgress((event) =>
+                          Queue.offer(queue, event).pipe(Effect.asVoid),
+                        )
+                        .pipe(
+                          Effect.flatMap((status) =>
+                            Queue.offer(queue, {
+                              type: "complete",
+                              status,
+                            }),
+                          ),
+                          Effect.catchTags({
+                            RelayClientInstallError: (error) =>
+                              Queue.fail(
+                                queue,
+                                new RelayClientInstallFailedError({
+                                  reason: error.reason,
+                                  message: error.message,
+                                }),
+                              ),
+                          }),
+                          Effect.andThen(Queue.end(queue)),
+                          Effect.forkScoped,
+                        ),
+                  ),
+                [WS_METHODS.pullRequestsList]: (input) => pullRequests.list(input),
+                [WS_METHODS.pullRequestsListStats]: (input) => pullRequests.listStats(input),
+                [WS_METHODS.pullRequestsFilterOptions]: (input) =>
+                  pullRequests.filterOptions(input),
+                [WS_METHODS.pullRequestsRoutingIdentity]: (input) =>
+                  pullRequests.routingIdentity(input),
+                [WS_METHODS.pullRequestsRouting]: (input) => pullRequests.routing(input),
+                [WS_METHODS.pullRequestsSummary]: (input) =>
+                  withPullRequestViewer(input, pullRequests.summary(input)),
+                [WS_METHODS.pullRequestsStack]: (input) =>
+                  withPullRequestViewer(input, pullRequests.stack(input)),
+                [WS_METHODS.pullRequestsLinkedThreads]: (input) =>
+                  resolvePullRequestSyncKey(input).pipe(
+                    Effect.flatMap((key) =>
+                      key === null
+                        ? Effect.succeed({ threads: [] })
+                        : listLinkedPullRequestThreads(key).pipe(
+                            Effect.provideService(SqlClient.SqlClient, sql),
+                          ),
+                    ),
+                  ),
+                [WS_METHODS.pullRequestsDetail]: (input) =>
+                  withPullRequestViewer(input, openedPullRequestRead(pullRequests.detail(input))),
+                [WS_METHODS.pullRequestsPreview]: (input) =>
+                  withPullRequestViewer(input, pullRequests.preview(input)),
+                [WS_METHODS.pullRequestsChecks]: (input) =>
+                  withPullRequestViewer(input, pullRequests.checks(input)),
+                [WS_METHODS.pullRequestsActivity]: (input) =>
+                  withPullRequestViewer(input, openedPullRequestRead(pullRequests.activity(input))),
+                [WS_METHODS.pullRequestsArtifacts]: (input) =>
+                  withPullRequestViewer(input, pullRequests.artifacts(input)).pipe(
+                    Effect.map(({ items, hasNextPage }) => {
+                      const requested = input.html;
+                      if (requested) {
+                        const report = items.find(
+                          (item) =>
+                            item.number === requested.number &&
+                            item.updatedAt === requested.updatedAt,
+                        );
+                        return { items: [], hasNextPage, html: report?.html };
+                      }
+                      return {
+                        items: items.map(
+                          ({ number, name, author, commitSha, markdown, html, updatedAt }) => ({
+                            number,
+                            name,
+                            author,
+                            commitSha,
+                            markdown,
+                            htmlUpdatedAt: html === undefined ? undefined : updatedAt,
+                          }),
+                        ),
+                        hasNextPage,
+                      };
+                    }),
+                  ),
+                [WS_METHODS.pullRequestsReviewGuide]: (input) =>
+                  withPullRequestViewer(input, reviewGuides.get(input)),
+                [WS_METHODS.pullRequestsGenerateReviewGuide]: (input) =>
+                  withCallerModelPolicy(withPullRequestViewer(input, reviewGuides.generate(input))),
+                [WS_METHODS.pullRequestsThreadComments]: (input) =>
+                  withPullRequestViewer(input, pullRequests.threadComments(input)),
+                [WS_METHODS.pullRequestsDiffFileContents]: (input) =>
+                  withPullRequestViewer(input, pullRequests.diffFileContents(input)),
+                [WS_METHODS.pullRequestsFilesViewed]: (input) =>
+                  withPullRequestViewer(input, pullRequests.filesViewed(input)),
+                [WS_METHODS.pullRequestsChangeBreakdown]: (input) =>
+                  withPullRequestViewer(input, pullRequests.changeBreakdown(input)),
+                [WS_METHODS.pullRequestsSetFilesViewed]: (input) =>
+                  withPullRequestViewer(input, pullRequests.setFilesViewed(input)),
+                [WS_METHODS.pullRequestsRunAction]: (input) =>
+                  withPullRequestViewer(input, pullRequests.runAction(input)).pipe(
+                    Effect.tap(() =>
+                      resolvePullRequestSyncKey(input).pipe(
+                        Effect.flatMap((key) =>
+                          key === null ? Effect.void : pullRequestSync.requestSync(key),
+                        ),
+                      ),
+                    ),
+                  ),
+                [WS_METHODS.pullRequestsUpdate]: (input) =>
+                  withPullRequestViewer(input, pullRequests.update(input)),
+                [WS_METHODS.pullRequestsComment]: (input) =>
+                  withPullRequestViewer(input, pullRequests.comment(input)),
+                [WS_METHODS.pullRequestsUpdateComment]: (input) =>
+                  withPullRequestViewer(input, pullRequests.updateComment(input)),
+                [WS_METHODS.pullRequestsSubmitReview]: (input) =>
+                  withPullRequestViewer(input, pullRequests.submitReview(input)),
+                [WS_METHODS.pullRequestsReplyToThread]: (input) =>
+                  withPullRequestViewer(input, pullRequests.replyToThread(input)),
+                [WS_METHODS.pullRequestsSetThreadResolution]: (input) =>
+                  withPullRequestViewer(input, pullRequests.setThreadResolution(input)),
+                [WS_METHODS.pullRequestsSetReaction]: (input) =>
+                  withPullRequestViewer(input, pullRequests.setReaction(input)),
+                [WS_METHODS.pullRequestsReportState]: (input) => pullRequests.reportState(input),
+                [WS_METHODS.pullRequestsInvalidate]: (input) =>
+                  pullRequests
+                    .invalidate(input, { notifyReaders: true })
+                    .pipe(
+                      Effect.andThen(
+                        input.reference === undefined || input.filesViewedOnly === true
+                          ? Effect.void
+                          : resolvePullRequestSyncKey(input.reference).pipe(
+                              Effect.flatMap((key) =>
+                                key === null ? Effect.void : pullRequestSync.requestSync(key),
+                              ),
+                            ),
+                      ),
+                    ),
+                [WS_METHODS.pullRequestsSubscribeRefreshes]: (input) =>
+                  input.scoped === true
+                    ? pullRequests.subscribeRefreshEvents
+                    : pullRequests.subscribeRefreshes,
+                [WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes]: () =>
+                  pullRequests.subscribeLinkedThreadRefreshes,
+                [WS_METHODS.pullRequestsReviewerCandidates]: (input) =>
+                  withPullRequestViewer(input, pullRequests.reviewerCandidates(input)),
+                [WS_METHODS.pullRequestsRequestReviewers]: (input) =>
+                  withPullRequestViewer(input, pullRequests.requestReviewers(input)),
+                [WS_METHODS.pullRequestsLabelCandidates]: (input) =>
+                  withPullRequestViewer(input, pullRequests.labelCandidates(input)),
+                [WS_METHODS.pullRequestsSetLabels]: (input) =>
+                  withPullRequestViewer(input, pullRequests.setLabels(input)),
+                [WS_METHODS.sourceControlLookupRepository]: (input) =>
+                  sourceControlRepositories.lookupRepository(input),
+                [WS_METHODS.sourceControlCloneRepository]: (input) =>
+                  sourceControlRepositories.cloneRepository(input),
+                [WS_METHODS.sourceControlPublishHost]: (input) =>
+                  sourceControlRepositories.publishHost(input),
+                [WS_METHODS.sourceControlSignInStart]: (input) => sourceControlSignIn.start(input),
+                [WS_METHODS.sourceControlSignInWait]: (input) => sourceControlSignIn.wait(input),
+                [WS_METHODS.sourceControlSignInCancel]: (input) =>
+                  sourceControlSignIn.cancel(input),
+                [WS_METHODS.sourceControlAppAccess]: (input) => sourceControlSignIn.access(input),
+                [WS_METHODS.sourceControlStarred]: (input) => sourceControlSignIn.starred(input),
+                [WS_METHODS.sourceControlStar]: (input) => sourceControlSignIn.star(input),
+                [WS_METHODS.projectCloneStart]: (input) =>
+                  projectCloneTracker.start(input, {
+                    createProject: (project) =>
+                      projectService
+                        .create({
+                          commandId: CommandId.make(`project-clone-create:${project.projectId}`),
+                          projectId: project.projectId,
+                          title: project.title,
+                          workspaceRoot: project.workspaceRoot,
+                          createWorkspaceRootIfMissing: true,
+                        })
+                        .pipe(
+                          Effect.asVoid,
+                          Effect.mapError((cause) =>
+                            cause._tag === "ProjectConflictError"
+                              ? cause
+                              : new OrchestrationDispatchCommandError({
+                                  message: "Failed to create clone project.",
+                                  cause,
+                                }),
+                          ),
+                        ),
+                    ...(input.gitConfig?.credential
+                      ? {
+                          withCloneEnv: (projectId, run) =>
+                            projectGitConfig
+                              .withCloneGitEnv(projectId, input.gitConfig?.credential, run)
+                              .pipe(
+                                Effect.mapError((cause) =>
+                                  isGitCommandError(cause)
+                                    ? new SourceControlRepositoryError({
+                                        operation: "cloneRepository",
+                                        provider:
+                                          input.provider ??
+                                          SourceControlProviderKind.make("unknown"),
+                                        detail: "Failed to prepare Git credentials for cloning.",
+                                        cause,
+                                      })
+                                    : cause,
+                                ),
+                              ),
+                        }
+                      : {}),
+                    onCloned: (clone) =>
+                      (input.gitConfig
+                        ? projectGitConfig
+                            .setConfig(clone.projectId, clone.workspaceRoot, input.gitConfig)
+                            .pipe(Effect.ignoreCause({ log: true }))
+                        : Effect.void
                       ).pipe(
                         Effect.andThen(
-                          refreshPushedPullRequests(input, result).pipe(
-                            Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
-                            Effect.provideService(ProjectStore.ProjectStoreV2, projectStore),
-                            Effect.provideService(
-                              PullRequestService.PullRequestService,
-                              pullRequests,
-                            ),
+                          projectService.finishClone(clone).pipe(
+                            Effect.flatMap((project) => refreshStatusForCwd(project.workspaceRoot)),
+                            Effect.ignoreCause({ log: true }),
                           ),
                         ),
                       ),
                   }),
-                ),
-              ),
-            ),
-          [WS_METHODS.gitResolvePullRequest]: (input) => gitWorkflow.resolvePullRequest(input),
-          [WS_METHODS.gitPreparePullRequestThread]: (input) =>
-            (input.mode === "local"
-              ? captureBeforeCheckout(
-                  "GitWorkflowService.preparePullRequestThread",
-                  input.cwd,
-                ).pipe(
-                  Effect.flatMap((beforeCheckout) =>
-                    gitWorkflow.preparePullRequestThread(input, { beforeCheckout }),
+                [WS_METHODS.projectGitConfigGet]: (input) => projectGitConfig.getConfig(input.cwd),
+                [WS_METHODS.projectGitConfigSet]: (input) =>
+                  projectGitConfig.setConfig(input.projectId, input.cwd, input.config),
+                [WS_METHODS.projectsEnsureScratch]: () =>
+                  managedFolders.ensureScratchProject.pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new OrchestrationDispatchCommandError({ message: cause.message, cause }),
+                    ),
                   ),
-                )
-              : gitWorkflow.preparePullRequestThread(input)
-            ).pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
-          [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
-          [WS_METHODS.vcsCreateWorktree]: (input) =>
-            // A project that tracks repositories gets a task folder, as its new worktree threads do.
-            taskFolders.createForProjectFolder(input, { projectCommands }).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new GitCommandError({
-                    operation: "TaskFolders.create",
-                    command: "git worktree add",
-                    cwd: input.cwd,
-                    detail: cause.detail,
+                [WS_METHODS.projectsCreateNew]: (input) =>
+                  managedFolders
+                    .createNamedProject(input)
+                    .pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new OrchestrationDispatchCommandError({ message: cause.message, cause }),
+                      ),
+                    ),
+                [WS_METHODS.threadsMoveWorkspace]: (input) =>
+                  threadWorkspace
+                    .moveWorkspace(input)
+                    .pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new OrchestrationDispatchCommandError({ message: cause.message, cause }),
+                      ),
+                    ),
+                [WS_METHODS.projectsCreateFromThread]: (input) =>
+                  threadWorkspace
+                    .promote(input)
+                    .pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new OrchestrationDispatchCommandError({ message: cause.message, cause }),
+                      ),
+                    ),
+                [WS_METHODS.projectCloneCancel]: (input) =>
+                  projectCloneTracker
+                    .cancel(input.projectId)
+                    .pipe(Effect.map((applied) => ({ applied }))),
+                [WS_METHODS.projectCloneRetry]: (input) =>
+                  projectCloneTracker
+                    .retry(input.projectId)
+                    .pipe(Effect.map((applied) => ({ applied }))),
+                [WS_METHODS.subscribeProjectClones]: () => projectCloneTracker.stream,
+                [WS_METHODS.sourceControlPublishRepository]: (input) =>
+                  sourceControlRepositories.publishRepository(input).pipe(
+                    // A failed push still leaves the new remote added.
+                    Effect.ensuring(
+                      repositoryIdentityResolver
+                        .resolve(input.cwd, { refresh: true })
+                        .pipe(Effect.ignore, Effect.andThen(refreshStatusForCwd(input.cwd))),
+                    ),
+                  ),
+                [WS_METHODS.projectsSearchEntries]: (input) =>
+                  workspaceEntries.search(input).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectSearchEntriesError({
+                          cwd: input.cwd,
+                          queryLength: input.query.length,
+                          limit: input.limit,
+                          ...projectEntriesFailureContext(cause),
+                          cause,
+                        }),
+                    ),
+                  ),
+                [WS_METHODS.projectsSearchContents]: (input) =>
+                  workspaceEntries.searchContents(input).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectSearchContentsError({
+                          cwd: input.cwd,
+                          queryLength: input.query.length,
+                          limit: input.limit,
+                          ...projectEntriesFailureContext(cause),
+                          cause,
+                        }),
+                    ),
+                  ),
+                [WS_METHODS.projectsListIgnoredFiles]: (input) =>
+                  workspaceEntries.listIgnoredFiles(input).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectListEntriesError({
+                          ...input,
+                          ...projectEntriesFailureContext(cause),
+                          cause,
+                        }),
+                    ),
+                  ),
+                [WS_METHODS.projectsReadFile]: (input) =>
+                  workspaceFileSystem.readFile(input).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectReadFileError({
+                          ...input,
+                          ...projectFileFailureContext(cause),
+                          cause,
+                        }),
+                    ),
+                  ),
+                [WS_METHODS.projectsWriteFile]: (input) =>
+                  workspaceFileSystem.writeFile(input).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectWriteFileError({
+                          cwd: input.cwd,
+                          relativePath: input.relativePath,
+                          ...projectFileFailureContext(cause),
+                          cause,
+                        }),
+                    ),
+                  ),
+                [WS_METHODS.projectsMutate]: (mutation) =>
+                  startup.enqueueCommand(mutateProject(mutation)).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectMutationError({
+                          commandId: mutation.commandId,
+                          message:
+                            cause._tag === "ProjectNotEmptyError" ||
+                            cause._tag === "ProjectInvalidError"
+                              ? cause.message
+                              : "Failed to mutate project.",
+                          cause,
+                        }),
+                    ),
+                  ),
+                [WS_METHODS.shellOpenInEditor]: (input) => externalLauncher.launchEditor(input),
+                [WS_METHODS.filesystemGetMetadata]: (input) =>
+                  workspaceFileSystem.getMetadata(input),
+                [WS_METHODS.filesystemBrowse]:
+                  /* Request instrumentation already owns the span; keep this helper in that context. */
+                  Effect.fnUntraced(function* (input) {
+                    const liveSession = yield* Ref.get(sessionRef);
+                    const guardedInput = yield* assertSandboxFilesystemBrowseAllowed({
+                      input,
+                      scopes: liveSession.scopes,
+                      sandboxRoot: hostEnvironment.T3_SANDBOX_WORKSPACES_ROOT,
+                      homeDirectory: yield* HostProcess.HomeDirectory,
+                      path,
+                      fileSystem,
+                    });
+                    return yield* workspaceEntries.browse(guardedInput).pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new FilesystemBrowseError({
+                            ...guardedInput,
+                            ...filesystemBrowseFailureContext(cause),
+                            cause,
+                          }),
+                      ),
+                    );
                   }),
-              ),
-              Effect.filterOrElse(
-                (created) => created !== null,
-                () => gitWorkflow.createWorktree(input),
-              ),
-              Effect.tap(() => refreshStatusForCwd(input.cwd)),
-            ),
-          [WS_METHODS.vcsRemoveWorktree]: (input) =>
-            taskFolders
-              .removeWorktree({
-                cwd: input.cwd,
-                path: input.path,
-                force: input.force === true,
-                projectCommands,
-              })
-              .pipe(
-                Effect.mapError((cause) =>
-                  cause._tag === "TaskFolderError"
-                    ? new GitCommandError({
-                        operation: "TaskFolders.remove",
-                        command: "git worktree remove",
-                        cwd: input.cwd,
-                        detail: cause.detail,
-                      })
-                    : cause,
-                ),
-                // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
-                // second refresh would queue behind this one and reread an unchanged repository.
-                // Subscribers of the removed checkout learn it is no longer a repository.
-                Effect.tap(() =>
-                  vcsStatusBroadcaster
-                    .refreshLocalStatus(input.path)
-                    .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
-                ),
-              ),
-          [WS_METHODS.vcsCreateRef]: (input) =>
-            (input.switchRef
-              ? captureBeforeCheckout("GitWorkflowService.createRef", input.cwd).pipe(
-                  Effect.flatMap((beforeCheckout) =>
-                    gitWorkflow.createRef(input, { beforeCheckout }),
+                [WS_METHODS.workspaceListFolders]: (input) => workspaceFolders.list(input),
+                [WS_METHODS.workspaceScanFolders]: (input) => workspaceFolders.scan(input),
+                [WS_METHODS.workspaceTaskFolder]: (input) =>
+                  taskFolders
+                    .find(input.worktreePath)
+                    .pipe(Effect.map((taskFolder) => ({ taskFolder }))),
+                [WS_METHODS.workspaceAddTaskFolderRepository]: (input) =>
+                  taskFolders.addRepository(input),
+                [WS_METHODS.workspaceLayoutCommands]: (input) =>
+                  taskFolders.layoutCommands(input.projectId),
+                // The one place an approval is recorded: a person's client session, behind the scope.
+                [WS_METHODS.workspaceApproveLayoutCommands]: (input) =>
+                  Effect.forEach(
+                    input.approvals,
+                    (approval) =>
+                      layoutCommandApprovalWrites.set({ projectId: input.projectId, ...approval }),
+                    { discard: true },
+                  ).pipe(Effect.andThen(taskFolders.layoutCommands(input.projectId))),
+                [WS_METHODS.attachmentsCreateUploadUrl]: (input) => issueAttachmentUploadUrl(input),
+                [WS_METHODS.attachmentsDelete]: (input) =>
+                  deletePendingAttachment(input.attachmentId),
+                [WS_METHODS.agentSessionsScan]: () => agentSessionScanner.scan,
+                [WS_METHODS.agentSessionsImport]: (input) =>
+                  agentSessionImporter.importRecentAgentThreads(input),
+                [WS_METHODS.assetsCreateUrl]:
+                  /* Request instrumentation already owns the span; keep this helper in that context. */
+                  Effect.fnUntraced(function* (input) {
+                    const path = yield* Path.Path;
+                    if (
+                      input.resource._tag === "attachment" ||
+                      input.resource._tag === "native-app-icon" ||
+                      input.resource._tag === "environment-theme-background" ||
+                      input.resource._tag === "tool-output-image" ||
+                      input.resource._tag === SOURCE_CONTROL_MEDIA_ASSET ||
+                      // A network path is served only from the thread's project, looked up below.
+                      (input.resource._tag === "media-file" &&
+                        path.isAbsolute(input.resource.path) &&
+                        !isNetworkPath(input.resource.path))
+                    ) {
+                      return yield* issueAssetUrl({ resource: input.resource });
+                    }
+                    if (input.resource._tag === "draft-workspace-file") {
+                      return yield* issueAssetUrl({
+                        resource: input.resource,
+                        workspaceRoot: input.resource.cwd,
+                      });
+                    }
+                    if (input.resource._tag === "project-favicon") {
+                      const project = yield* projectStore
+                        .findActiveByWorkspaceRoot(input.resource.cwd)
+                        .pipe(
+                          Effect.mapError(
+                            (cause) =>
+                              new AssetWorkspaceContextResolutionError({
+                                resource: input.resource,
+                                cause,
+                              }),
+                          ),
+                        );
+                      if (Option.isNone(project)) {
+                        return yield* new AssetWorkspaceContextNotFoundError({
+                          resource: input.resource,
+                        });
+                      }
+                      // Clone projects precede their files; clients retry asset URLs after clone completion.
+                      const clone = yield* projectCloneTracker.get(project.value.projectId);
+                      return yield* issueAssetUrl({
+                        resource: input.resource,
+                        ...(project.value.faviconPath
+                          ? { projectFaviconPath: project.value.faviconPath }
+                          : {}),
+                        ...(clone !== null && clone.destinationPath === project.value.workspaceRoot
+                          ? { projectCheckout: clone.phase === "done" ? "cloned" : "pending" }
+                          : {}),
+                      });
+                    }
+                    const thread = yield* threadManagement
+                      .getThreadRecords(input.resource.threadId, [])
+                      .pipe(
+                        Effect.mapError(
+                          (cause) =>
+                            new AssetWorkspaceContextResolutionError({
+                              resource: input.resource,
+                              cause,
+                            }),
+                        ),
+                      );
+                    const project = yield* projectService.getById(thread.thread.projectId).pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new AssetWorkspaceContextResolutionError({
+                            resource: input.resource,
+                            cause,
+                          }),
+                      ),
+                    );
+                    if (Option.isNone(project)) {
+                      return yield* new AssetWorkspaceContextNotFoundError({
+                        resource: input.resource,
+                      });
+                    }
+                    return yield* issueAssetUrl({
+                      resource: input.resource,
+                      workspaceRoot: thread.thread.worktreePath ?? project.value.workspaceRoot,
+                    });
+                  }),
+                [WS_METHODS.assetsPersistChatAttachments]: (input) =>
+                  persistChatAttachments(input).pipe(
+                    Effect.map((attachments) => ({ attachments })),
                   ),
-                )
-              : gitWorkflow.createRef(input)
-            ).pipe(
-              Effect.tap(() =>
-                input.switchRef
-                  ? vcsStatusBroadcaster.refreshAfterCheckout(input.cwd)
-                  : refreshStatusForCwd(input.cwd),
-              ),
-            ),
-          [WS_METHODS.vcsSwitchRef]: (input) =>
-            captureBeforeCheckout("GitWorkflowService.switchRef", input.cwd).pipe(
-              Effect.flatMap((beforeCheckout) => gitWorkflow.switchRef(input, { beforeCheckout })),
-              Effect.tap(() => vcsStatusBroadcaster.refreshAfterCheckout(input.cwd)),
-            ),
-          [WS_METHODS.vcsInit]: (input) =>
-            vcsProvisioning
-              .initRepository(input)
-              .pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
-          [WS_METHODS.reviewGetBranchCommits]: (input) => review.getBranchCommits(input),
-          [WS_METHODS.reviewGetDiffFileContents]: (input) => review.getDiffFileContents(input),
-          [WS_METHODS.previewOpen]: (input) => previewManager.open(input),
-          [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
-          [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),
-          [WS_METHODS.previewClose]: (input) => previewManager.close(input),
-          [WS_METHODS.previewRespondToTakeover]: (input) => serverBrowser.respondToTakeover(input),
-          [WS_METHODS.subscribePreviewTakeovers]: () => serverBrowser.watchTakeovers(),
-          [WS_METHODS.previewList]: (input) => previewManager.list(input),
-          [WS_METHODS.previewClearProfile]: (input) => serverBrowser.clearProfile(input.profileId),
-          [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
-          [WS_METHODS.previewReportStatus]: (input) => previewManager.reportStatus(input),
-          [WS_METHODS.subscribePreviewEvents]: (_input) => previewManager.events,
-          [WS_METHODS.subscribeHtmlPreviewTheme]: ({ threadId, theme }) =>
-            threadViewers.watchPreviewTheme(threadId, theme),
-          [WS_METHODS.deviceConfigure]: (input) => deviceService.configure(input),
-          [WS_METHODS.deviceTestHost]: (input) => deviceService.testHost(input),
-          [WS_METHODS.deviceEasAccount]: (input) => deviceService.easAccount(input),
-          [WS_METHODS.deviceSimlockIdentity]: (input) => deviceService.simlockIdentity(input),
-          [WS_METHODS.deviceList]: (input) =>
-            input.inspectOnly && !input.updateTool
-              ? deviceService.inspect
-              : authorizeEffect(
-                  requiredScopeForDeviceList(input),
-                  input.updateTool
-                    ? deviceService.updateTool(input.updateTool)
-                    : input.retryHostId
-                      ? deviceService.retryHost(input.retryHostId)
-                      : deviceService.list,
-                ),
-          [WS_METHODS.deviceOpen]: (input) =>
-            threadWorkspaceRoot(input.threadId).pipe(
-              Effect.flatMap((workspaceRoot) => deviceService.open(input, { workspaceRoot })),
-            ),
-          [WS_METHODS.deviceClose]: (input) => deviceService.close(input),
-          [WS_METHODS.deviceShutdown]: (input) => deviceService.shutdown(input),
-          [WS_METHODS.deviceDetail]: (input) => deviceService.detail(input),
-          [WS_METHODS.deviceAction]: (input) => deviceService.action(input),
-          [WS_METHODS.subscribeDeviceState]: (_input) => DeviceService.stateStream(deviceService),
-          [WS_METHODS.previewStopLocalServer]: (input) => portDiscovery.stopServer(input),
-          [WS_METHODS.subscribeDiscoveredLocalServers]: (input) =>
-            Stream.callback<DiscoveredLocalServerList>((queue) =>
-              Effect.gen(function* () {
-                const configuredUrls = input.configuredUrls ?? [];
-                yield* portDiscovery.retain;
-                const initial = yield* portDiscovery.scan(configuredUrls);
-                const initialScannedAt = DateTime.formatIso(yield* DateTime.now);
-                yield* Queue.offer(queue, {
-                  servers: initial,
-                  scannedAt: initialScannedAt,
-                  configuredUrlProbing: true,
-                });
-                yield* portDiscovery.subscribe(
-                  { configuredUrls, initialSnapshot: initial },
-                  (servers) =>
+                [WS_METHODS.subscribeVcsBranch]: (input) =>
+                  vcsStatusBroadcaster.streamBranchStatus(input),
+                [WS_METHODS.vcsRefreshBranch]: (input) =>
+                  vcsStatusBroadcaster.refreshBranchStatus(input).pipe(Effect.asVoid),
+                [WS_METHODS.subscribeWorktreeSetup]: (input) => worktreeSetupTracker.stream(input),
+                [WS_METHODS.worktreeSetupCancel]: (input) =>
+                  worktreeSetupTracker
+                    .cancel(input.threadId)
+                    .pipe(Effect.map((cancelled) => ({ cancelled }))),
+                [WS_METHODS.vcsRefreshStatus]: (input) =>
+                  vcsStatusBroadcaster
+                    .refreshStatus(input.cwd, { localOnly: input.localOnly ?? false })
+                    .pipe(
+                      Effect.map((result) =>
+                        input.omitResult === true
+                          ? {
+                              omitted: true as const,
+                              ...(result.refsDigest === undefined
+                                ? {}
+                                : { refsDigest: result.refsDigest }),
+                            }
+                          : result,
+                      ),
+                    ),
+                [WS_METHODS.vcsPull]: (input) =>
+                  gitWorkflow.pullCurrentBranch(input.cwd).pipe(
+                    Effect.matchCauseEffect({
+                      onFailure: (cause) => Effect.failCause(cause),
+                      onSuccess: (result) =>
+                        refreshStatusForCwd(input.cwd).pipe(
+                          Effect.ignore({ log: true }),
+                          Effect.as(result),
+                        ),
+                    }),
+                  ),
+                [WS_METHODS.gitRunStackedAction]: (input) =>
+                  Stream.unwrap(
+                    Effect.zip(
+                      Ref.get(sessionRef),
+                      Effect.context<Effect.Services<ReturnType<typeof assertCheckoutIdle>>>(),
+                    ).pipe(
+                      Effect.map(([liveSession, services]) =>
+                        runGitStackedActionStream(input, {
+                          gitWorkflow,
+                          refreshStatus: refreshStatusForCwd,
+                          beforeCheckout: assertCheckoutIdle(
+                            "GitWorkflowService.runStackedAction",
+                            input.cwd,
+                          ).pipe(Effect.provide(services)),
+                          onSuccess: (result) =>
+                            (input.threadId === undefined
+                              ? Effect.void
+                              : linkCreatedPullRequest({
+                                  threadId: input.threadId,
+                                  cwd: input.cwd,
+                                  result,
+                                  commandId: serverCommandId("pr-created-link"),
+                                }).pipe(
+                                  Effect.provideService(
+                                    Orchestrator.OrchestratorV2,
+                                    orchestrationEngine,
+                                  ),
+                                  Effect.provideService(
+                                    ProjectService.ProjectService,
+                                    projectService,
+                                  ),
+                                  Effect.provideService(
+                                    RepositoryIdentityResolver.RepositoryIdentityResolver,
+                                    repositoryIdentityResolver,
+                                  ),
+                                )
+                            ).pipe(
+                              Effect.andThen(
+                                refreshPushedPullRequests(input, result).pipe(
+                                  Effect.provideService(
+                                    Orchestrator.OrchestratorV2,
+                                    orchestrationEngine,
+                                  ),
+                                  Effect.provideService(ProjectStore.ProjectStoreV2, projectStore),
+                                  Effect.provideService(
+                                    PullRequestService.PullRequestService,
+                                    pullRequests,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        }).pipe(
+                          Stream.provideService(CallerModelPolicy, liveSession.modelPolicy ?? null),
+                        ),
+                      ),
+                    ),
+                  ),
+                [WS_METHODS.gitResolvePullRequest]: (input) =>
+                  gitWorkflow.resolvePullRequest(input),
+                [WS_METHODS.gitPreparePullRequestThread]: (input) =>
+                  withCallerModelPolicy(
+                    (input.mode === "local"
+                      ? captureBeforeCheckout(
+                          "GitWorkflowService.preparePullRequestThread",
+                          input.cwd,
+                        ).pipe(
+                          Effect.flatMap((beforeCheckout) =>
+                            gitWorkflow.preparePullRequestThread(input, { beforeCheckout }),
+                          ),
+                        )
+                      : gitWorkflow.preparePullRequestThread(input)
+                    ).pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
+                  ),
+                [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
+                [WS_METHODS.vcsCreateWorktree]: (input) =>
+                  // A project that tracks repositories gets a task folder, as its new worktree threads do.
+                  taskFolders.createForProjectFolder(input, { projectCommands }).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new GitCommandError({
+                          operation: "TaskFolders.create",
+                          command: "git worktree add",
+                          cwd: input.cwd,
+                          detail: cause.detail,
+                        }),
+                    ),
+                    Effect.filterOrElse(
+                      (created) => created !== null,
+                      () => gitWorkflow.createWorktree(input),
+                    ),
+                    Effect.tap(() => refreshStatusForCwd(input.cwd)),
+                  ),
+                [WS_METHODS.vcsRemoveWorktree]: (input) =>
+                  taskFolders
+                    .removeWorktree({
+                      cwd: input.cwd,
+                      path: input.path,
+                      force: input.force === true,
+                      projectCommands,
+                    })
+                    .pipe(
+                      Effect.mapError((cause) =>
+                        cause._tag === "TaskFolderError"
+                          ? new GitCommandError({
+                              operation: "TaskFolders.remove",
+                              command: "git worktree remove",
+                              cwd: input.cwd,
+                              detail: cause.detail,
+                            })
+                          : cause,
+                      ),
+                      // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
+                      // second refresh would queue behind this one and reread an unchanged repository.
+                      // Subscribers of the removed checkout learn it is no longer a repository.
+                      Effect.tap(() =>
+                        vcsStatusBroadcaster
+                          .refreshLocalStatus(input.path)
+                          .pipe(
+                            Effect.ignoreCause({ log: true }),
+                            Effect.forkDetach,
+                            Effect.asVoid,
+                          ),
+                      ),
+                    ),
+                [WS_METHODS.vcsCreateRef]: (input) =>
+                  (input.switchRef
+                    ? captureBeforeCheckout("GitWorkflowService.createRef", input.cwd).pipe(
+                        Effect.flatMap((beforeCheckout) =>
+                          gitWorkflow.createRef(input, { beforeCheckout }),
+                        ),
+                      )
+                    : gitWorkflow.createRef(input)
+                  ).pipe(
+                    Effect.tap(() =>
+                      input.switchRef
+                        ? vcsStatusBroadcaster.refreshAfterCheckout(input.cwd)
+                        : refreshStatusForCwd(input.cwd),
+                    ),
+                  ),
+                [WS_METHODS.vcsSwitchRef]: (input) =>
+                  captureBeforeCheckout("GitWorkflowService.switchRef", input.cwd).pipe(
+                    Effect.flatMap((beforeCheckout) =>
+                      gitWorkflow.switchRef(input, { beforeCheckout }),
+                    ),
+                    Effect.tap(() => vcsStatusBroadcaster.refreshAfterCheckout(input.cwd)),
+                  ),
+                [WS_METHODS.vcsInit]: (input) =>
+                  vcsProvisioning
+                    .initRepository(input)
+                    .pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
+                [WS_METHODS.reviewGetBranchCommits]: (input) => review.getBranchCommits(input),
+                [WS_METHODS.reviewGetDiffFileContents]: (input) =>
+                  review.getDiffFileContents(input),
+                [WS_METHODS.previewOpen]: (input) => previewManager.open(input),
+                [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
+                [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),
+                [WS_METHODS.previewClose]: (input) => previewManager.close(input),
+                [WS_METHODS.previewRespondToTakeover]: (input) =>
+                  serverBrowser.respondToTakeover(input),
+                [WS_METHODS.subscribePreviewTakeovers]: () => serverBrowser.watchTakeovers(),
+                [WS_METHODS.previewList]: (input) => previewManager.list(input),
+                [WS_METHODS.previewClearProfile]: (input) =>
+                  serverBrowser.clearProfile(input.profileId),
+                [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
+                [WS_METHODS.previewReportStatus]: (input) => previewManager.reportStatus(input),
+                [WS_METHODS.subscribePreviewEvents]: (_input) => previewManager.events,
+                [WS_METHODS.subscribeHtmlPreviewTheme]: ({ threadId, theme }) =>
+                  threadViewers.watchPreviewTheme(threadId, theme),
+                [WS_METHODS.deviceConfigure]: (input) => deviceService.configure(input),
+                [WS_METHODS.deviceTestHost]: (input) => deviceService.testHost(input),
+                [WS_METHODS.deviceEasAccount]: (input) => deviceService.easAccount(input),
+                [WS_METHODS.deviceSimlockIdentity]: (input) => deviceService.simlockIdentity(input),
+                [WS_METHODS.deviceList]: (input) =>
+                  input.inspectOnly && !input.updateTool
+                    ? deviceService.inspect
+                    : authorizeEffect(
+                        requiredScopeForDeviceList(input),
+                        input.updateTool
+                          ? deviceService.updateTool(input.updateTool)
+                          : input.retryHostId
+                            ? deviceService.retryHost(input.retryHostId)
+                            : deviceService.list,
+                      ),
+                [WS_METHODS.deviceOpen]: (input) =>
+                  threadWorkspaceRoot(input.threadId).pipe(
+                    Effect.flatMap((workspaceRoot) => deviceService.open(input, { workspaceRoot })),
+                  ),
+                [WS_METHODS.deviceClose]: (input) => deviceService.close(input),
+                [WS_METHODS.deviceShutdown]: (input) => deviceService.shutdown(input),
+                [WS_METHODS.deviceDetail]: (input) => deviceService.detail(input),
+                [WS_METHODS.deviceAction]: (input) => deviceService.action(input),
+                [WS_METHODS.subscribeDeviceState]: (_input) =>
+                  DeviceService.stateStream(deviceService),
+                [WS_METHODS.previewStopLocalServer]: (input) => portDiscovery.stopServer(input),
+                [WS_METHODS.subscribeDiscoveredLocalServers]: (input) =>
+                  Stream.callback<DiscoveredLocalServerList>((queue) =>
                     Effect.gen(function* () {
-                      const scannedAt = DateTime.formatIso(yield* DateTime.now);
+                      const configuredUrls = input.configuredUrls ?? [];
+                      yield* portDiscovery.retain;
+                      const initial = yield* portDiscovery.scan(configuredUrls);
+                      const initialScannedAt = DateTime.formatIso(yield* DateTime.now);
                       yield* Queue.offer(queue, {
-                        servers,
-                        scannedAt,
+                        servers: initial,
+                        scannedAt: initialScannedAt,
                         configuredUrlProbing: true,
                       });
+                      yield* portDiscovery.subscribe(
+                        { configuredUrls, initialSnapshot: initial },
+                        (servers) =>
+                          Effect.gen(function* () {
+                            const scannedAt = DateTime.formatIso(yield* DateTime.now);
+                            yield* Queue.offer(queue, {
+                              servers,
+                              scannedAt,
+                              configuredUrlProbing: true,
+                            });
+                          }),
+                      );
                     }),
-                );
-              }),
-            ),
-        });
-        const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
-        const openbotHandlers: Pick<typeof handlers, OpenBotWsRpc["_tag"]> = handlers;
-        const otherHandlers: Pick<typeof handlers, OtherWsRpc["_tag"]> = handlers;
-        return Context.merge(
-          Context.merge(
-            yield* SplitWsRpcGroup.toHandlers(splitHandlers),
-            yield* OpenBotWsRpcGroup.toHandlers(openbotHandlers),
+                  ),
+              });
+              const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
+              const openbotHandlers: Pick<typeof handlers, OpenBotWsRpc["_tag"]> = handlers;
+              const otherHandlers: Pick<typeof handlers, OtherWsRpc["_tag"]> = handlers;
+              return Context.merge(
+                Context.merge(
+                  yield* SplitWsRpcGroup.toHandlers(splitHandlers),
+                  yield* OpenBotWsRpcGroup.toHandlers(openbotHandlers),
+                ),
+                yield* OtherWsRpcGroup.toHandlers(otherHandlers),
+              );
+            }),
           ),
-          yield* OtherWsRpcGroup.toHandlers(otherHandlers),
-        );
-      }),
+        ),
+      ),
     ),
   );
 
@@ -6157,6 +6575,7 @@ export const WS_RPC_SERVER_OPTIONS = {
 
 export interface WsConnectionContext {
   readonly session: EnvironmentAuth.AuthenticatedSession;
+  readonly sessionRef: Ref.Ref<EnvironmentAuth.AuthenticatedSession>;
   readonly clientAnalyticsProps: Readonly<Record<string, unknown>>;
   readonly settingsClient: ServerSettings.SettingsClient;
   readonly directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"] | undefined;
@@ -6233,8 +6652,10 @@ export const makeWsRoute = <E, R>(
           surface: clientAnalyticsProps.surface,
         }),
       );
+      const sessionRef = yield* Ref.make(session);
       const connection: WsConnectionContext = {
         session,
+        sessionRef,
         clientAnalyticsProps,
         settingsClient: readSettingsClient(url.value),
         directFileAttachments: isDirectRouteRequest(request)
@@ -6246,6 +6667,19 @@ export const makeWsRoute = <E, R>(
         middleware,
       };
       const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
+        yield* Effect.forkScoped(
+          Stream.runForEach(sessions.streamChanges, (change) =>
+            change.type === "sessionPolicyUpdated" && change.sessionId === session.sessionId
+              ? Ref.update(sessionRef, (previous) => {
+                  const { modelPolicy: _previousPolicy, ...rest } = previous;
+                  return change.modelPolicy === null
+                    ? rest
+                    : { ...rest, modelPolicy: change.modelPolicy };
+                })
+              : Effect.void,
+          ),
+          { startImmediately: true },
+        );
         const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
         yield* startRpcServer(connection).pipe(
           Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol, { ackWindow })),
@@ -6364,6 +6798,7 @@ export const layer = Layer.unwrap(
                   reportProfiles,
                   connection.settingsClient,
                   connection.directFileAttachments,
+                  connection.sessionRef,
                 ),
               ),
             ).pipe(

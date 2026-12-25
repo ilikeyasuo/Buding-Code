@@ -42,6 +42,8 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { ATOMIC_WRITE_TEMP_PREFIX, writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { formatMalformedUsageWarning } from "@t3tools/shared/usageFormat";
 import * as ServerConfig from "../config.ts";
+import * as SandboxInstances from "../persistence/SandboxInstances.ts";
+import * as SandboxManager from "../sandbox/SandboxManager.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
 import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
@@ -357,6 +359,8 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
   const settingsService = yield* ServerSettings.ServerSettingsService;
+  const sandboxInstances = yield* Effect.serviceOption(SandboxInstances.SandboxInstanceRepository);
+  const sandboxManager = yield* Effect.serviceOption(SandboxManager.SandboxManager);
   const httpClient = yield* HttpClient.HttpClient;
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
@@ -1882,7 +1886,39 @@ export const make = Effect.gen(function* () {
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     const bounds = resolveSharedLinkWindowBounds(input, hourlyWindow);
-    const sandboxes = discoverSandboxSharedLinkSources(config.stateDir, config.dbPath);
+    const baseSources = discoverSandboxSharedLinkSources(config.stateDir, config.dbPath);
+    const recordsById = Option.isSome(sandboxInstances)
+      ? new Map(
+          (yield* sandboxInstances.value.listAll().pipe(Effect.orElseSucceed(() => []))).map(
+            (record) => [record.id, record] as const,
+          ),
+        )
+      : null;
+    const sandboxes = baseSources.map((source) => {
+      if (source.sandboxId === undefined) return source;
+      const sandboxId = source.sandboxId;
+      const record = recordsById?.get(sandboxId);
+      if (record === undefined) return source;
+      return {
+        ...source,
+        sandboxName: record.name,
+        status: record.status,
+        ...(record.status === "running" && Option.isSome(sandboxManager)
+          ? {
+              readLive: () =>
+                sandboxManager.value.getUsageSummary(sandboxId, input).pipe(
+                  Effect.map((summary) =>
+                    (summary.bySharedLink ?? []).map((entry) => ({
+                      ...entry,
+                      sandboxId,
+                      sandboxName: record.name,
+                    })),
+                  ),
+                ),
+            }
+          : {}),
+      };
+    });
     return yield* readSandboxSharedLinkUsage({
       sandboxes,
       sinceIso: bounds.sinceIso,
