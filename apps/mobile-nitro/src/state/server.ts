@@ -4,6 +4,7 @@ import {
   createOutdatedServerUpdateCommand,
 } from "@t3tools/client-runtime/state/outdatedServerUpdate";
 import { createServerEnvironmentAtoms } from "@t3tools/client-runtime/state/server";
+import { isSharedRestrictedSession } from "@t3tools/client-runtime/sandbox";
 import {
   createEnvironmentSessionAtoms,
   sessionDeniesScope,
@@ -31,6 +32,24 @@ export const serverEnvironment = createServerEnvironmentAtoms(connectionAtomRunt
   initialConfigValueAtom: environmentSession.initialConfigValueAtom,
   omitRefreshedProviders: true,
 });
+
+const sharedRestrictedEnvironmentsAtom = Atom.family((idsKey: string) => {
+  const ids = idsKey === "" ? [] : (idsKey.split("\n") as EnvironmentId[]);
+  return Atom.make((get) => {
+    const restricted = new Set<EnvironmentId>();
+    for (const id of ids) {
+      const state = AsyncResult.getOrElse(get(environmentSession.sessionStateAtom(id)), () => null);
+      if (isSharedRestrictedSession(state)) restricted.add(id);
+    }
+    return restricted;
+  });
+});
+
+export function useSharedRestrictedEnvironmentIds(
+  environmentIds: ReadonlyArray<EnvironmentId>,
+): ReadonlySet<EnvironmentId> {
+  return useAtomValue(sharedRestrictedEnvironmentsAtom(environmentIds.join("\n")));
+}
 
 export const describeOutdatedServer = createOutdatedServerDescriptionCommand(connectionAtomRuntime);
 export const updateOutdatedServer = createOutdatedServerUpdateCommand(connectionAtomRuntime);

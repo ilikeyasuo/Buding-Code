@@ -34,7 +34,7 @@ export function RemovedModelNotice(props: {
   const draftSettings = useComposerDraftSettings(props.threadKey);
   const session = AsyncResult.getOrElse(sessionState, () => null);
   const isPolicyScoped = isSharedRestrictedSession(session) || session?.modelPolicy !== undefined;
-  if (!isPolicyScoped || !props.providers) return null;
+  if (!isPolicyScoped || !props.providers || props.providers.length === 0) return null;
 
   const activeSelection = draftSettings.modelSelection ?? props.threadModelSelection;
   const resolution = findFirstAllowedFallbackModel({

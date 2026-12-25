@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isSharedRestrictedSession } from "@t3tools/client-runtime/sandbox";
 import {
   createEnvironmentSessionAtoms,
   sessionDeniesScope,
@@ -84,6 +85,27 @@ export function useEnvironmentsWithScope(
     [environments, scope],
   );
   return useAtomValue(permittedEnvironments);
+}
+
+export function useSharedRestrictedEnvironmentIds(
+  environmentIds: ReadonlyArray<EnvironmentId>,
+): ReadonlySet<EnvironmentId> {
+  const restrictedAtom = useMemo(
+    () =>
+      Atom.make((get) => {
+        const restricted = new Set<EnvironmentId>();
+        for (const environmentId of environmentIds) {
+          const state = AsyncResult.getOrElse(
+            get(environmentSession.sessionStateAtom(environmentId)),
+            () => null,
+          );
+          if (isSharedRestrictedSession(state)) restricted.add(environmentId);
+        }
+        return restricted;
+      }),
+    [environmentIds],
+  );
+  return useAtomValue(restrictedAtom);
 }
 
 export function readEnvironmentScope(

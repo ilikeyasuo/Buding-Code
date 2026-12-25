@@ -7,7 +7,7 @@ import {
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectGitConfigInput, ProjectGitCredentialKind } from "@t3tools/contracts/git";
 import { ChevronDownIcon, ChevronRightIcon, LockIcon } from "lucide-react";
-import { T, Var, useGT } from "gt-react";
+import { T, Var, useGT, useMessages } from "gt-react";
 import { useId, useState } from "react";
 
 import { sandboxEnvironment } from "../../state/sandbox";
@@ -29,7 +29,6 @@ import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { useMessages } from "gt-react";
 
 export interface ProjectGitCloneDraft {
   readonly userName: string;
@@ -250,9 +249,7 @@ export interface ProjectGitConfigDialogProps {
 }
 
 export function ProjectGitConfigDialog(props: ProjectGitConfigDialogProps) {
-  const gt = useGT();
   const m = useMessages();
-  const idPrefix = useId();
   const canSet = useAtomValue(
     sandboxEnvironment.projectGitConfigSet.permissionAtom(props.environmentId),
   );
@@ -263,9 +260,61 @@ export function ProjectGitConfigDialog(props: ProjectGitConfigDialogProps) {
     }),
   );
   const status = statusResult._tag === "Success" ? statusResult.value : null;
-  const setConfig = useAtomCommand(sandboxEnvironment.projectGitConfigSet, {
+  const setConfigCmd = useAtomCommand(sandboxEnvironment.projectGitConfigSet, {
     reportFailure: false,
   });
+
+  const onSave: ProjectGitConfigSaveHandler = async (config) => {
+    const result = await setConfigCmd({
+      environmentId: props.environmentId,
+      input: {
+        projectId: props.projectId,
+        cwd: props.cwd,
+        config,
+      },
+    });
+    if (result._tag === "Failure") {
+      if (isAtomCommandInterrupted(result)) return { _tag: "Failure", error: null };
+      const err = squashAtomCommandFailure(result);
+      return { _tag: "Failure", error: thrownErrorMessage(err, m) ?? "" };
+    }
+    return { _tag: "Success" };
+  };
+
+  return (
+    <ProjectGitConfigDialogView
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      projectName={props.projectName}
+      status={status}
+      canSet={canSet}
+      onSave={onSave}
+    />
+  );
+}
+
+export type ProjectGitConfigSaveHandler = (
+  config: Exclude<ProjectGitConfigInput, undefined>,
+) => Promise<
+  { readonly _tag: "Success" } | { readonly _tag: "Failure"; readonly error: string | null }
+>;
+
+export function ProjectGitConfigDialogView(props: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly projectName: string;
+  readonly status: {
+    readonly userName: string | null;
+    readonly userEmail: string | null;
+    readonly credentialKind: ProjectGitCredentialKind;
+    readonly hasStoredCredential: boolean;
+  } | null;
+  readonly canSet: boolean;
+  readonly onSave: ProjectGitConfigSaveHandler;
+}) {
+  const gt = useGT();
+  const idPrefix = useId();
+  const { status, canSet } = props;
 
   const [userName, setUserName] = useState("");
   const [userEmail, setUserEmail] = useState("");
@@ -340,19 +389,12 @@ export function ProjectGitConfigDialog(props: ProjectGitConfigDialogProps) {
 
     setSaving(true);
     setError(null);
-    const result = await setConfig({
-      environmentId: props.environmentId,
-      input: {
-        projectId: props.projectId,
-        cwd: props.cwd,
-        config,
-      },
-    });
+    const result = await props.onSave(config);
     setSaving(false);
     if (result._tag === "Failure") {
-      if (isAtomCommandInterrupted(result)) return;
-      const err = squashAtomCommandFailure(result);
-      setError(thrownErrorMessage(err, m) ?? gt`Could not save Git settings.`);
+      if (result.error !== null) {
+        setError(result.error || gt`Could not save Git settings.`);
+      }
       return;
     }
     setUserName("");

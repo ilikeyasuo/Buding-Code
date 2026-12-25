@@ -3,7 +3,9 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
+  type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import type { AuthClientSession } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   SandboxAuthSyncStatus,
@@ -14,7 +16,6 @@ import type {
 } from "@t3tools/contracts/sandbox";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { formatBytes } from "@t3tools/shared/formatBytes";
-import * as Schema from "effect/Schema";
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -32,7 +33,8 @@ import { T, Var, useGT, useMessages } from "gt-react";
 import { useId, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { getLocalStorageItem, setLocalStorageItem } from "../../hooks/useLocalStorage";
+import { useClientSettings } from "../../hooks/useSettings";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { sandboxEnvironment } from "../../state/sandbox";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -60,35 +62,16 @@ import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { formatAccessTimestamp } from "./ConnectionsSettings.logic";
 import {
   SandboxCollaboratorDialog,
   SandboxCollaboratorDialogView,
   type SandboxCollaboratorActions,
   type SandboxCollaboratorPermissions,
 } from "./SandboxCollaboratorDialog";
-import type { AuthClientSession } from "@t3tools/contracts/auth";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
 import { useAccessEnvironment } from "./useAccessEnvironment";
-
-const SANDBOX_NOTES_STORAGE_PREFIX = "t3code.sandboxNotes:";
-
-function readSandboxNote(environmentId: EnvironmentId, sandboxId: SandboxId): string {
-  return (
-    getLocalStorageItem(
-      `${SANDBOX_NOTES_STORAGE_PREFIX}${environmentId}:${sandboxId}`,
-      Schema.String,
-    ) ?? ""
-  );
-}
-
-function writeSandboxNote(environmentId: EnvironmentId, sandboxId: SandboxId, note: string): void {
-  setLocalStorageItem(
-    `${SANDBOX_NOTES_STORAGE_PREFIX}${environmentId}:${sandboxId}`,
-    note,
-    Schema.String,
-  );
-}
 
 const STATUS_BADGE_VARIANT = {
   running: "success",
@@ -207,16 +190,19 @@ function SandboxSettingsPageConnected(props: {
   const resetCmd = useAtomCommand(sandboxEnvironment.resetWorkspaces, { reportFailure: false });
   const syncCmd = useAtomCommand(sandboxEnvironment.syncNow, { reportFailure: false });
 
+  const refreshHealth = () =>
+    appAtomRegistry.refresh(sandboxEnvironment.health({ environmentId, input: {} }));
+  const refreshList = () =>
+    appAtomRegistry.refresh(sandboxEnvironment.list({ environmentId, input: {} }));
+
   const runBoolean = async (
     errorTitle: string,
-    call: () => Promise<
-      { readonly _tag: "Success" } | { readonly _tag: "Failure"; readonly cause: unknown }
-    >,
+    call: () => Promise<AtomCommandResult<unknown, unknown>>,
   ) => {
     const result = await call();
     if (result._tag === "Failure") {
-      if (isAtomCommandInterrupted(result as never)) return false;
-      const err = squashAtomCommandFailure(result as never);
+      if (isAtomCommandInterrupted(result)) return false;
+      const err = squashAtomCommandFailure(result);
       toastManager.add(
         stackedThreadToast({
           type: "error",
@@ -226,6 +212,7 @@ function SandboxSettingsPageConnected(props: {
       );
       return false;
     }
+    refreshList();
     return true;
   };
 
@@ -241,7 +228,9 @@ function SandboxSettingsPageConnected(props: {
             description: thrownErrorMessage(err, m) ?? m("An error occurred."),
           }),
         );
+        return;
       }
+      refreshHealth();
     },
     create: async (input) => {
       const result = await createCmd({ environmentId, input });
@@ -250,6 +239,7 @@ function SandboxSettingsPageConnected(props: {
         const err = squashAtomCommandFailure(result);
         return { _tag: "Failure", error: thrownErrorMessage(err, m) ?? "" };
       }
+      refreshList();
       return { _tag: "Success", value: result.value };
     },
     rename: (sandboxId, name) =>
@@ -321,21 +311,18 @@ export function SandboxSettingsView(props: {
 }) {
   const gt = useGT();
   const createIdPrefix = useId();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { environmentId, health, sandboxes, permissions, actions } = props;
 
   const [rechecking, setRechecking] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createName, setCreateName] = useState("");
   const [createCustomUrl, setCreateCustomUrl] = useState("");
-  const [createNote, setCreateNote] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
   const [renamingId, setRenamingId] = useState<SandboxId | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
-  const [editingNoteId, setEditingNoteId] = useState<SandboxId | null>(null);
-  const [noteDraft, setNoteDraft] = useState("");
-  const [noteRevision, setNoteRevision] = useState(0);
   const [busySandboxId, setBusySandboxId] = useState<SandboxId | null>(null);
 
   const [collaboratorSandbox, setCollaboratorSandbox] = useState<SandboxSummary | null>(null);
@@ -381,13 +368,14 @@ export function SandboxSettingsView(props: {
     sandboxId: SandboxId,
     successTitle: string,
     call: () => Promise<boolean>,
-  ) => {
+  ): Promise<boolean> => {
     setBusySandboxId(sandboxId);
     const ok = await call();
     setBusySandboxId(null);
     if (ok) {
       toastManager.add(stackedThreadToast({ type: "success", title: successTitle }));
     }
+    return ok;
   };
 
   const handleRecheck = async () => {
@@ -411,31 +399,19 @@ export function SandboxSettingsView(props: {
       if (result.error !== null) setCreateError(result.error || gt`Could not create sandbox.`);
       return;
     }
-    const trimmedNote = createNote.trim();
-    if (trimmedNote.length > 0) {
-      writeSandboxNote(environmentId, result.value.id, trimmedNote);
-      setNoteRevision((value) => value + 1);
-    }
     setCreateOpen(false);
     setCreateName("");
     setCreateCustomUrl("");
-    setCreateNote("");
     toastManager.add(stackedThreadToast({ type: "success", title: gt`Sandbox created` }));
   };
 
   const handleSaveRename = async (sandboxId: SandboxId) => {
     const trimmed = renameDraft.trim();
     if (!permissions.canRename || trimmed.length === 0) return;
-    await runSandboxAction(sandboxId, gt`Sandbox renamed`, () =>
+    const ok = await runSandboxAction(sandboxId, gt`Sandbox renamed`, () =>
       actions.rename(sandboxId, trimmed),
     );
-    setRenamingId(null);
-  };
-
-  const handleSaveNote = (sandboxId: SandboxId) => {
-    writeSandboxNote(environmentId, sandboxId, noteDraft.trim());
-    setNoteRevision((value) => value + 1);
-    setEditingNoteId(null);
+    if (ok) setRenamingId(null);
   };
 
   const handleConfirmAction = async () => {
@@ -543,12 +519,10 @@ export function SandboxSettingsView(props: {
             </Button>
           </div>
         ) : (
-          <div className="flex flex-col gap-3" data-note-revision={noteRevision}>
+          <div className="flex flex-col gap-3">
             {sandboxes.map((sandbox) => {
               const isBusy = busySandboxId === sandbox.id;
               const isRenaming = renamingId === sandbox.id;
-              const isEditingNote = editingNoteId === sandbox.id;
-              const note = readSandboxNote(environmentId, sandbox.id);
               return (
                 <div
                   key={sandbox.id}
@@ -609,46 +583,28 @@ export function SandboxSettingsView(props: {
                         </div>
                       )}
 
-                      {isEditingNote ? (
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <Input
-                            aria-label={gt`Sandbox note`}
-                            value={noteDraft}
-                            placeholder={gt`Optional note`}
-                            onChange={(event) => setNoteDraft(event.currentTarget.value)}
-                          />
-                          <Button
-                            type="button"
-                            size="xs"
-                            onClick={() => handleSaveNote(sandbox.id)}
-                          >
-                            <T>Save note</T>
-                          </Button>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            onClick={() => setEditingNoteId(null)}
-                          >
-                            <T>Cancel</T>
-                          </Button>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-2 text-muted-foreground text-xs">
-                          <span>{note.length > 0 ? note : gt`No note`}</span>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            onClick={() => {
-                              setEditingNoteId(sandbox.id);
-                              setNoteDraft(note);
-                            }}
-                          >
-                            {note.length > 0 ? gt`Edit note` : gt`Add note`}
-                          </Button>
-                        </div>
-                      )}
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground text-xs">
+                        <span>
+                          <T>
+                            Auth synced:{" "}
+                            <Var>
+                              {sandbox.authSyncedAt
+                                ? formatAccessTimestamp(sandbox.authSyncedAt, timestampFormat)
+                                : gt`Never`}
+                            </Var>
+                          </T>
+                        </span>
+                        <span>
+                          <T>
+                            CLI synced:{" "}
+                            <Var>
+                              {sandbox.cliSyncedAt
+                                ? formatAccessTimestamp(sandbox.cliSyncedAt, timestampFormat)
+                                : gt`Never`}
+                            </Var>
+                          </T>
+                        </span>
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -859,17 +815,6 @@ export function SandboxSettingsView(props: {
                   value={createCustomUrl}
                   onChange={(event) => setCreateCustomUrl(event.currentTarget.value)}
                   placeholder="https://sandbox.example.com"
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor={`${createIdPrefix}-note`}>
-                  <T>Note (optional)</T>
-                </Label>
-                <Input
-                  id={`${createIdPrefix}-note`}
-                  value={createNote}
-                  onChange={(event) => setCreateNote(event.currentTarget.value)}
-                  placeholder={gt`Shared with design team`}
                 />
               </div>
               {createError ? (

@@ -4,11 +4,17 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   type AuthEnvironmentScope,
+  type AuthModelAllowlistEntry,
+  type AuthModelPolicy,
   type SessionGrantInput,
   sessionGrantsScope,
 } from "@t3tools/contracts/auth";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import type * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
@@ -112,82 +118,231 @@ export function findFirstAllowedFallbackModel(input: {
   return { isMissing: true, fallback: null };
 }
 
+export interface SandboxModelOption {
+  readonly key: string;
+  readonly providerKind: ProviderDriverKind;
+  readonly instanceId: ProviderInstanceId;
+  readonly slug: string;
+  readonly label: string;
+}
+
+export interface SandboxModelProviderInput {
+  readonly driver: ProviderDriverKind;
+  readonly instanceId: ProviderInstanceId;
+  readonly models: ReadonlyArray<{ readonly slug: string; readonly name: string }>;
+}
+
+export function deriveModelOptions(
+  providers: ReadonlyArray<SandboxModelProviderInput>,
+): readonly SandboxModelOption[] {
+  const antigravity = providers.filter((provider) => provider.driver === "antigravity");
+  const source = antigravity.length > 0 ? antigravity : providers;
+  const options: SandboxModelOption[] = [];
+  for (const provider of source) {
+    for (const model of provider.models) {
+      options.push({
+        key: `${provider.driver}\u0000${provider.instanceId}\u0000${model.slug}`,
+        providerKind: provider.driver,
+        instanceId: provider.instanceId,
+        slug: model.slug,
+        label: model.name || model.slug,
+      });
+    }
+  }
+  return options;
+}
+
+export function buildModelPolicyFromKeys(
+  selectedKeys: ReadonlySet<string>,
+  options: ReadonlyArray<SandboxModelOption>,
+): AuthModelPolicy {
+  const byProvider = new Map<
+    string,
+    { providerKind: ProviderDriverKind; instanceId: ProviderInstanceId; models: string[] }
+  >();
+  for (const option of options) {
+    if (!selectedKeys.has(option.key)) continue;
+    const groupKey = `${option.providerKind}\u0000${option.instanceId}`;
+    let group = byProvider.get(groupKey);
+    if (!group) {
+      group = {
+        providerKind: option.providerKind,
+        instanceId: option.instanceId,
+        models: [],
+      };
+      byProvider.set(groupKey, group);
+    }
+    group.models.push(option.slug);
+  }
+  const allowedModels: AuthModelAllowlistEntry[] = [...byProvider.values()].map((entry) => ({
+    providerKind: entry.providerKind,
+    instanceId: entry.instanceId,
+    models: entry.models,
+  }));
+  return { allowedModels };
+}
+
+export function keysFromModelPolicy(
+  policy: AuthModelPolicy | undefined,
+  options: ReadonlyArray<SandboxModelOption>,
+): Set<string> {
+  if (!policy) return new Set(options.map((option) => option.key));
+  const selected = new Set<string>();
+  for (const option of options) {
+    const matched = policy.allowedModels.some(
+      (entry) =>
+        entry.providerKind === option.providerKind &&
+        (entry.instanceId === undefined || entry.instanceId === option.instanceId) &&
+        entry.models.includes(option.slug),
+    );
+    if (matched) selected.add(option.key);
+  }
+  return selected;
+}
+
+export function countAllowedModels(policy: AuthModelPolicy | undefined): number | null {
+  if (!policy) return null;
+  return policy.allowedModels.reduce((sum, entry) => sum + entry.models.length, 0);
+}
+
 export function createSandboxEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
+  const health = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:sandbox:health",
+    tag: WS_METHODS.sandboxHealth,
+    staleTimeMs: 0,
+  });
+  const list = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:sandbox:list",
+    tag: WS_METHODS.sandboxList,
+    staleTimeMs: 0,
+  });
+  const listCollaboratorSessions = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:sandbox:list-collaborator-sessions",
+    tag: WS_METHODS.sandboxListCollaboratorSessions,
+    staleTimeMs: 0,
+  });
+  const projectGitConfigGet = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:git:project-config-get",
+    tag: WS_METHODS.projectGitConfigGet,
+    staleTimeMs: 0,
+  });
+
+  const refreshHealth = (
+    target: { readonly environmentId: Parameters<typeof health>[0]["environmentId"] },
+    registry: AtomRegistry.AtomRegistry,
+    exit: Exit.Exit<unknown, unknown>,
+  ) =>
+    Exit.isSuccess(exit)
+      ? Effect.sync(() => {
+          registry.refresh(health({ environmentId: target.environmentId, input: {} }));
+        })
+      : Effect.void;
+
+  const refreshList = (
+    target: { readonly environmentId: Parameters<typeof list>[0]["environmentId"] },
+    registry: AtomRegistry.AtomRegistry,
+    exit: Exit.Exit<unknown, unknown>,
+  ) =>
+    Exit.isSuccess(exit)
+      ? Effect.sync(() => {
+          registry.refresh(list({ environmentId: target.environmentId, input: {} }));
+        })
+      : Effect.void;
+
+  const refreshSessionsAndList = (
+    target: {
+      readonly environmentId: Parameters<typeof listCollaboratorSessions>[0]["environmentId"];
+      readonly input: {
+        readonly sandboxId: Parameters<typeof listCollaboratorSessions>[0]["input"]["sandboxId"];
+      };
+    },
+    registry: AtomRegistry.AtomRegistry,
+    exit: Exit.Exit<unknown, unknown>,
+  ) =>
+    Exit.isSuccess(exit)
+      ? Effect.sync(() => {
+          registry.refresh(
+            listCollaboratorSessions({
+              environmentId: target.environmentId,
+              input: { sandboxId: target.input.sandboxId },
+            }),
+          );
+          registry.refresh(list({ environmentId: target.environmentId, input: {} }));
+        })
+      : Effect.void;
+
   return {
-    health: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:sandbox:health",
-      tag: WS_METHODS.sandboxHealth,
-      staleTimeMs: 0,
-    }),
+    health,
     checkHealth: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:check-health",
       tag: WS_METHODS.sandboxHealth,
+      onSettled: refreshHealth,
     }),
-    list: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:sandbox:list",
-      tag: WS_METHODS.sandboxList,
-      staleTimeMs: 0,
-    }),
+    list,
     create: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:create",
       tag: WS_METHODS.sandboxCreate,
+      onSettled: refreshList,
     }),
     rename: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:rename",
       tag: WS_METHODS.sandboxRename,
+      onSettled: refreshList,
     }),
     start: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:start",
       tag: WS_METHODS.sandboxStart,
+      onSettled: refreshList,
     }),
     stop: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:stop",
       tag: WS_METHODS.sandboxStop,
+      onSettled: refreshList,
     }),
     restart: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:restart",
       tag: WS_METHODS.sandboxRestart,
+      onSettled: refreshList,
     }),
     recreate: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:recreate",
       tag: WS_METHODS.sandboxRecreate,
+      onSettled: refreshList,
     }),
     delete: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:delete",
       tag: WS_METHODS.sandboxDelete,
+      onSettled: refreshList,
     }),
     resetWorkspaces: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:reset-workspaces",
       tag: WS_METHODS.sandboxResetWorkspaces,
+      onSettled: refreshList,
     }),
     syncNow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:sync-now",
       tag: WS_METHODS.sandboxSyncNow,
+      onSettled: refreshList,
     }),
     createCollaboratorGrant: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:create-collaborator-grant",
       tag: WS_METHODS.sandboxCreateCollaboratorGrant,
+      onSettled: refreshSessionsAndList,
     }),
-    listCollaboratorSessions: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:sandbox:list-collaborator-sessions",
-      tag: WS_METHODS.sandboxListCollaboratorSessions,
-      staleTimeMs: 0,
-    }),
+    listCollaboratorSessions,
     updateCollaboratorModelPolicy: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:update-collaborator-model-policy",
       tag: WS_METHODS.sandboxUpdateCollaboratorModelPolicy,
+      onSettled: refreshSessionsAndList,
     }),
     revokeCollaboratorSession: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandbox:revoke-collaborator-session",
       tag: WS_METHODS.sandboxRevokeCollaboratorSession,
+      onSettled: refreshSessionsAndList,
     }),
-    projectGitConfigGet: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:git:project-config-get",
-      tag: WS_METHODS.projectGitConfigGet,
-      staleTimeMs: 0,
-    }),
+    projectGitConfigGet,
     getProjectGitConfig: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:git:project-config-get-command",
       tag: WS_METHODS.projectGitConfigGet,
@@ -195,6 +350,17 @@ export function createSandboxEnvironmentAtoms<R, E>(
     projectGitConfigSet: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:git:project-config-set",
       tag: WS_METHODS.projectGitConfigSet,
+      onSettled: ({ environmentId, input }, registry, exit) =>
+        Exit.isSuccess(exit)
+          ? Effect.sync(() => {
+              registry.refresh(
+                projectGitConfigGet({
+                  environmentId,
+                  input: { projectId: input.projectId, cwd: input.cwd },
+                }),
+              );
+            })
+          : Effect.void,
     }),
     authSessionUpdateModelPolicy: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:auth:session-update-model-policy",

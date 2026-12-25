@@ -90,6 +90,7 @@ import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollR
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { usePendingThreadOrder } from "../../state/thread-order";
+import { useSharedRestrictedEnvironmentIds } from "../../state/session";
 import { relayEnvironmentDiscovery } from "../../state/relay";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import { threadRowPermissionsAtom } from "../../state/thread-row-permissions-atom";
@@ -443,6 +444,15 @@ export function HomeScreen(props: HomeScreenProps) {
     [projects, projectScopes],
   );
   const environmentLabelsById = useSavedEnvironmentLabels();
+  const sharedEnvironmentIds = useSharedRestrictedEnvironmentIds(
+    useMemo(() => [...environmentLabelsById.keys()], [environmentLabelsById]),
+  );
+  const sharedBadgeText = gt({ context: "shared sandbox environment badge" })`Shared`;
+  const formatEnvironmentLabel = (environmentId: EnvironmentId) => {
+    const label = environmentLabelsById.get(environmentId);
+    if (label === undefined) return null;
+    return sharedEnvironmentIds.has(environmentId) ? `${label} · ${sharedBadgeText}` : label;
+  };
   const {
     search: threadSearch,
     searchMatches: threadSearchMatchByKey,
@@ -714,8 +724,9 @@ export function HomeScreen(props: HomeScreenProps) {
           projectDisplayName={projectDisplayNameByKey.get(pendingScopeKey) ?? null}
           projectIconFallbacks={projectIconFallbacksByKey.get(pendingScopeKey)}
           environmentLabel={
+            sharedEnvironmentIds.has(item.pendingTask.environmentId) ||
             environmentLabelsById.size > 1
-              ? (environmentLabelsById.get(item.pendingTask.environmentId) ?? null)
+              ? formatEnvironmentLabel(item.pendingTask.environmentId)
               : null
           }
           environmentMachine={machineByEnvironmentId.get(item.pendingTask.environmentId)}
@@ -855,8 +866,8 @@ export function HomeScreen(props: HomeScreenProps) {
         providerInstance={resolveProviderInstance(thread)}
         providers={providersByEnvironmentId.get(thread.environmentId)}
         environmentLabel={
-          environmentLabelsById.size > 1
-            ? (environmentLabelsById.get(thread.environmentId) ?? null)
+          sharedEnvironmentIds.has(thread.environmentId) || environmentLabelsById.size > 1
+            ? formatEnvironmentLabel(thread.environmentId)
             : null
         }
         environmentMachine={machineByEnvironmentId.get(thread.environmentId)}
@@ -1038,7 +1049,11 @@ export function HomeScreen(props: HomeScreenProps) {
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
-          environments={props.environments}
+          environments={props.environments.map((environment) =>
+            sharedEnvironmentIds.has(environment.environmentId)
+              ? { ...environment, label: `${environment.label} · ${sharedBadgeText}` }
+              : environment,
+          )}
           projects={pickableProjectGroups(
             sortHomeProjectScopes({
               scopes: projectScopes,

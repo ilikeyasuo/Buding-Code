@@ -2373,7 +2373,7 @@ function RemovedModelBanner(props: {
   const composerSettings = useAtomValue(composerSettingsAtom(props.threadRef));
   const session = AsyncResult.getOrElse(sessionResult, () => null);
   const isPolicyScoped = isSharedRestrictedSession(session) || session?.modelPolicy !== undefined;
-  if (!isPolicyScoped || !props.providers) return null;
+  if (!isPolicyScoped || !props.providers || props.providers.length === 0) return null;
 
   const activeSelection = composerSettings.modelSelection ?? props.threadModelSelection;
   const resolution = findFirstAllowedFallbackModel({

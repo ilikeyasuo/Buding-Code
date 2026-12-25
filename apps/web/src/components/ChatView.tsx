@@ -3222,7 +3222,14 @@ export default function ChatView(props: ChatViewProps) {
   const removedModelBannerItems: ComposerBannerStackItem[] = (() => {
     const session = environmentSessionState.data;
     const isPolicyScoped = isSharedRestrictedSession(session) || session?.modelPolicy !== undefined;
-    if (!isPolicyScoped || !activeModelSelectionForCheck) return [];
+    if (
+      !isPolicyScoped ||
+      !activeModelSelectionForCheck ||
+      serverConfig === null ||
+      providerStatuses.length === 0
+    ) {
+      return [];
+    }
     const resolution = findFirstAllowedFallbackModel({
       currentSelection: activeModelSelectionForCheck,
       providers: providerStatuses,

@@ -1,17 +1,18 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  buildModelPolicyFromKeys,
+  countAllowedModels,
+  deriveModelOptions,
+  keysFromModelPolicy,
+} from "@t3tools/client-runtime/sandbox";
 import { mergeSharedLinkUsage } from "@t3tools/client-runtime/usage/shared-link-usage";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type {
-  AuthClientSession,
-  AuthModelAllowlistEntry,
-  AuthModelPolicy,
-} from "@t3tools/contracts/auth";
+import type { AuthClientSession, AuthModelPolicy } from "@t3tools/contracts/auth";
 import type { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
   SandboxCollaboratorGrantInput,
   SandboxCollaboratorGrantResult,
@@ -25,6 +26,7 @@ import { T, Var, useGT, useMessages } from "gt-react";
 import { useId, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useUsage } from "../../state/usage";
 import { sandboxEnvironment } from "../../state/sandbox";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -46,14 +48,6 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
-interface ModelOption {
-  readonly key: string;
-  readonly providerKind: ProviderDriverKind;
-  readonly instanceId: ProviderInstanceId;
-  readonly slug: string;
-  readonly label: string;
-}
-
 const EXPIRY_OPTIONS = [
   { value: "4", hours: 4 },
   { value: "24", hours: 24 },
@@ -72,75 +66,8 @@ function buildUsageQueryWindow() {
   };
 }
 
-function deriveModelOptions(providers: ReadonlyArray<ServerProvider>): readonly ModelOption[] {
-  const antigravity = providers.filter((provider) => provider.driver === "antigravity");
-  const source = antigravity.length > 0 ? antigravity : providers;
-  const options: ModelOption[] = [];
-  for (const provider of source) {
-    for (const model of provider.models) {
-      options.push({
-        key: `${provider.driver}\u0000${provider.instanceId}\u0000${model.slug}`,
-        providerKind: provider.driver,
-        instanceId: provider.instanceId,
-        slug: model.slug,
-        label: model.name || model.slug,
-      });
-    }
-  }
-  return options;
-}
-
-function buildModelPolicyFromKeys(
-  selectedKeys: ReadonlySet<string>,
-  options: ReadonlyArray<ModelOption>,
-): AuthModelPolicy {
-  const byProvider = new Map<
-    string,
-    { providerKind: ProviderDriverKind; instanceId: ProviderInstanceId; models: string[] }
-  >();
-  for (const option of options) {
-    if (!selectedKeys.has(option.key)) continue;
-    const groupKey = `${option.providerKind}\u0000${option.instanceId}`;
-    let group = byProvider.get(groupKey);
-    if (!group) {
-      group = {
-        providerKind: option.providerKind,
-        instanceId: option.instanceId,
-        models: [],
-      };
-      byProvider.set(groupKey, group);
-    }
-    group.models.push(option.slug);
-  }
-  const allowedModels: AuthModelAllowlistEntry[] = [...byProvider.values()].map((entry) => ({
-    providerKind: entry.providerKind,
-    instanceId: entry.instanceId,
-    models: entry.models,
-  }));
-  return { allowedModels };
-}
-
-function keysFromModelPolicy(
-  policy: AuthModelPolicy | undefined,
-  options: ReadonlyArray<ModelOption>,
-): Set<string> {
-  if (!policy) return new Set(options.map((option) => option.key));
-  const selected = new Set<string>();
-  for (const option of options) {
-    const matched = policy.allowedModels.some(
-      (entry) =>
-        entry.providerKind === option.providerKind &&
-        (entry.instanceId === undefined || entry.instanceId === option.instanceId) &&
-        entry.models.includes(option.slug),
-    );
-    if (matched) selected.add(option.key);
-  }
-  return selected;
-}
-
-function countAllowedModels(policy: AuthModelPolicy | undefined): number | null {
-  if (!policy) return null;
-  return policy.allowedModels.reduce((sum, entry) => sum + entry.models.length, 0);
+function modelCheckboxId(prefix: string, scope: string, key: string): string {
+  return `${prefix}-${scope}-${encodeURIComponent(key)}`;
 }
 
 function formatSessionDevice(
@@ -202,14 +129,22 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
   const sessions: readonly AuthClientSession[] =
     sessionsResult._tag === "Success" ? sessionsResult.value : [];
 
-  const usage = useUsage(buildUsageQueryWindow());
+  const [usageWindow] = useState(buildUsageQueryWindow);
+  const [selectedEnvironmentIds] = useState<ReadonlySet<EnvironmentId>>(
+    () => new Set([props.environmentId]),
+  );
+  const usage = useUsage(usageWindow, selectedEnvironmentIds);
   const sharedUsageByLink = new Map(
     mergeSharedLinkUsage(
-      usage.selectedEnvironments.map((env) => ({
-        environmentId: env.environmentId,
-        summary: env.summary,
-      })),
-    ).map((entry) => [entry.pairingLinkId, entry.totalTokens] as const),
+      usage.selectedEnvironments
+        .filter((env) => env.environmentId === props.environmentId)
+        .map((env) => ({
+          environmentId: env.environmentId,
+          summary: env.summary,
+        })),
+    )
+      .filter((entry) => entry.sandboxId === undefined || entry.sandboxId === props.sandbox.id)
+      .map((entry) => [entry.pairingLinkId, entry.totalTokens] as const),
   );
 
   const createGrantCmd = useAtomCommand(sandboxEnvironment.createCollaboratorGrant, {
@@ -222,6 +157,18 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
     reportFailure: false,
   });
 
+  const refreshCollaboratorState = () => {
+    appAtomRegistry.refresh(
+      sandboxEnvironment.listCollaboratorSessions({
+        environmentId: props.environmentId,
+        input: { sandboxId: props.sandbox.id },
+      }),
+    );
+    appAtomRegistry.refresh(
+      sandboxEnvironment.list({ environmentId: props.environmentId, input: {} }),
+    );
+  };
+
   const actions: SandboxCollaboratorActions = {
     createGrant: async (input) => {
       const result = await createGrantCmd({ environmentId: props.environmentId, input });
@@ -230,6 +177,7 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
         const err = squashAtomCommandFailure(result);
         return { _tag: "Failure", error: thrownErrorMessage(err, m) ?? "" };
       }
+      refreshCollaboratorState();
       return { _tag: "Success", value: result.value };
     },
     updateModelPolicy: async ({ sessionId, modelPolicy }) => {
@@ -249,6 +197,7 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
         );
         return false;
       }
+      refreshCollaboratorState();
       return true;
     },
     revokeSession: async (sessionId) => {
@@ -268,6 +217,7 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
         );
         return false;
       }
+      refreshCollaboratorState();
       return true;
     },
   };
@@ -304,9 +254,12 @@ export function SandboxCollaboratorDialogView(props: {
   const [label, setLabel] = useState("");
   const [expiryValue, setExpiryValue] = useState("24");
   const [includeTerminal, setIncludeTerminal] = useState(false);
-  const [selectedModelKeys, setSelectedModelKeys] = useState<Set<string>>(
-    () => new Set(modelOptions.map((option) => option.key)),
+  // Keep null until the user edits so late-loading provider models default to all selected.
+  const [selectedModelKeysOverride, setSelectedModelKeysOverride] = useState<Set<string> | null>(
+    null,
   );
+  const selectedModelKeys =
+    selectedModelKeysOverride ?? new Set(modelOptions.map((option) => option.key));
   const [creating, setCreating] = useState(false);
   const [createdGrant, setCreatedGrant] = useState<SandboxCollaboratorGrantResult | null>(null);
   const [editingSessionId, setEditingSessionId] = useState<AuthSessionId | null>(null);
@@ -330,7 +283,7 @@ export function SandboxCollaboratorDialogView(props: {
   };
 
   const handleCreateGrant = async () => {
-    if (!canCreateGrant || creating) return;
+    if (!canCreateGrant || creating || selectedModelKeys.size === 0) return;
     setCreating(true);
     setFormError(null);
     const trimmedLabel = label.trim();
@@ -365,7 +318,7 @@ export function SandboxCollaboratorDialogView(props: {
   };
 
   const handleSaveSessionPolicy = async (sessionId: AuthSessionId) => {
-    if (!canUpdatePolicy || busySessionId !== null) return;
+    if (!canUpdatePolicy || busySessionId !== null || editingKeys.size === 0) return;
     setBusySessionId(sessionId);
     const ok = await props.actions.updateModelPolicy({
       sessionId,
@@ -472,7 +425,9 @@ export function SandboxCollaboratorDialogView(props: {
                         variant="ghost"
                         disabled={!canCreateGrant}
                         onClick={() =>
-                          setSelectedModelKeys(new Set(modelOptions.map((option) => option.key)))
+                          setSelectedModelKeysOverride(
+                            new Set(modelOptions.map((option) => option.key)),
+                          )
                         }
                       >
                         <T>All</T>
@@ -482,7 +437,7 @@ export function SandboxCollaboratorDialogView(props: {
                         size="xs"
                         variant="ghost"
                         disabled={!canCreateGrant}
-                        onClick={() => setSelectedModelKeys(new Set())}
+                        onClick={() => setSelectedModelKeysOverride(new Set())}
                       >
                         <T>None</T>
                       </Button>
@@ -497,7 +452,7 @@ export function SandboxCollaboratorDialogView(props: {
                   <div className="grid max-h-40 gap-2 overflow-y-auto rounded-md border p-2.5 sm:grid-cols-2">
                     {modelOptions.map((option) => {
                       const checked = selectedModelKeys.has(option.key);
-                      const checkboxId = `${idPrefix}-model-${option.slug}`;
+                      const checkboxId = modelCheckboxId(idPrefix, "create", option.key);
                       return (
                         <label
                           key={option.key}
@@ -509,8 +464,12 @@ export function SandboxCollaboratorDialogView(props: {
                             checked={checked}
                             disabled={!canCreateGrant}
                             onCheckedChange={(value) =>
-                              setSelectedModelKeys((current) =>
-                                toggleModelKey(current, option.key, Boolean(value)),
+                              setSelectedModelKeysOverride((current) =>
+                                toggleModelKey(
+                                  current ?? new Set(modelOptions.map((item) => item.key)),
+                                  option.key,
+                                  Boolean(value),
+                                ),
                               )
                             }
                           />
@@ -520,6 +479,11 @@ export function SandboxCollaboratorDialogView(props: {
                     })}
                   </div>
                 )}
+                {modelOptions.length > 0 && selectedModelKeys.size === 0 ? (
+                  <p role="alert" className="text-warning-foreground text-xs">
+                    <T>Select at least one model to avoid denying all models.</T>
+                  </p>
+                ) : null}
               </div>
 
               <label
@@ -551,7 +515,7 @@ export function SandboxCollaboratorDialogView(props: {
               <div className="flex justify-end">
                 <Button
                   type="button"
-                  disabled={!canCreateGrant || creating}
+                  disabled={!canCreateGrant || creating || selectedModelKeys.size === 0}
                   onClick={() => void handleCreateGrant()}
                 >
                   <Link2Icon />
@@ -659,7 +623,11 @@ export function SandboxCollaboratorDialogView(props: {
                             <div className="grid max-h-36 gap-2 overflow-y-auto sm:grid-cols-2">
                               {modelOptions.map((option) => {
                                 const checked = editingKeys.has(option.key);
-                                const editId = `${idPrefix}-edit-${session.sessionId}-${option.slug}`;
+                                const editId = modelCheckboxId(
+                                  idPrefix,
+                                  `edit-${session.sessionId}`,
+                                  option.key,
+                                );
                                 return (
                                   <label
                                     key={option.key}
@@ -680,6 +648,11 @@ export function SandboxCollaboratorDialogView(props: {
                                 );
                               })}
                             </div>
+                            {modelOptions.length > 0 && editingKeys.size === 0 ? (
+                              <p role="alert" className="text-warning-foreground text-xs">
+                                <T>Select at least one model to avoid denying all models.</T>
+                              </p>
+                            ) : null}
                             <div className="flex justify-end gap-2">
                               <Button
                                 type="button"
@@ -692,7 +665,7 @@ export function SandboxCollaboratorDialogView(props: {
                               <Button
                                 type="button"
                                 size="xs"
-                                disabled={!canUpdatePolicy || isBusy}
+                                disabled={!canUpdatePolicy || isBusy || editingKeys.size === 0}
                                 onClick={() => void handleSaveSessionPolicy(session.sessionId)}
                               >
                                 <T>Save models</T>

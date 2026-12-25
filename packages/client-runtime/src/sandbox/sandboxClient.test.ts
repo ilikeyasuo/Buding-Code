@@ -11,10 +11,15 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildModelPolicyFromKeys,
+  countAllowedModels,
+  deriveModelOptions,
   findFirstAllowedFallbackModel,
   isSharedRestrictedEnvironment,
   isSharedRestrictedSession,
+  keysFromModelPolicy,
 } from "./sandboxClient.ts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 function makeSession(overrides: Partial<AuthSessionState>): AuthSessionState {
   return {
@@ -175,5 +180,41 @@ describe("findFirstAllowedFallbackModel", () => {
       isMissing: true,
       fallback: null,
     });
+  });
+});
+
+describe("sandbox model policy helpers", () => {
+  const providerList = [
+    {
+      driver: ProviderDriverKind.make("antigravity"),
+      instanceId: ProviderInstanceId.make("ag-1"),
+      models: [
+        { slug: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+        { slug: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
+      ],
+    },
+    {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      instanceId: ProviderInstanceId.make("cl-1"),
+      models: [{ slug: "claude-sonnet-4", name: "Claude Sonnet 4" }],
+    },
+  ];
+
+  it("prefers Antigravity models when present and round-trips policies", () => {
+    const options = deriveModelOptions(providerList);
+    expect(options.map((option) => option.slug)).toEqual(["gemini-2.5-pro", "gemini-2.5-flash"]);
+    const policy = buildModelPolicyFromKeys(new Set([options[0]!.key]), options);
+    expect(policy).toEqual({
+      allowedModels: [
+        {
+          providerKind: ProviderDriverKind.make("antigravity"),
+          instanceId: ProviderInstanceId.make("ag-1"),
+          models: ["gemini-2.5-pro"],
+        },
+      ],
+    });
+    expect([...keysFromModelPolicy(policy, options)]).toEqual([options[0]!.key]);
+    expect(countAllowedModels(policy)).toBe(1);
+    expect(countAllowedModels(undefined)).toBeNull();
   });
 });

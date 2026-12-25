@@ -705,6 +705,19 @@ function OpenCommandPaletteDialog(props: {
   const [cloneGitDraft, setCloneGitDraft] = useState<ProjectGitCloneDraft>(
     EMPTY_PROJECT_GIT_CLONE_DRAFT,
   );
+  const updateAddProjectCloneFlow = (next: AddProjectCloneFlow | null) => {
+    setAddProjectCloneFlow((current) => {
+      const sameConfirmTarget =
+        next?.step === "confirm" &&
+        current?.step === "confirm" &&
+        current.environmentId === next.environmentId &&
+        current.remoteUrl === next.remoteUrl;
+      if (!sameConfirmTarget) {
+        setCloneGitDraft(EMPTY_PROJECT_GIT_CLONE_DRAFT);
+      }
+      return next;
+    });
+  };
   const [newProjectFlow, setNewProjectFlow] = useState<{
     readonly environmentId: EnvironmentId;
     readonly sourcesEnvironmentId: EnvironmentId | null;
@@ -1255,7 +1268,7 @@ function OpenCommandPaletteDialog(props: {
     setPendingBrowseItemValue(null);
     cloneLookupGeneration.current += 1;
     setIsRemoteProjectLookingUp(false);
-    setAddProjectCloneFlow(null);
+    updateAddProjectCloneFlow(null);
     setNewProjectFlow(null);
     if (viewStack.length <= 1) {
       setAddProjectEnvironmentId(null);
@@ -1328,7 +1341,7 @@ function OpenCommandPaletteDialog(props: {
           : Promise.resolve(),
       () => {
         setAddProjectEnvironmentId(environmentId);
-        setAddProjectCloneFlow(null);
+        updateAddProjectCloneFlow(null);
         pushPaletteView(view);
       },
     );
@@ -1339,7 +1352,7 @@ function OpenCommandPaletteDialog(props: {
     source: AddProjectRemoteSource,
   ): void => {
     setAddProjectEnvironmentId(environmentId);
-    setAddProjectCloneFlow({ step: "repository", environmentId, source });
+    updateAddProjectCloneFlow({ step: "repository", environmentId, source });
     pushPaletteView({
       addonIcon: remoteProjectSourceIcon(source, ADDON_ICON_CLASS),
       groups: [],
@@ -1360,7 +1373,7 @@ function OpenCommandPaletteDialog(props: {
     sourcesEnvironmentId: EnvironmentId | null,
   ): void => {
     setAddProjectEnvironmentId(environmentId);
-    setAddProjectCloneFlow(null);
+    updateAddProjectCloneFlow(null);
     setNewProjectFlow({ environmentId, sourcesEnvironmentId });
     setNewProjectPublishes(false);
     setNewProjectPublishKind(null);
@@ -2754,7 +2767,7 @@ function OpenCommandPaletteDialog(props: {
           addProjectCloneFlow.environmentId,
           remoteUrl,
         );
-        setAddProjectCloneFlow({
+        updateAddProjectCloneFlow({
           step: "confirm",
           environmentId: addProjectCloneFlow.environmentId,
           source: addProjectCloneFlow.source,
@@ -2798,7 +2811,7 @@ function OpenCommandPaletteDialog(props: {
         remoteUrl,
         repository.nameWithOwner,
       );
-      setAddProjectCloneFlow({
+      updateAddProjectCloneFlow({
         step: "confirm",
         environmentId: addProjectCloneFlow.environmentId,
         source: addProjectCloneFlow.source,

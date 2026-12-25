@@ -4330,10 +4330,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         for (const folder of projectFolders) {
                           const folderRow = sidebarFolderRowId(folder.group.projectKey);
                           const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
-                          const folderEnvId = folder.group.memberProjectRefs[0]?.environmentId;
+                          const memberRefs = folder.group.memberProjectRefs;
+                          const allShared =
+                            memberRefs.length > 0 &&
+                            memberRefs.every((ref) =>
+                              sharedRestrictedEnvironmentIds.has(ref.environmentId),
+                            );
+                          const folderEnvId = allShared ? memberRefs[0]?.environmentId : undefined;
                           const targetList =
-                            folderEnvId !== undefined &&
-                            sharedRestrictedEnvironmentIds.has(folderEnvId)
+                            folderEnvId !== undefined
                               ? (node: ReactNode) => addSharedRow(folderEnvId, node)
                               : (node: ReactNode) => items.push(node);
                           targetList(
@@ -4351,7 +4356,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             />,
                           );
                           for (const thread of folder.threads) {
-                            targetList(renderThreadRow(thread, "active", folderRow));
+                            if (
+                              !allShared &&
+                              sharedRestrictedEnvironmentIds.has(thread.environmentId)
+                            ) {
+                              addSharedRow(
+                                thread.environmentId,
+                                renderThreadRow(thread, "active", folderRow),
+                              );
+                            } else {
+                              targetList(renderThreadRow(thread, "active", folderRow));
+                            }
                           }
                           if (showMore || folder.canShowLess) {
                             targetList(
@@ -4498,6 +4513,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           break;
                       }
                     }
+                    for (const sharedEnvId of sharedRestrictedEnvironmentIds) {
+                      if (
+                        !excludedEnvironmentIds.has(sharedEnvId) &&
+                        !sharedRowsByEnv.has(sharedEnvId)
+                      ) {
+                        sharedRowsByEnv.set(sharedEnvId, []);
+                      }
+                    }
                     if (sharedRowsByEnv.size > 0) {
                       items.push(
                         <li
@@ -4511,12 +4534,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           <ul className="flex flex-col gap-0.5">
                             {[...sharedRowsByEnv.entries()].map(([sharedEnvId, rows]) => (
                               <li key={sharedEnvId} className="list-none">
-                                <div className="flex items-center gap-1.5 px-2 py-1">
+                                <div className="flex items-center justify-between gap-1.5 px-2 py-1">
                                   <Badge variant="info" size="sm">
                                     {environmentLabelById.get(sharedEnvId) ?? sharedEnvId}
                                   </Badge>
+                                  {rows.length === 0 ? (
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="ghost"
+                                      onClick={openAddProjectCommandPalette}
+                                    >
+                                      <T>New project</T>
+                                    </Button>
+                                  ) : null}
                                 </div>
-                                <ul className="flex flex-col">{rows}</ul>
+                                {rows.length > 0 ? (
+                                  <ul className="flex flex-col">{rows}</ul>
+                                ) : (
+                                  <p className="px-2 pb-1 text-sidebar-muted-foreground text-xs">
+                                    <T>No threads yet.</T>
+                                  </p>
+                                )}
                               </li>
                             ))}
                           </ul>

@@ -101,6 +101,7 @@ import {
 } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { useSharedRestrictedEnvironmentIds } from "../../state/server.ts";
 import { useIsFocused } from "../../lib/screenState.ts";
 import {
   useAtomValueWhileVisible,
@@ -749,6 +750,22 @@ function ChatsContent() {
     [],
   );
   const machineByEnvironmentId = listEnvironments.machineByEnvironmentId;
+  const labelByEnvironmentId = useMemo(
+    () => new Map(environments.map((entry) => [entry.environmentId, entry.environmentLabel])),
+    [environments],
+  );
+  const sharedEnvironmentIds = useSharedRestrictedEnvironmentIds(
+    useMemo(() => environments.map((entry) => entry.environmentId), [environments]),
+  );
+  const sharedBadgeText = m(msg({ context: "shared sandbox environment badge" })`Shared`);
+  const formatEnvironmentLabel = useCallback(
+    (environmentId: EnvironmentId) => {
+      const label = labelByEnvironmentId.get(environmentId);
+      if (label === undefined) return null;
+      return sharedEnvironmentIds.has(environmentId) ? `${label} · ${sharedBadgeText}` : label;
+    },
+    [labelByEnvironmentId, sharedBadgeText, sharedEnvironmentIds],
+  );
   const { chipGroups, chipsKey } = useMemo(() => {
     const chipGroups = [
       filterGroup(
@@ -757,7 +774,9 @@ function ChatsContent() {
           { value: "all" as const, label: m(msg("All environments")) },
           ...filterEnvironments.map((environment) => ({
             value: environment.environmentId,
-            label: environment.environmentLabel,
+            label: sharedEnvironmentIds.has(environment.environmentId)
+              ? `${environment.environmentLabel} · ${sharedBadgeText}`
+              : environment.environmentLabel,
             systemImage:
               ENVIRONMENT_MACHINE_SYMBOLS[
                 machineByEnvironmentId.get(environment.environmentId) ?? "server"
@@ -786,6 +805,8 @@ function ChatsContent() {
     projectFilter,
     projectOptions,
     saveFilters,
+    sharedBadgeText,
+    sharedEnvironmentIds,
   ]);
   const listChips: ReadonlyArray<FilterGroup | ChipButton> = chipGroups;
 
@@ -795,10 +816,6 @@ function ChatsContent() {
       : connectedEnvironments.some((environment) => environment.environmentId === environmentFilter)
         ? [environmentFilter]
         : [];
-  const labelByEnvironmentId = useMemo(
-    () => new Map(environments.map((entry) => [entry.environmentId, entry.environmentLabel])),
-    [environments],
-  );
   const projectByKey = useMemo(
     () => new Map(projects.map((project) => [`${project.environmentId}:${project.id}`, project])),
     [projects],
@@ -1250,7 +1267,9 @@ function ChatsContent() {
         operateDenied: operate?.denied ?? false,
         // Only rows from several environments name theirs.
         environmentLabel:
-          environmentCount > 1 ? (labelByEnvironmentId.get(environmentId) ?? null) : null,
+          sharedEnvironmentIds.has(environmentId) || environmentCount > 1
+            ? formatEnvironmentLabel(environmentId)
+            : null,
         machine: listEnvironments.machineByEnvironmentId.get(environmentId),
         providers: listEnvironments.providersByEnvironmentId.get(environmentId),
         providerInstance: resolveProviderInstance(thread),
@@ -1286,7 +1305,8 @@ function ChatsContent() {
       projectIconFallbacksByKey,
       operateScopes,
       environmentCount,
-      labelByEnvironmentId,
+      formatEnvironmentLabel,
+      sharedEnvironmentIds,
       listEnvironments,
       resolveProviderInstance,
       settlementEnvironmentIds,
@@ -1517,7 +1537,9 @@ function ChatsContent() {
             task: entry.pendingTask,
             showDivider: entry.showPendingDivider,
             environmentLabel:
-              environmentCount > 1 ? (labelByEnvironmentId.get(environmentId) ?? null) : null,
+              sharedEnvironmentIds.has(environmentId) || environmentCount > 1
+                ? formatEnvironmentLabel(environmentId)
+                : null,
             machine: machineByEnvironmentId.get(environmentId),
             sidebarPane: inSidebar,
             projectIconFallbacks: projectIconFallbacksByKey.get(
@@ -1639,7 +1661,8 @@ function ChatsContent() {
     items,
     jumpHintByKey,
     contextFor,
-    labelByEnvironmentId,
+    formatEnvironmentLabel,
+    sharedEnvironmentIds,
     machineByEnvironmentId,
     projectIconFallbacksByKey,
     operateScopes,
