@@ -177,6 +177,22 @@ const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscoveredEnviron
           const generation = current.relayGeneration;
           if (!current.listed || generation === undefined) return;
           const saved = yield* SubscriptionRef.get(registry.entries);
+          const removeAutoAdoptedSandbox = Effect.fnUntraced(function* (environmentId: string) {
+            const existing = saved.get(environmentId as never);
+            if (existing !== undefined && hasRelayRoute(existing)) {
+              const independentRoutes = connectionRoutes(existing).filter(
+                (route) => !isRelayLearnedRoute(route),
+              );
+              if (independentRoutes.length <= 1) {
+                yield* registry.remove(existing.target.environmentId).pipe(Effect.ignore);
+              }
+            }
+          });
+          if (current.sharedSandboxIds !== undefined) {
+            for (const environmentId of current.sharedSandboxIds) {
+              yield* removeAutoAdoptedSandbox(environmentId);
+            }
+          }
           for (const { environment, availability, status } of current.environments.values()) {
             const environmentId = environment.environmentId;
             // A machine saved over another route gets no T3 Connect route. An incompatible host
@@ -192,15 +208,7 @@ const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscoveredEnviron
             ) {
               // Hosted shared sandboxes are only joined explicitly via their pairing link;
               // never auto-adopt them onto the host owner's own sidebar or notification stream.
-              const existing = saved.get(environmentId);
-              if (existing !== undefined && hasRelayRoute(existing)) {
-                const independentRoutes = connectionRoutes(existing).filter(
-                  (route) => !isRelayLearnedRoute(route),
-                );
-                if (independentRoutes.length <= 1) {
-                  yield* registry.remove(environmentId).pipe(Effect.ignore);
-                }
-              }
+              yield* removeAutoAdoptedSandbox(environmentId);
               continue;
             }
             if (

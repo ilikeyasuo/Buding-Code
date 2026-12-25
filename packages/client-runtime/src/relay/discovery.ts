@@ -19,6 +19,8 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 
 import * as ManagedRelay from "./managedRelay.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
@@ -26,6 +28,7 @@ import * as Connectivity from "../connection/connectivity.ts";
 import { mapManagedRelayError } from "../connection/errors.ts";
 import { ConnectionBlockedError, type ConnectionAttemptError } from "../connection/model.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
+import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
 
 export type RelayEnvironmentAvailability = "checking" | "online" | "offline" | "error";
 
@@ -38,6 +41,8 @@ export interface RelayDiscoveredEnvironment {
 
 export interface RelayEnvironmentDiscoveryState {
   readonly environments: ReadonlyMap<string, RelayDiscoveredEnvironment>;
+  /** Hosted shared sandboxes hidden from machine lists so only explicit pairing links join them. */
+  readonly sharedSandboxIds?: ReadonlySet<string>;
   // Only a loaded account list distinguishes a missing registration from an unknown one.
   readonly listed: boolean;
   readonly refreshing: boolean;
@@ -133,6 +138,7 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* (
   const session = yield* ClientCapabilities.CloudSession;
   const connectivity = yield* Connectivity.Connectivity;
   const wakeups = yield* ConnectionWakeups.ConnectionWakeups;
+  const httpClientOption = yield* Effect.serviceOption(HttpClient.HttpClient);
   const state = yield* SubscriptionRef.make(EMPTY_RELAY_ENVIRONMENT_DISCOVERY_STATE);
   const refreshLock = yield* Semaphore.make(1);
   const foregroundCheckLock = yield* Semaphore.make(1);
@@ -145,6 +151,31 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* (
   const activeAccountId = yield* Ref.make<Option.Option<string>>(Option.none());
   const refreshGeneration = yield* Ref.make(0);
   const offlineReportFingerprints = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
+  const knownSharedSandboxIds = yield* Ref.make<ReadonlySet<string>>(new Set());
+
+  const markSharedSandbox = Effect.fn("RelayEnvironmentDiscovery.markSharedSandbox")(function* (
+    generation: number,
+    environmentId: string,
+  ) {
+    if ((yield* Ref.get(accountGeneration)) !== generation) {
+      return;
+    }
+    const nextShared = yield* Ref.updateAndGet(knownSharedSandboxIds, (current) => {
+      if (current.has(environmentId)) return current;
+      const next = new Set(current);
+      next.add(environmentId);
+      return next;
+    });
+    yield* SubscriptionRef.update(state, (current) => {
+      const environments = new Map(current.environments);
+      environments.delete(environmentId);
+      return {
+        ...current,
+        environments,
+        sharedSandboxIds: nextShared,
+      };
+    });
+  });
 
   const clearOfflineReport = Effect.fn("RelayEnvironmentDiscovery.clearOfflineReport")(function* (
     environmentId: string,
@@ -216,6 +247,29 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* (
         yield* clearOfflineReport(environment.environmentId);
       }
       const live = result.success.descriptor;
+      let isSharedSandbox = live?.capabilities.sharedSandbox === true;
+      if (
+        !isSharedSandbox &&
+        result.success.status === "online" &&
+        Option.isSome(httpClientOption)
+      ) {
+        // Older self-hosted Relay builds strip unknown capability fields from /status;
+        // probe /.well-known/t3/environment directly so shared sandboxes stay hidden.
+        const direct = yield* fetchRemoteEnvironmentDescriptor({
+          httpBaseUrl: result.success.endpoint.httpBaseUrl,
+          timeoutMs: 2_500,
+          hedge: false,
+        }).pipe(
+          Effect.option,
+          Effect.provideService(FetchHttpClient.RequestInit, { cache: "no-store" }),
+          Effect.provideService(HttpClient.HttpClient, httpClientOption.value),
+        );
+        isSharedSandbox = Option.isSome(direct) && direct.value.capabilities.sharedSandbox === true;
+      }
+      if (isSharedSandbox) {
+        yield* markSharedSandbox(generation, environment.environmentId);
+        return;
+      }
       yield* updateEnvironment(generation, environment.environmentId, (current) => ({
         ...current,
         // T3 Connect keeps the name from the last link; the host's signed answer has its current one.
@@ -315,6 +369,7 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* (
       ) {
         generation = yield* Ref.updateAndGet(accountGeneration, (current) => current + 1);
         yield* Ref.set(refreshGeneration, generation);
+        yield* Ref.set(knownSharedSandboxIds, new Set());
       }
       yield* Ref.set(activeAccountId, accountId);
 
@@ -325,8 +380,10 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* (
       if ((yield* Ref.get(accountGeneration)) !== generation) {
         return;
       }
+      const knownShared = yield* Ref.get(knownSharedSandboxIds);
       const next = new Map<string, RelayDiscoveredEnvironment>();
       for (const environment of environments) {
+        if (knownShared.has(environment.environmentId)) continue;
         next.set(environment.environmentId, {
           environment,
           availability: "checking",
@@ -337,6 +394,7 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* (
       yield* SubscriptionRef.update(state, (current) => ({
         ...current,
         environments: next,
+        ...(knownShared.size > 0 ? { sharedSandboxIds: knownShared } : {}),
         listed: true,
       }));
 
