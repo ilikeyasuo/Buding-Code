@@ -362,4 +362,34 @@ describe("ProjectCloneTracker", () => {
       expect(yield* tracker.get(projectId)).toBeNull();
     }).pipe(Effect.provide(harness.layer));
   });
+
+  it.effect("wraps clone execution with withCloneEnv and passes its env to cloneRepository", () => {
+    const seenEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+    const seenHookProjectIds: Array<ProjectId> = [];
+    const harness = makeHarness({
+      clone: (input, options) =>
+        Effect.sync(() => {
+          seenEnvs.push(options?.env);
+          return {
+            cwd: input.destinationPath,
+            remoteUrl: input.remoteUrl ?? "",
+            repository: null,
+          };
+        }),
+    });
+    const hooks: ProjectCloneTracker.ProjectCloneHooks = {
+      ...harness.hooks,
+      withCloneEnv: (id, run) => {
+        seenHookProjectIds.push(id);
+        return run({ GIT_ASKPASS: "/tmp/askpass.sh" });
+      },
+    };
+    return Effect.gen(function* () {
+      const tracker = yield* ProjectCloneTracker.ProjectCloneTracker;
+      yield* tracker.start(startInput, hooks);
+      expect((yield* awaitPhase(tracker, projectId, "done")).phase).toBe("done");
+      expect(seenHookProjectIds).toEqual([projectId]);
+      expect(seenEnvs).toEqual([{ GIT_ASKPASS: "/tmp/askpass.sh" }]);
+    }).pipe(Effect.provide(harness.layer));
+  });
 });

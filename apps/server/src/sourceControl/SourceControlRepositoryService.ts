@@ -79,6 +79,8 @@ export interface SourceControlCloneOptions {
   readonly onProgress?: (line: GitCloneProgressLine) => Effect.Effect<void>;
   /** Overrides the default clone budget; `null` disables the deadline. */
   readonly timeoutMs?: number | null;
+  /** Per-project credential environment merged over `CLONE_ENV`; disables ambient fallback. */
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 // Older/mobile synchronous RPCs need deadlines; tracked clones use progress and Cancel instead.
@@ -508,10 +510,17 @@ export const make = Effect.gen(function* () {
     options?: SourceControlCloneOptions,
   ) {
     const prepared = yield* prepareClone(input);
-    const fallback = fallbackClone(input, prepared);
-    const primary = runClone(input, prepared.destinationPath, prepared.cloneUrl, options).pipe(
-      Effect.as(prepared.remoteUrl),
-    );
+    const hasExplicitEnv = options?.env !== undefined;
+    const primaryEnv = hasExplicitEnv ? { ...CLONE_ENV, ...options.env } : CLONE_ENV;
+    // Explicit per-project credentials must not fall back to ambient host credentials.
+    const fallback = hasExplicitEnv ? null : fallbackClone(input, prepared);
+    const primary = runClone(
+      input,
+      prepared.destinationPath,
+      prepared.cloneUrl,
+      options,
+      primaryEnv,
+    ).pipe(Effect.as(prepared.remoteUrl));
     const remoteUrl = yield* fallback === null
       ? primary
       : primary.pipe(

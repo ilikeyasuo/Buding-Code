@@ -67,6 +67,10 @@ export interface ProjectCloneHooks {
     readonly workspaceRoot: string;
     readonly subdirectory: string | null;
   }) => Effect.Effect<void>;
+  readonly withCloneEnv?: <A, E>(
+    projectId: ProjectId,
+    effect: (env: NodeJS.ProcessEnv) => Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E | SourceControlRepositoryError>;
 }
 
 const DONE_RETENTION = "30 seconds";
@@ -223,18 +227,23 @@ export const make = Effect.gen(function* () {
   ) {
     const pulses = yield* Queue.sliding<void>(1);
     yield* watchForStall(projectId, pulses).pipe(Effect.forkScoped);
-    return yield* repositories.cloneRepository(
-      {
-        remoteUrl: tracked.input.cloneUrl,
-        destinationPath: tracked.input.destinationPath,
-        protocol: tracked.input.protocol,
-      },
-      {
-        onProgress: (update) =>
-          Queue.offer(pulses, undefined).pipe(Effect.andThen(progress(projectId, update))),
-        timeoutMs: null,
-      },
-    );
+    const runClone = (env?: NodeJS.ProcessEnv) =>
+      repositories.cloneRepository(
+        {
+          remoteUrl: tracked.input.cloneUrl,
+          destinationPath: tracked.input.destinationPath,
+          protocol: tracked.input.protocol,
+        },
+        {
+          onProgress: (update) =>
+            Queue.offer(pulses, undefined).pipe(Effect.andThen(progress(projectId, update))),
+          timeoutMs: null,
+          ...(env !== undefined ? { env } : {}),
+        },
+      );
+    return yield* tracked.hooks.withCloneEnv
+      ? tracked.hooks.withCloneEnv(projectId, runClone)
+      : runClone();
   }, Effect.scoped);
 
   /**
