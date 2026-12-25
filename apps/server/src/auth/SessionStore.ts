@@ -1258,10 +1258,16 @@ const make = Effect.gen(function* () {
   const issueWebSocketToken: SessionStore["Service"]["issueWebSocketToken"] = Effect.fn(
     "SessionStore.issueWebSocketToken",
   )(function* (sessionId, input) {
+    const row = yield* authSessions
+      .getById({ sessionId })
+      .pipe(Effect.mapError((cause) => new WebSocketTokenIssueError({ sessionId, cause })));
     const issuedAt = yield* DateTime.now;
-    const expiresAt = DateTime.add(issuedAt, {
-      milliseconds: Duration.toMillis(input?.ttl ?? DEFAULT_WEBSOCKET_TOKEN_TTL),
-    });
+    const expiresAt = clampUtcExpiry(
+      DateTime.add(issuedAt, {
+        milliseconds: Duration.toMillis(input?.ttl ?? DEFAULT_WEBSOCKET_TOKEN_TTL),
+      }),
+      Option.isSome(row) ? row.value.maxSessionExpiresAt : null,
+    );
     const claims: WebSocketClaims = {
       v: 1,
       kind: "websocket",
@@ -1535,29 +1541,51 @@ const make = Effect.gen(function* () {
           const currentRow = rows.at(-1);
           if (currentRow !== undefined && Option.isSome(currentRow)) current = currentRow.value;
           const now = yield* DateTime.now;
-          const remaining =
-            clampUtcExpiry(current.expiresAt, current.maxSessionExpiresAt).epochMilliseconds -
-            now.epochMilliseconds;
+          const currentEffectiveExpiry = clampUtcExpiry(
+            current.expiresAt,
+            current.maxSessionExpiresAt,
+          );
+          const remaining = currentEffectiveExpiry.epochMilliseconds - now.epochMilliseconds;
           if (remaining > 0) {
             yield* Effect.raceFirst(nextRemoval, Effect.sleep(Duration.millis(remaining)));
             continue;
           }
+          if (
+            current.maxSessionExpiresAt !== null &&
+            current.maxSessionExpiresAt.epochMilliseconds <= now.epochMilliseconds
+          ) {
+            return;
+          }
           // A renewal can land between the read above and the clock sample.
           const latest = yield* readRow(current.sessionId);
-          if (
-            Option.isSome(latest) &&
-            latest.value.expiresAt.epochMilliseconds > current.expiresAt.epochMilliseconds
-          ) {
-            current = latest.value;
-            continue;
+          if (Option.isSome(latest)) {
+            if (
+              latest.value.maxSessionExpiresAt !== null &&
+              latest.value.maxSessionExpiresAt.epochMilliseconds <= now.epochMilliseconds
+            ) {
+              return;
+            }
+            const latestEffectiveExpiry = clampUtcExpiry(
+              latest.value.expiresAt,
+              latest.value.maxSessionExpiresAt,
+            );
+            if (
+              latestEffectiveExpiry.epochMilliseconds > currentEffectiveExpiry.epochMilliseconds
+            ) {
+              current = latest.value;
+              continue;
+            }
           }
+          if (original.value.maxSessionExpiresAt !== null) return;
           const successorId =
             renewalKey === undefined ? undefined : latestSessionByProofKey.get(renewalKey);
           if (successorId === undefined || successorId === current.sessionId) return;
           const successor = yield* readRow(successorId);
           // The socket keeps its original scopes, so the renewal must still grant all of them.
+          // Never chain into a capped collaborator session from an uncapped socket either.
           if (
             Option.isNone(successor) ||
+            successor.value.maxSessionExpiresAt !== null ||
             successor.value.subject !== original.value.subject ||
             !original.value.scopes.every((scope) => successor.value.scopes.includes(scope))
           ) {

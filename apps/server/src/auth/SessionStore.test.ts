@@ -273,6 +273,58 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
   );
 
+  it.effect(
+    "invalidates a capped collaborator socket at maxSessionExpiresAt without chaining to another session and clamps ws ticket expiry",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const start = yield* DateTime.now;
+        const firstMaxExpiry = DateTime.toUtc(DateTime.add(start, { hours: 2 }));
+        const secondMaxExpiry = DateTime.toUtc(DateTime.add(start, { hours: 10 }));
+        const first = yield* sessions.issue({
+          ...relaySessionInput,
+          subject: "collaborator",
+          scopes: ["orchestration:read"],
+          ttl: Duration.hours(1),
+          renewalWindow: Duration.hours(2),
+          maxSessionExpiresAt: firstMaxExpiry,
+          pairingLinkId: "link-1",
+        });
+        const invalidated = yield* Deferred.make<void>();
+        const watcher = yield* sessions
+          .awaitInvalidation(first.sessionId, relaySessionInput.proofKeyThumbprint)
+          .pipe(
+            Effect.andThen(Deferred.succeed(invalidated, undefined)),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+
+        // Re-pairing the same DPoP key with a second collaborator link must not extend the first socket.
+        yield* TestClock.adjust(Duration.minutes(59));
+        yield* sessions.issue({
+          ...relaySessionInput,
+          subject: "collaborator",
+          scopes: ["orchestration:read"],
+          ttl: Duration.hours(1),
+          renewalWindow: Duration.hours(10),
+          maxSessionExpiresAt: secondMaxExpiry,
+          pairingLinkId: "link-2",
+        });
+
+        // A WebSocket ticket issued within 5 minutes of the cap is clamped to maxSessionExpiresAt.
+        yield* TestClock.adjust(Duration.minutes(60));
+        const wsTicket = yield* sessions.issueWebSocketToken(first.sessionId, {
+          audience: "rpc",
+          proofKeyThumbprint: relaySessionInput.proofKeyThumbprint,
+        });
+        expect(wsTicket.expiresAt.epochMilliseconds).toBe(firstMaxExpiry.epochMilliseconds);
+
+        yield* TestClock.adjust(Duration.millis(60_000 - 1));
+        expect(yield* Deferred.isDone(invalidated)).toBe(false);
+        yield* TestClock.adjust(Duration.millis(1));
+        yield* Fiber.join(watcher);
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
+  );
+
   it.effect("keeps reusable dev auth local across disk-backed stores and restarts", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
