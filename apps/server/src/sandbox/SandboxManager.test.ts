@@ -477,7 +477,18 @@ describe("SandboxManager", () => {
             antigravity?: {
               driver?: string;
               enabled?: boolean;
+              usageAccess?: string;
               config?: { binaryPath?: string; authMethod?: string; enabled?: boolean };
+            };
+            codex?: {
+              driver?: string;
+              enabled?: boolean;
+              usageAccess?: string;
+            };
+            claudeAgent?: {
+              driver?: string;
+              enabled?: boolean;
+              usageAccess?: string;
             };
           };
         };
@@ -485,6 +496,10 @@ describe("SandboxManager", () => {
         expect(settings.providerInstances?.antigravity?.config?.binaryPath).toBe(
           "/opt/bud-cli/antigravity/current/antigravity",
         );
+        expect(settings.providerInstances?.antigravity?.usageAccess).toBe("allowed");
+        expect(settings.providerInstances?.codex?.usageAccess).toBe("allowed");
+        expect(settings.providerInstances?.claudeAgent?.enabled).toBe(false);
+        expect(settings.providerInstances?.claudeAgent?.usageAccess).toBe("denied");
 
         expect(harness.state.createdSpecs).toHaveLength(1);
         expect(harness.state.createdSpecs[0]!.mounts).toEqual({

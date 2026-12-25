@@ -555,11 +555,19 @@ const make = Effect.gen(function* () {
         ? { ...(existingCodex.config as Record<string, unknown>) }
         : {};
 
+    const existingClaude =
+      typeof existingProviders.claudeAgent === "object" &&
+      existingProviders.claudeAgent !== null &&
+      !Array.isArray(existingProviders.claudeAgent)
+        ? { ...(existingProviders.claudeAgent as Record<string, unknown>) }
+        : {};
+
     existingProviders.antigravity = {
       ...existingAntigravity,
       driver: "antigravity",
       displayName: "Antigravity",
       enabled: true,
+      usageAccess: "allowed",
       config: {
         ...existingAntigravityConfig,
         enabled: true,
@@ -572,12 +580,19 @@ const make = Effect.gen(function* () {
       driver: "codex",
       displayName: "Codex",
       enabled: hostHasCodexAuth,
+      usageAccess: "allowed",
       config: {
         ...existingCodexConfig,
         enabled: hostHasCodexAuth,
         binaryPath: SANDBOX_CODEX_BINARY_PATH,
         homePath: DockerCliAdapter.SANDBOX_CONTAINER_PATHS.codexHome,
       },
+    };
+    existingProviders.claudeAgent = {
+      ...existingClaude,
+      driver: "claudeAgent",
+      enabled: false,
+      usageAccess: "denied",
     };
     const nextSettings = {
       ...root,
