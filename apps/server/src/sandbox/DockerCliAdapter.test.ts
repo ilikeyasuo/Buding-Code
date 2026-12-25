@@ -1,0 +1,346 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import * as Redacted from "effect/Redacted";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import * as DockerCliAdapter from "./DockerCliAdapter.ts";
+
+interface CapturedCommand {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+}
+
+function makeHandle(input: {
+  readonly exitCode?: number;
+  readonly stdout?: string;
+  readonly stderr?: string;
+}) {
+  const exitCode = Effect.succeed(ChildProcessSpawner.ExitCode(input.exitCode ?? 0));
+  const stdout = input.stdout ? Stream.make(new TextEncoder().encode(input.stdout)) : Stream.empty;
+  const stderr = input.stderr ? Stream.make(new TextEncoder().encode(input.stderr)) : Stream.empty;
+  return ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(4242),
+    exitCode,
+    exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
+    isRunning: Effect.succeed(false),
+    kill: () => Effect.void,
+    unref: Effect.succeed(Effect.void),
+    stdin: Sink.drain,
+    stdout,
+    stderr,
+    all: Stream.concat(stdout, stderr),
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+  });
+}
+
+const extractCommand = (command: ChildProcess.Command): CapturedCommand => {
+  if (command._tag === "StandardCommand") {
+    return {
+      command: command.command,
+      args: command.args.map((arg) => (Redacted.isRedacted(arg) ? Redacted.value(arg) : arg)),
+    };
+  }
+  throw new Error(`Unexpected command tag: ${command._tag}`);
+};
+
+const makeAdapter = (input: {
+  readonly onCommand: (
+    cmd: CapturedCommand,
+  ) => ReturnType<typeof makeHandle> | Effect.Effect<never, PlatformError.PlatformError>;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly homeDir?: string;
+}) => {
+  const commands: Array<CapturedCommand> = [];
+  const spawner = ChildProcessSpawner.make((command) => {
+    const captured = extractCommand(command);
+    commands.push(captured);
+    const result = input.onCommand(captured);
+    return Effect.isEffect(result) ? result : Effect.succeed(result);
+  });
+  return Effect.gen(function* () {
+    const context = yield* Layer.build(
+      DockerCliAdapter.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          ),
+        ),
+      ),
+    );
+    const adapter = yield* Effect.service(DockerCliAdapter.DockerCliAdapter).pipe(
+      Effect.provide(context),
+    );
+    return { adapter, commands };
+  }).pipe(
+    Effect.provideService(HostProcess.Environment, input.env ?? {}),
+    Effect.provideService(HostProcess.HomeDirectory, input.homeDir ?? "/Users/tester"),
+    Effect.provide(NodeServices.layer),
+  );
+};
+
+const baseMounts = {
+  userdataDir: "/Users/tester/.t3/userdata/sandboxes/sb-1/userdata",
+  workspacesDir: "/Users/tester/.t3/userdata/sandboxes/sb-1/workspaces",
+  toolchainsDir: "/Users/tester/.t3/userdata/sandboxes/sb-1/toolchains",
+  cliCacheDir: "/Users/tester/.t3/userdata/sandboxes/cli-cache/antigravity",
+} as const;
+
+describe("DockerCliAdapter", () => {
+  it.effect(
+    "builds secure docker run arguments with loopback binding, exact mounts, required env, and HTTP(S) proxies only",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, commands } = yield* makeAdapter({
+          env: {
+            HTTP_PROXY: "http://127.0.0.1:7890",
+            HTTPS_PROXY: "https://proxy.example.com:8443",
+            ALL_PROXY: "socks5://127.0.0.1:1080",
+            all_proxy: "socks5h://127.0.0.1:1081",
+            SOCKS_PROXY: "socks5://127.0.0.1:1082",
+          },
+          onCommand: () => makeHandle({ stdout: "abc123def456\n" }),
+        });
+
+        const created = yield* adapter.createAndStartContainer({
+          sandboxId: "sb-1",
+          containerName: "t3-sandbox-sb-1",
+          loopbackPort: 43123,
+          mounts: baseMounts,
+        });
+
+        expect(created).toEqual({
+          containerId: "abc123def456",
+          containerName: "t3-sandbox-sb-1",
+          sandboxId: "sb-1",
+        });
+        expect(commands).toHaveLength(1);
+        const { command, args } = commands[0]!;
+        expect(command).toBe("docker");
+        expect(args.slice(0, 2)).toEqual(["run", "-d"]);
+
+        expect(args).toContain("--name");
+        expect(args[args.indexOf("--name") + 1]).toBe("t3-sandbox-sb-1");
+
+        expect(args).toContain("--restart");
+        expect(args[args.indexOf("--restart") + 1]).toBe("unless-stopped");
+
+        expect(args).toContain("--label");
+        expect(args[args.indexOf("--label") + 1]).toBe("t3.sandbox.id=sb-1");
+
+        expect(args).toContain("-p");
+        expect(args[args.indexOf("-p") + 1]).toBe("127.0.0.1:43123:3773");
+
+        const mounts = args.flatMap((arg, index) => (arg === "--mount" ? [args[index + 1]!] : []));
+        expect(mounts).toEqual([
+          `type=bind,source=${baseMounts.userdataDir},target=/var/lib/t3-sandbox/userdata`,
+          `type=bind,source=${baseMounts.workspacesDir},target=/workspaces`,
+          `type=bind,source=${baseMounts.toolchainsDir},target=/var/lib/t3-sandbox/toolchains`,
+          `type=bind,source=${baseMounts.cliCacheDir},target=/opt/t3-sandbox/cli-cache,readonly`,
+        ]);
+
+        const envArgs = args.flatMap((arg, index) => (arg === "-e" ? [args[index + 1]!] : []));
+        expect(envArgs).toContain("SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt");
+        expect(envArgs).toContain("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1");
+        expect(envArgs).toContain("AGY_ACP_FORCE_FILE_STORAGE=1");
+        expect(envArgs).toContain("AGY_CLI_DISABLE_AUTO_UPDATE=true");
+        expect(envArgs).toContain("SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0");
+        expect(envArgs).toContain("MISE_DATA_DIR=/var/lib/t3-sandbox/toolchains");
+        expect(envArgs).toContain("T3_SANDBOX_WORKSPACES_ROOT=/workspaces");
+        expect(envArgs).toContain("HTTP_PROXY=http://127.0.0.1:7890");
+        expect(envArgs).toContain("HTTPS_PROXY=https://proxy.example.com:8443");
+        expect(envArgs.some((entry) => /socks|all_proxy/iu.test(entry))).toBe(false);
+      }),
+  );
+
+  it.effect("drops host HTTP_PROXY / HTTPS_PROXY values that use SOCKS schemes", () =>
+    Effect.gen(function* () {
+      const { adapter, commands } = yield* makeAdapter({
+        env: {
+          HTTP_PROXY: "socks5://127.0.0.1:1080",
+          HTTPS_PROXY: "socks5h://127.0.0.1:1081",
+        },
+        onCommand: () => makeHandle({ stdout: "container-id\n" }),
+      });
+
+      yield* adapter.createAndStartContainer({
+        sandboxId: "sb-2",
+        containerName: "t3-sandbox-sb-2",
+        loopbackPort: 43124,
+        mounts: baseMounts,
+      });
+
+      const envArgs = commands[0]!.args.flatMap((arg, index, all) =>
+        arg === "-e" ? [all[index + 1]!] : [],
+      );
+      expect(envArgs.some((entry) => entry.startsWith("HTTP_PROXY="))).toBe(false);
+      expect(envArgs.some((entry) => entry.startsWith("HTTPS_PROXY="))).toBe(false);
+      expect(envArgs.some((entry) => /socks|all_proxy/iu.test(entry))).toBe(false);
+    }),
+  );
+
+  it.effect.each([
+    { label: "~/.ssh", workspacesDir: "/Users/tester/.ssh" },
+    { label: "~/.ssh subdirectory", workspacesDir: "/Users/tester/.ssh/keys" },
+    { label: "~/.gitconfig", workspacesDir: "/Users/tester/.gitconfig" },
+    { label: "~/.gemini", workspacesDir: "/Users/tester/.gemini" },
+    { label: "~/.gemini subdirectory", workspacesDir: "/Users/tester/.gemini/antigravity" },
+    { label: "~/.t3/userdata root", userdataDir: "/Users/tester/.t3/userdata" },
+    { label: "~/.t3/userdata/secrets", userdataDir: "/Users/tester/.t3/userdata/secrets" },
+    { label: "~/.bud/userdata root", userdataDir: "/Users/tester/.bud/userdata" },
+    { label: "home directory ancestor", workspacesDir: "/Users/tester" },
+    { label: "traversal into ~/.ssh", workspacesDir: "/Users/tester/projects/../.ssh" },
+  ])("rejects forbidden host mount: $label", (override) =>
+    Effect.gen(function* () {
+      const { adapter, commands } = yield* makeAdapter({
+        homeDir: "/Users/tester",
+        onCommand: () => makeHandle({ stdout: "should-not-run\n" }),
+      });
+
+      const exit = yield* adapter
+        .createAndStartContainer({
+          sandboxId: "sb-bad",
+          containerName: "t3-sandbox-sb-bad",
+          loopbackPort: 43125,
+          mounts: { ...baseMounts, ...override },
+        })
+        .pipe(Effect.exit);
+
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(commands).toHaveLength(0);
+    }),
+  );
+
+  it.effect("rejects invalid loopback ports", () =>
+    Effect.gen(function* () {
+      const { adapter, commands } = yield* makeAdapter({
+        onCommand: () => makeHandle({ stdout: "should-not-run\n" }),
+      });
+
+      const exit = yield* adapter
+        .createAndStartContainer({
+          sandboxId: "sb-port",
+          containerName: "t3-sandbox-sb-port",
+          loopbackPort: 0,
+          mounts: baseMounts,
+        })
+        .pipe(Effect.exit);
+
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(commands).toHaveLength(0);
+    }),
+  );
+
+  it.effect("reports health status and handles missing docker binary", () =>
+    Effect.gen(function* () {
+      const ok = yield* makeAdapter({
+        onCommand: () => makeHandle({ stdout: "27.4.1\n" }),
+      });
+      expect(yield* ok.adapter.checkHealth()).toEqual({
+        available: true,
+        serverVersion: "27.4.1",
+      });
+
+      const missing = yield* makeAdapter({
+        onCommand: () =>
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "NotFound",
+              module: "ChildProcess",
+              method: "spawn",
+              pathOrDescriptor: "docker",
+            }),
+          ),
+      });
+      expect(yield* missing.adapter.checkHealth()).toEqual({
+        available: false,
+        reason: "missing-binary",
+      });
+    }),
+  );
+
+  it.effect("checks image existence and builds only when missing", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const existing = yield* makeAdapter({
+        onCommand: () => makeHandle({ exitCode: 0 }),
+      });
+      expect(yield* existing.adapter.ensureImage({ image: "t3-sandbox:test" })).toEqual({
+        image: "t3-sandbox:test",
+        built: false,
+      });
+      expect(existing.commands).toEqual([
+        { command: "docker", args: ["image", "inspect", "t3-sandbox:test"] },
+      ]);
+
+      const dockerfileDir = path.resolve("infra/sandbox");
+      const missing = yield* makeAdapter({
+        onCommand: (cmd) =>
+          cmd.args[0] === "image"
+            ? makeHandle({ exitCode: 1, stderr: "No such image" })
+            : makeHandle({ exitCode: 0 }),
+      });
+      expect(
+        yield* missing.adapter.ensureImage({ image: "t3-sandbox:test", dockerfileDir }),
+      ).toEqual({ image: "t3-sandbox:test", built: true });
+      expect(missing.commands).toEqual([
+        { command: "docker", args: ["image", "inspect", "t3-sandbox:test"] },
+        { command: "docker", args: ["build", "-t", "t3-sandbox:test", dockerfileDir] },
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("supports stop, restart, remove, and label-filtered inspect", () =>
+    Effect.gen(function* () {
+      const row = JSON.stringify({
+        ID: "a1b2c3d4",
+        Names: "t3-sandbox-sb-1",
+        Image: "t3-sandbox:node22-bookworm-slim",
+        State: "running",
+        Status: "Up 2 minutes",
+        Ports: "127.0.0.1:43123->3773/tcp",
+        Labels: "com.example=1,t3.sandbox.id=sb-1",
+      });
+      const { adapter, commands } = yield* makeAdapter({
+        onCommand: (cmd) =>
+          cmd.args[0] === "ps" ? makeHandle({ stdout: `${row}\n` }) : makeHandle({ exitCode: 0 }),
+      });
+
+      yield* adapter.stopContainer("t3-sandbox-sb-1");
+      yield* adapter.restartContainer("t3-sandbox-sb-1");
+      yield* adapter.removeContainer("t3-sandbox-sb-1", { force: true });
+      const containers = yield* adapter.inspectSandboxContainers();
+
+      expect(containers).toEqual([
+        {
+          containerId: "a1b2c3d4",
+          containerName: "t3-sandbox-sb-1",
+          sandboxId: "sb-1",
+          image: "t3-sandbox:node22-bookworm-slim",
+          state: "running",
+          status: "Up 2 minutes",
+          ports: "127.0.0.1:43123->3773/tcp",
+        },
+      ]);
+      expect(commands).toEqual([
+        { command: "docker", args: ["stop", "t3-sandbox-sb-1"] },
+        { command: "docker", args: ["restart", "t3-sandbox-sb-1"] },
+        { command: "docker", args: ["rm", "--force", "t3-sandbox-sb-1"] },
+        {
+          command: "docker",
+          args: ["ps", "-a", "--filter", "label=t3.sandbox.id", "--format", "{{json .}}"],
+        },
+      ]);
+    }),
+  );
+});
