@@ -3,7 +3,7 @@ import type { UsageLimitsReport } from "@t3tools/contracts/providerUsageLimits";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { mSource, msg, T, useGT, useMessages, plural, part } from "gt-react";
-import { GaugeIcon } from "lucide-react";
+import { AlertTriangleIcon, GaugeIcon } from "lucide-react";
 
 import type { MessageResolver } from "../../i18n/messages";
 import { ensureLocalApi } from "../../localApi";
@@ -127,6 +127,38 @@ export function modelFallbackBannerItem(
     ),
     dismissLabel: resolve(msg("Dismiss fallback model notice")),
     onDismiss,
+  };
+}
+
+export function removedModelBannerItem(
+  {
+    modelName,
+    fallbackLabel,
+    onSwitch,
+  }: {
+    readonly modelName: string;
+    readonly fallbackLabel: string | null;
+    readonly onSwitch?: (() => void) | undefined;
+  },
+  resolve: MessageResolver = mSource,
+): ComposerBannerStackItem {
+  return {
+    id: "removed-model",
+    variant: "warning",
+    icon: <AlertTriangleIcon />,
+    title: resolve(msg`Model ${{ model: modelName }} is no longer allowed`),
+    description: fallbackLabel
+      ? resolve(msg("Switch to an available model to continue this thread."))
+      : resolve(msg("No models are currently allowed on this shared environment.")),
+    ...(fallbackLabel && onSwitch
+      ? {
+          actions: (
+            <Button size="xs" variant="ghost" onClick={onSwitch}>
+              {resolve(msg`Switch to ${{ model: fallbackLabel }}`)}
+            </Button>
+          ),
+        }
+      : {}),
   };
 }
 

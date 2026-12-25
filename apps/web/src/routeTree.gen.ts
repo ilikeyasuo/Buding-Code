@@ -37,6 +37,7 @@ import { Route as ChatSettingsSnapShotRouteImport } from './routes/_chat.setting
 import { Route as ChatSettingsSkillsRouteImport } from './routes/_chat.settings.skills'
 import { Route as ChatSettingsSecretsRouteImport } from './routes/_chat.settings.secrets'
 import { Route as ChatSettingsScheduledTasksRouteImport } from './routes/_chat.settings.scheduled-tasks'
+import { Route as ChatSettingsSandboxesRouteImport } from './routes/_chat.settings.sandboxes'
 import { Route as ChatSettingsRemoteControlRouteImport } from './routes/_chat.settings.remote-control'
 import { Route as ChatSettingsProvidersRouteImport } from './routes/_chat.settings.providers'
 import { Route as ChatSettingsProjectsRouteImport } from './routes/_chat.settings.projects'
@@ -209,6 +210,11 @@ const ChatSettingsScheduledTasksRoute =
     path: '/scheduled-tasks',
     getParentRoute: () => ChatSettingsRoute,
   } as any)
+const ChatSettingsSandboxesRoute = ChatSettingsSandboxesRouteImport.update({
+  id: '/sandboxes',
+  path: '/sandboxes',
+  getParentRoute: () => ChatSettingsRoute,
+} as any)
 const ChatSettingsRemoteControlRoute =
   ChatSettingsRemoteControlRouteImport.update({
     id: '/remote-control',
@@ -409,6 +415,7 @@ export interface FileRoutesByFullPath {
   '/settings/projects': typeof ChatSettingsProjectsRoute
   '/settings/providers': typeof ChatSettingsProvidersRoute
   '/settings/remote-control': typeof ChatSettingsRemoteControlRoute
+  '/settings/sandboxes': typeof ChatSettingsSandboxesRoute
   '/settings/scheduled-tasks': typeof ChatSettingsScheduledTasksRoute
   '/settings/secrets': typeof ChatSettingsSecretsRoute
   '/settings/skills': typeof ChatSettingsSkillsRoute
@@ -467,6 +474,7 @@ export interface FileRoutesByTo {
   '/settings/projects': typeof ChatSettingsProjectsRoute
   '/settings/providers': typeof ChatSettingsProvidersRoute
   '/settings/remote-control': typeof ChatSettingsRemoteControlRoute
+  '/settings/sandboxes': typeof ChatSettingsSandboxesRoute
   '/settings/scheduled-tasks': typeof ChatSettingsScheduledTasksRoute
   '/settings/secrets': typeof ChatSettingsSecretsRoute
   '/settings/skills': typeof ChatSettingsSkillsRoute
@@ -527,6 +535,7 @@ export interface FileRoutesById {
   '/_chat/settings/projects': typeof ChatSettingsProjectsRoute
   '/_chat/settings/providers': typeof ChatSettingsProvidersRoute
   '/_chat/settings/remote-control': typeof ChatSettingsRemoteControlRoute
+  '/_chat/settings/sandboxes': typeof ChatSettingsSandboxesRoute
   '/_chat/settings/scheduled-tasks': typeof ChatSettingsScheduledTasksRoute
   '/_chat/settings/secrets': typeof ChatSettingsSecretsRoute
   '/_chat/settings/skills': typeof ChatSettingsSkillsRoute
@@ -587,6 +596,7 @@ export interface FileRouteTypes {
     | '/settings/projects'
     | '/settings/providers'
     | '/settings/remote-control'
+    | '/settings/sandboxes'
     | '/settings/scheduled-tasks'
     | '/settings/secrets'
     | '/settings/skills'
@@ -645,6 +655,7 @@ export interface FileRouteTypes {
     | '/settings/projects'
     | '/settings/providers'
     | '/settings/remote-control'
+    | '/settings/sandboxes'
     | '/settings/scheduled-tasks'
     | '/settings/secrets'
     | '/settings/skills'
@@ -704,6 +715,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/projects'
     | '/_chat/settings/providers'
     | '/_chat/settings/remote-control'
+    | '/_chat/settings/sandboxes'
     | '/_chat/settings/scheduled-tasks'
     | '/_chat/settings/secrets'
     | '/_chat/settings/skills'
@@ -929,6 +941,13 @@ declare module '@tanstack/react-router' {
       path: '/scheduled-tasks'
       fullPath: '/settings/scheduled-tasks'
       preLoaderRoute: typeof ChatSettingsScheduledTasksRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
+    '/_chat/settings/sandboxes': {
+      id: '/_chat/settings/sandboxes'
+      path: '/sandboxes'
+      fullPath: '/settings/sandboxes'
+      preLoaderRoute: typeof ChatSettingsSandboxesRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
     '/_chat/settings/remote-control': {
@@ -1163,6 +1182,7 @@ interface ChatSettingsRouteChildren {
   ChatSettingsProjectsRoute: typeof ChatSettingsProjectsRoute
   ChatSettingsProvidersRoute: typeof ChatSettingsProvidersRoute
   ChatSettingsRemoteControlRoute: typeof ChatSettingsRemoteControlRoute
+  ChatSettingsSandboxesRoute: typeof ChatSettingsSandboxesRoute
   ChatSettingsScheduledTasksRoute: typeof ChatSettingsScheduledTasksRoute
   ChatSettingsSecretsRoute: typeof ChatSettingsSecretsRoute
   ChatSettingsSkillsRoute: typeof ChatSettingsSkillsRoute
@@ -1201,6 +1221,7 @@ const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsProjectsRoute: ChatSettingsProjectsRoute,
   ChatSettingsProvidersRoute: ChatSettingsProvidersRoute,
   ChatSettingsRemoteControlRoute: ChatSettingsRemoteControlRoute,
+  ChatSettingsSandboxesRoute: ChatSettingsSandboxesRoute,
   ChatSettingsScheduledTasksRoute: ChatSettingsScheduledTasksRoute,
   ChatSettingsSecretsRoute: ChatSettingsSecretsRoute,
   ChatSettingsSkillsRoute: ChatSettingsSkillsRoute,

@@ -8,6 +8,7 @@ import {
   useBotPins,
 } from "../openbot/BotMessageActions.tsx";
 import { BotSafeModeBanner } from "../openbot/BotSafeModeBanner.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
 import { botProjects } from "../../state/botProjects.ts";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -116,6 +117,12 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
 import {
+  findFirstAllowedFallbackModel,
+  isSharedRestrictedSession,
+} from "@t3tools/client-runtime/sandbox";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  environmentSession,
   readEnvironmentScope,
   serverEnvironment,
   useEnvironmentScope,
@@ -129,6 +136,7 @@ import {
   environmentThreadDetails,
   environmentThreadShells,
   projectAtomOrNone,
+  selectThreadModel,
   sendMessage,
   threadEnvironment,
   threadStateAtom,
@@ -1532,6 +1540,16 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             contentSidesLeft={contentSides.left}
             contentSidesRight={contentSides.right}
           />
+          {shell && canOperate ? (
+            <RemovedModelBanner
+              environmentId={environmentId}
+              threadRef={threadRef}
+              threadModelSelection={shell.modelSelection}
+              providers={providers}
+              contentSidesLeft={contentSides.left}
+              contentSidesRight={contentSides.right}
+            />
+          ) : null}
           <ThreadTimelinePane
             threadRef={threadRef}
             guestShare={guestShare}
@@ -2331,6 +2349,75 @@ function EmptyThreadPlaceholder(props: { readonly left: number; readonly right: 
       >
         {m(msg("Ask the agent to inspect the repo, run a command, or continue the active thread."))}
       </Text>
+    </View>
+  );
+}
+
+function RemovedModelBanner(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadRef: ScopedThreadRef;
+  readonly threadModelSelection: { readonly instanceId: string; readonly model: string };
+  readonly providers: ReadonlyArray<{
+    readonly instanceId: string;
+    readonly driver: string;
+    readonly displayName?: string | undefined;
+    readonly enabled: boolean;
+    readonly models: ReadonlyArray<{ readonly slug: string; readonly name?: string | undefined }>;
+  }> | null;
+  readonly contentSidesLeft: number;
+  readonly contentSidesRight: number;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const sessionResult = useAtomValue(environmentSession.sessionStateAtom(props.environmentId));
+  const composerSettings = useAtomValue(composerSettingsAtom(props.threadRef));
+  const session = AsyncResult.getOrElse(sessionResult, () => null);
+  const isPolicyScoped = isSharedRestrictedSession(session) || session?.modelPolicy !== undefined;
+  if (!isPolicyScoped || !props.providers) return null;
+
+  const activeSelection = composerSettings.modelSelection ?? props.threadModelSelection;
+  const resolution = findFirstAllowedFallbackModel({
+    currentSelection: activeSelection,
+    providers: props.providers,
+  });
+  if (!resolution.isMissing) return null;
+  const fallback = resolution.fallback;
+
+  return (
+    <View
+      layout={{
+        paddingLeft: props.contentSidesLeft + 16,
+        paddingRight: props.contentSidesRight + 16,
+        paddingVertical: 8,
+        gap: 6,
+      }}
+      style={{ background: theme.groupedCard }}
+    >
+      <Text fontSize={12} color={theme.secondary}>
+        {fallback
+          ? m(
+              msg`Model ${{ model: activeSelection.model }} is no longer allowed. Switch to an available model to continue this thread.`,
+            )
+          : m(
+              msg`Model ${{ model: activeSelection.model }} is no longer allowed, and no models are currently available on this shared environment.`,
+            )}
+      </Text>
+      {fallback ? (
+        <Pressable
+          onPress={() =>
+            selectThreadModel(props.threadRef, {
+              instanceId: ProviderInstanceId.make(fallback.instanceId),
+              model: fallback.model,
+            })
+          }
+          layout={{ alignSelf: "flex-start", paddingHorizontal: 10, paddingVertical: 6 }}
+          style={{ background: theme.secondaryButton, cornerRadius: 8 }}
+        >
+          <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+            {m(msg`Switch to ${{ model: fallback.label }}`)}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

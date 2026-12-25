@@ -186,6 +186,7 @@ import {
   readEnvironmentScope,
   useEnvironmentScope,
   useEnvironmentsWithScope,
+  useSharedRestrictedEnvironmentIds,
 } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
@@ -283,6 +284,7 @@ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+import { Badge } from "./ui/badge";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import {
   composerDraftHasUserContent,
@@ -1038,6 +1040,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectDisplayNameByKey,
     projectIconFallbacksByKey,
   } = useSidebarLookups(excludedEnvironmentIds);
+  const sharedRestrictedEnvironmentIds = useSharedRestrictedEnvironmentIds(environments);
   const delegatedUnderParent = useDelegatedUnderParent();
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebarMobile();
@@ -4216,6 +4219,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onFileDropDraft={handleFileDrop}
                       />,
                     ];
+                    const sharedRowsByEnv = new Map<EnvironmentId, ReactNode[]>();
+                    const addSharedRow = (environmentId: EnvironmentId, node: ReactNode) => {
+                      const bucket = sharedRowsByEnv.get(environmentId);
+                      if (bucket) bucket.push(node);
+                      else sharedRowsByEnv.set(environmentId, [node]);
+                    };
                     for (const item of sidebarListItems) {
                       if (item.kind === "group") {
                         const outline = groupOutlines.get(item.key);
@@ -4304,15 +4313,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       if (item.kind === "thread") {
                         // Folders draw active rows in their own place below.
                         if (projectFolders !== null && item.section === "active") continue;
-                        if (!item.hidden)
-                          items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
+                        const rowThread = threadByKey.get(item.key)!;
+                        if (sharedRestrictedEnvironmentIds.has(rowThread.environmentId)) {
+                          if (!item.hidden) {
+                            addSharedRow(
+                              rowThread.environmentId,
+                              renderThreadRow(rowThread, item.section),
+                            );
+                          }
+                          continue;
+                        }
+                        if (!item.hidden) items.push(renderThreadRow(rowThread, item.section));
                         continue;
                       }
                       if (projectFolders !== null && item.marker === "active-placeholder") {
                         for (const folder of projectFolders) {
                           const folderRow = sidebarFolderRowId(folder.group.projectKey);
                           const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
-                          items.push(
+                          const folderEnvId = folder.group.memberProjectRefs[0]?.environmentId;
+                          const targetList =
+                            folderEnvId !== undefined &&
+                            sharedRestrictedEnvironmentIds.has(folderEnvId)
+                              ? (node: ReactNode) => addSharedRow(folderEnvId, node)
+                              : (node: ReactNode) => items.push(node);
+                          targetList(
                             <SidebarProjectFolderHeader
                               key={`project-folder:${folder.group.projectKey}`}
                               group={folder.group}
@@ -4327,10 +4351,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             />,
                           );
                           for (const thread of folder.threads) {
-                            items.push(renderThreadRow(thread, "active", folderRow));
+                            targetList(renderThreadRow(thread, "active", folderRow));
                           }
                           if (showMore || folder.canShowLess) {
-                            items.push(
+                            targetList(
                               <li
                                 key={`project-folder-more:${folder.group.projectKey}`}
                                 className="list-none"
@@ -4473,6 +4497,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           );
                           break;
                       }
+                    }
+                    if (sharedRowsByEnv.size > 0) {
+                      items.push(
+                        <li
+                          key="sidebar-shared-section"
+                          data-testid="sidebar-shared-section"
+                          className="mt-3 list-none border-t border-sidebar-border pt-2"
+                        >
+                          <div className="mb-1 flex items-center gap-1.5 px-2 text-xs font-medium text-sidebar-muted-foreground">
+                            <span>{gt({ context: "sidebar section" })`Shared`}</span>
+                          </div>
+                          <ul className="flex flex-col gap-0.5">
+                            {[...sharedRowsByEnv.entries()].map(([sharedEnvId, rows]) => (
+                              <li key={sharedEnvId} className="list-none">
+                                <div className="flex items-center gap-1.5 px-2 py-1">
+                                  <Badge variant="info" size="sm">
+                                    {environmentLabelById.get(sharedEnvId) ?? sharedEnvId}
+                                  </Badge>
+                                </div>
+                                <ul className="flex flex-col">{rows}</ul>
+                              </li>
+                            ))}
+                          </ul>
+                        </li>,
+                      );
                     }
                     return items;
                   })()}

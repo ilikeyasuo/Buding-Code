@@ -245,6 +245,7 @@ import {
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
+import { RemovedModelNotice } from "./RemovedModelNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
@@ -2220,18 +2221,26 @@ function ThreadDetailBody(
                       <FreshSessionNotice threadKey={selectedThreadKey} />
                     ) : null}
                     {props.canOperateThread ? (
-                      <ManagedRuntimeModeNotice
-                        threadKey={selectedThreadKey}
-                        threadRuntimeMode={props.selectedThread.runtimeMode}
-                        supportedRuntimeModes={
-                          props.serverConfig?.providers.find(
-                            (provider) =>
-                              provider.instanceId ===
-                              props.selectedThread.modelSelection.instanceId,
-                          )?.supportedRuntimeModes
-                        }
-                        policy={props.serverConfig?.managedPolicy}
-                      />
+                      <>
+                        <RemovedModelNotice
+                          environmentId={props.selectedThread.environmentId}
+                          threadKey={selectedThreadKey}
+                          threadModelSelection={props.selectedThread.modelSelection}
+                          providers={props.serverConfig?.providers}
+                        />
+                        <ManagedRuntimeModeNotice
+                          threadKey={selectedThreadKey}
+                          threadRuntimeMode={props.selectedThread.runtimeMode}
+                          supportedRuntimeModes={
+                            props.serverConfig?.providers.find(
+                              (provider) =>
+                                provider.instanceId ===
+                                props.selectedThread.modelSelection.instanceId,
+                            )?.supportedRuntimeModes
+                          }
+                          policy={props.serverConfig?.managedPolicy}
+                        />
+                      </>
                     ) : null}
                     {composerError !== null ? (
                       <Animated.View

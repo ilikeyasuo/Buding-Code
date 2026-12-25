@@ -12,7 +12,9 @@ import {
 } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { Discovery, relayOfflineReasonMessage } from "@t3tools/client-runtime/relay";
+import { isSharedRestrictedSession } from "@t3tools/client-runtime/sandbox";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
@@ -35,6 +37,7 @@ import {
   updateBearerConnection,
 } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { environmentSession } from "../../state/server.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -344,6 +347,10 @@ export function ConnectionEnvironmentRow(props: {
     ? hostFreezeNotice(label, presentation.serverConfig?.lastEventLoopStall, m)
     : null;
   const machine = resolveEnvironmentMachineKind(presentation.serverConfig);
+  const sessionState = useAtomValue(environmentSession.sessionStateAtom(environmentId));
+  const isSharedEnvironment = isSharedRestrictedSession(
+    AsyncResult.getOrElse(sessionState, () => null),
+  );
 
   const save = async () => {
     const result = await runAtomCommand(appAtomRegistry, updateBearerConnection, {
@@ -390,6 +397,16 @@ export function ConnectionEnvironmentRow(props: {
             >
               {label}
             </Text>
+            {isSharedEnvironment ? (
+              <View
+                layout={{ paddingHorizontal: 6, paddingVertical: 2 }}
+                style={{ background: theme.secondaryButton, cornerRadius: 6 }}
+              >
+                <Text fontSize={11} fontWeight="medium" color={theme.secondary}>
+                  {m(msg({ context: "shared sandbox environment badge" })`Shared`)}
+                </Text>
+              </View>
+            ) : null}
           </View>
           {!relay && displayUrl.trim() !== "" ? (
             <Text fontSize={12} color={theme.secondary} numberOfLines={1} iosRenderer="core-text">

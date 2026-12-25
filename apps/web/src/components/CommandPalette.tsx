@@ -272,6 +272,12 @@ import {
   remoteProjectSourceIcon,
   sourceControlHostIcon,
 } from "./CommandPaletteAddProject";
+import {
+  EMPTY_PROJECT_GIT_CLONE_DRAFT,
+  ProjectGitCloneCredentialsFields,
+  toProjectGitConfigInput,
+  type ProjectGitCloneDraft,
+} from "./git/ProjectGitConfigDialog";
 import { useCommandPaletteThreadActions } from "./CommandPaletteThreadActions";
 import {
   CommandPaletteThreadQueryContext,
@@ -696,6 +702,9 @@ function OpenCommandPaletteDialog(props: {
   );
   const [isPickingProjectFolder, setIsPickingProjectFolder] = useState(false);
   const [addProjectCloneFlow, setAddProjectCloneFlow] = useState<AddProjectCloneFlow | null>(null);
+  const [cloneGitDraft, setCloneGitDraft] = useState<ProjectGitCloneDraft>(
+    EMPTY_PROJECT_GIT_CLONE_DRAFT,
+  );
   const [newProjectFlow, setNewProjectFlow] = useState<{
     readonly environmentId: EnvironmentId;
     readonly sourcesEnvironmentId: EnvironmentId | null;
@@ -2854,6 +2863,7 @@ function OpenCommandPaletteDialog(props: {
     const flowGeneration = cloneLookupGeneration.current;
     using projectOpen = captureProjectOpen();
     setIsRemoteProjectCloning(true);
+    const gitConfig = toProjectGitConfigInput(cloneGitDraft);
     const startResult = await startProjectClone({
       environmentId: addProjectCloneFlow.environmentId,
       input: {
@@ -2862,9 +2872,13 @@ function OpenCommandPaletteDialog(props: {
         createdAt: new Date().toISOString(),
         remoteUrl: addProjectCloneFlow.remoteUrl,
         destinationPath,
+        ...(gitConfig ? { gitConfig } : {}),
       },
     });
     setIsRemoteProjectCloning(false);
+    if (startResult._tag === "Success") {
+      setCloneGitDraft(EMPTY_PROJECT_GIT_CLONE_DRAFT);
+    }
     if (startResult._tag === "Failure") {
       if (!isAtomCommandInterrupted(startResult)) {
         toastManager.add(
@@ -3788,13 +3802,18 @@ function OpenCommandPaletteDialog(props: {
         />
       ) : null}
       {addProjectCloneFlow?.step === "confirm" ? (
-        <RemoteRepositorySummary
-          source={addProjectCloneFlow.source}
-          title={
-            addProjectCloneFlow.repository?.nameWithOwner ?? addProjectCloneFlow.repositoryInput
-          }
-          description={addProjectCloneFlow.repository?.url ?? addProjectCloneFlow.remoteUrl}
-        />
+        <>
+          <RemoteRepositorySummary
+            source={addProjectCloneFlow.source}
+            title={
+              addProjectCloneFlow.repository?.nameWithOwner ?? addProjectCloneFlow.repositoryInput
+            }
+            description={addProjectCloneFlow.repository?.url ?? addProjectCloneFlow.remoteUrl}
+          />
+          <div className="shrink-0 px-3 pb-2">
+            <ProjectGitCloneCredentialsFields value={cloneGitDraft} onChange={setCloneGitDraft} />
+          </div>
+        </>
       ) : null}
       {workspaceFolderError ? (
         <div role="alert" className="px-4 py-3 text-sm text-destructive">

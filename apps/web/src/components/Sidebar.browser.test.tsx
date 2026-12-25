@@ -1837,3 +1837,65 @@ describe("sidebar thread project name", () => {
       .toBeInTheDocument();
   });
 });
+
+describe("sidebar shared restricted environments", () => {
+  it("renders local projects normally above and restricted sandbox environments under a Shared section with custom name badge", async () => {
+    using stack = new DisposableStack();
+    const localProject = project("local-app");
+    const sharedEnvId = EnvironmentId.make("sandbox-frontend");
+    const sharedProject = { ...project("shared-repo"), environmentId: sharedEnvId };
+    vi.mocked(useEnvironmentIdentities).mockReturnValue([
+      { environmentId: localProject.environmentId, label: "My Laptop" },
+      { environmentId: sharedEnvId, label: "Frontend Sandbox" },
+    ]);
+    vi.mocked(useProjects).mockReturnValue([localProject, sharedProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      threadShell(localProject.id, 0),
+      { ...threadShell(sharedProject.id, 1), environmentId: sharedEnvId },
+    ]);
+    const sessionModule = await import("../state/session");
+    const { Atom } = await import("effect/reactivity");
+    const { AuthCollaboratorClientScopes, AuthStandardClientScopes } =
+      await import("@t3tools/contracts/auth");
+    const spy = vi
+      .spyOn(sessionModule.environmentSession, "sessionStateAtom")
+      .mockImplementation((envId: EnvironmentId) =>
+        Atom.make(() =>
+          AsyncResult.success({
+            authenticated: true,
+            auth: {
+              policy: "remote-reachable" as const,
+              bootstrapMethods: ["one-time-token" as const],
+              sessionMethods: ["bearer-access-token" as const],
+              sessionCookieName: "t3_session",
+            },
+            permissions:
+              envId === sharedEnvId
+                ? [...AuthCollaboratorClientScopes]
+                : [...AuthStandardClientScopes],
+            scopes:
+              envId === sharedEnvId
+                ? [...AuthCollaboratorClientScopes]
+                : [...AuthStandardClientScopes],
+          }),
+        ),
+      );
+    stack.defer(() => spy.mockRestore());
+    stack.defer(() => vi.mocked(useEnvironmentIdentities).mockRestore());
+    stack.defer(() => vi.mocked(useProjects).mockRestore());
+    stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    const sharedSection = screen.getByTestId("sidebar-shared-section");
+    await expect.element(sharedSection).toBeVisible();
+    await expect.element(sharedSection.getByText("Shared")).toBeVisible();
+    await expect.element(sharedSection.getByText("Frontend Sandbox").first()).toBeVisible();
+    await expect.element(sharedSection.getByText("Thread 1")).toBeVisible();
+    await expect.element(screen.getByText("Thread 0").first()).toBeVisible();
+  });
+});

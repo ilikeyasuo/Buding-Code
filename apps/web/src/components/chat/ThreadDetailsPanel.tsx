@@ -47,7 +47,8 @@ import { ThreadDetailsThreadIssueRows } from "./ThreadDetailsIssueRows";
 import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { cn } from "../../lib/utils";
-import { SlidersHorizontalIcon } from "lucide-react";
+import { KeyRoundIcon, SlidersHorizontalIcon } from "lucide-react";
+import { ProjectGitConfigDialog } from "../git/ProjectGitConfigDialog";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
@@ -113,6 +114,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const order = useClientSettings(resolveThreadDetailsOrder);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
+  const [gitConfigOpen, setGitConfigOpen] = useState(false);
   const t3File = useT3ProjectFileState(
     props.environmentId,
     props.activeProjectScripts && visible.scripts ? props.gitCwd : null,
@@ -293,17 +295,33 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             ) : null,
           git:
             show.git && props.gitCwd ? (
-              <GitActionsControl
-                compact={density !== "full"}
-                showActions={visible.gitActions}
-                showChanges={showChanges}
-                gitCwd={props.gitCwd}
-                name={props.activeProjectName ?? ""}
-                workspaceMutationId={props.workspaceMutationId}
-                activeThreadRef={activeThreadRef}
-                {...(props.draftId ? { draftId: props.draftId } : {})}
-                {...(props.onOpenChanges ? { onOpenChanges: props.onOpenChanges } : {})}
-              />
+              <div className="flex flex-col">
+                <GitActionsControl
+                  compact={density !== "full"}
+                  showActions={visible.gitActions}
+                  showChanges={showChanges}
+                  gitCwd={props.gitCwd}
+                  name={props.activeProjectName ?? ""}
+                  workspaceMutationId={props.workspaceMutationId}
+                  activeThreadRef={activeThreadRef}
+                  {...(props.draftId ? { draftId: props.draftId } : {})}
+                  {...(props.onOpenChanges ? { onOpenChanges: props.onOpenChanges } : {})}
+                />
+                {folderIsRepo ? (
+                  <ThreadDetailsControl
+                    size="xs"
+                    variant="ghost"
+                    part="row"
+                    tone="muted"
+                    onClick={() => setGitConfigOpen(true)}
+                  >
+                    <KeyRoundIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
+                    <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>
+                      <T>Git identity & credentials</T>
+                    </span>
+                  </ThreadDetailsControl>
+                ) : null}
+              </div>
             ) : null,
           repositories: show.repositories ? (
             <ThreadRepositorySections
@@ -403,6 +421,17 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 <ThreadDetailsItemsMenuItems />
               </MenuPopup>
             </Menu>
+
+            {gitConfigOpen && props.gitCwd ? (
+              <ProjectGitConfigDialog
+                open
+                onOpenChange={setGitConfigOpen}
+                environmentId={props.environmentId}
+                projectId={props.projectId}
+                cwd={props.gitCwd}
+                projectName={props.activeProjectName ?? ""}
+              />
+            ) : null}
           </>
         );
       }}

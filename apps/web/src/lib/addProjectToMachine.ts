@@ -7,7 +7,7 @@ import {
 import { scopedProjectKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
-import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
+import type { ProjectCloneSnapshot, ProjectGitConfigInput } from "@t3tools/contracts/projectClone";
 import { type M, getMessages, msg, plural, part, type Msg } from "gt-react";
 import { create } from "zustand";
 
@@ -53,6 +53,7 @@ export interface AddProjectToMachineInput {
   readonly remoteUrl: string;
   readonly destinationPath: string;
   readonly files: ReadonlyArray<string>;
+  readonly gitConfig?: ProjectGitConfigInput | undefined;
 }
 
 function failureMessage(result: Parameters<typeof squashAtomCommandFailure>[0], m: M): string {
@@ -174,6 +175,7 @@ export async function addProjectToMachine(
         remoteUrl: input.remoteUrl,
         destinationPath: input.destinationPath,
         ...(input.subdirectory ? { subdirectory: input.subdirectory } : {}),
+        ...(input.gitConfig ? { gitConfig: input.gitConfig } : {}),
       },
     },
     { label: "Add project to machine", reportFailure: false },

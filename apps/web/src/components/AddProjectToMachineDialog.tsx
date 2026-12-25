@@ -44,6 +44,12 @@ import { projectEnvironment } from "../state/projects";
 import { useDebouncedValue } from "../state/queries";
 import { useEnvironmentQuery } from "../state/query";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
+import {
+  EMPTY_PROJECT_GIT_CLONE_DRAFT,
+  ProjectGitCloneCredentialsFields,
+  toProjectGitConfigInput,
+  type ProjectGitCloneDraft,
+} from "./git/ProjectGitConfigDialog";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import {
@@ -141,6 +147,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   );
   const [pathOverride, setPathOverride] = useState<string | null>(null);
   const destinationPath = pathOverride ?? defaultPath;
+  const [gitCloneDraft, setGitCloneDraft] = useState<ProjectGitCloneDraft>(
+    EMPTY_PROJECT_GIT_CLONE_DRAFT,
+  );
 
   const capabilities = source?.serverConfig?.environment.capabilities;
   const canListFiles = capabilities?.ignoredFileListing === true;
@@ -254,6 +263,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
           remoteUrl,
           destinationPath: destinationPath.trim(),
           files: [...selectedFiles.keys()],
+          gitConfig: toProjectGitConfigInput(gitCloneDraft),
         },
         request.onReady ? { waitUntilReady: true } : undefined,
       );
@@ -421,6 +431,8 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                 autoComplete="off"
               />
             </div>
+
+            <ProjectGitCloneCredentialsFields value={gitCloneDraft} onChange={setGitCloneDraft} />
 
             {canListFiles ? (
               <div className="flex flex-col gap-1.5">

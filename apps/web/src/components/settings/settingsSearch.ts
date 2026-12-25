@@ -43,6 +43,7 @@ export type SettingsPath =
   | "/settings/connections"
   | "/settings/device-management"
   | "/settings/access"
+  | "/settings/sandboxes"
   | "/settings/remote-control"
   | "/settings/channels"
   | "/settings/secrets"
@@ -132,6 +133,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/connections": msg("Environments"),
   "/settings/device-management": msg("Device management"),
   "/settings/access": msg("Sharing & access"),
+  "/settings/sandboxes": msg("Sandboxes"),
   "/settings/remote-control": msg("Remote control"),
   "/settings/channels": msg("External channels"),
   "/settings/secrets": msg("Secrets"),
@@ -194,6 +196,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/connections",
       "/settings/access",
+      "/settings/sandboxes",
       "/settings/secrets",
       "/settings/remote-control",
       "/settings/channels",
@@ -1744,6 +1747,16 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "sandboxes",
+    title: msg("Sandboxes"),
+    to: "/settings/sandboxes",
+    searchTerms: [
+      msg(
+        "docker orbstack container antigravity shared collaborator pairing link model allowlist sync disk reset",
+      ),
+    ],
+  },
+  {
     id: "linked-environments",
     peerLinksOnly: true,
     title: msg("Linked environments"),
@@ -2070,6 +2083,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/source-control": "environment-defaults",
   "/settings/worktrees": "project-defaults",
   "/settings/connections": "connections",
+  "/settings/sandboxes": null,
   "/settings/device-management": null,
   "/settings/access": "connections",
   "/settings/remote-control": null,

@@ -452,7 +452,7 @@ import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
-import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
+import { modelFallbackBannerItem, removedModelBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
 import {
@@ -487,8 +487,13 @@ import { useComposerHandleContext } from "../composerHandleContext";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { assetEnvironment } from "../state/assets";
 import {
+  findFirstAllowedFallbackModel,
+  isSharedRestrictedSession,
+} from "@t3tools/client-runtime/sandbox";
+import {
   readEnvironmentScope,
   readPreparedConnection,
+  useEnvironmentSessionState,
   usePreparedConnection,
 } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -3210,6 +3215,37 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const environmentSessionState = useEnvironmentSessionState(environmentId);
+  const activeModelSelectionForCheck =
+    (composerModelSelectionApplies ? composerSelectedModelSelection : null) ??
+    composerThreadModelSelection;
+  const removedModelBannerItems: ComposerBannerStackItem[] = (() => {
+    const session = environmentSessionState.data;
+    const isPolicyScoped = isSharedRestrictedSession(session) || session?.modelPolicy !== undefined;
+    if (!isPolicyScoped || !activeModelSelectionForCheck) return [];
+    const resolution = findFirstAllowedFallbackModel({
+      currentSelection: activeModelSelectionForCheck,
+      providers: providerStatuses,
+    });
+    if (!resolution.isMissing) return [];
+    const fallback = resolution.fallback;
+    return [
+      removedModelBannerItem(
+        {
+          modelName: activeModelSelectionForCheck.model,
+          fallbackLabel: fallback?.label ?? null,
+          onSwitch: fallback
+            ? () =>
+                onProviderModelSelectStable(
+                  ProviderInstanceId.make(fallback.instanceId),
+                  fallback.model,
+                )
+            : undefined,
+        },
+        messages,
+      ),
+    ];
+  })();
   const composerBannerItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
@@ -3283,6 +3319,7 @@ export default function ChatView(props: ChatViewProps) {
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
         ...feedbackBannerItems,
+        ...removedModelBannerItems,
         ...fallbackItems,
         ...limitRecoveryItems,
         ...extensionStatusItems,
@@ -3296,6 +3333,7 @@ export default function ChatView(props: ChatViewProps) {
     }
     return [
       ...feedbackBannerItems,
+      ...removedModelBannerItems,
       ...fallbackItems,
       ...limitRecoveryItems,
       ...extensionStatusItems,

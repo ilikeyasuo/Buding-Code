@@ -1,5 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, T, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { ConnectionTraceId } from "./ConnectionTraceId";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -20,7 +20,9 @@ import { IconButton } from "../../components/ui/IconButton";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
 import type { ConnectedEnvironmentSummary } from "../../state/remote-runtime-types";
+import { isSharedRestrictedSession } from "@t3tools/client-runtime/sandbox";
 import { serverEnvironment } from "../../state/server";
+import { environmentSession } from "../../state/session";
 import { environmentPresentations } from "../../state/presentation";
 import { ConnectionDiagnosisDetails, useConnectionDiagnosis } from "./ConnectionDiagnosisDetails";
 import { ConnectionFormField } from "./ConnectionFormField";
@@ -74,6 +76,12 @@ export function ConnectionEnvironmentRow(props: {
   };
   const serverConfig = useAtomValue(
     serverEnvironment.configValueAtom(props.environment.environmentId),
+  );
+  const sessionState = useAtomValue(
+    environmentSession.sessionStateAtom(props.environment.environmentId),
+  );
+  const isSharedEnvironment = isSharedRestrictedSession(
+    AsyncResult.getOrElse(sessionState, () => null),
   );
   const unsupported = props.environment.connectionState === "unsupported";
   const presentation = useAtomValue(
@@ -144,6 +152,13 @@ export function ConnectionEnvironmentRow(props: {
             >
               {props.environment.environmentLabel}
             </Text>
+            {isSharedEnvironment ? (
+              <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                <Text className="text-[11px] font-t3-medium text-foreground-muted">
+                  <T>Shared</T>
+                </Text>
+              </View>
+            ) : null}
           </View>
           {!props.environment.isRelayManaged && props.environment.displayUrl.trim() ? (
             <Text className="text-xs text-foreground-muted" numberOfLines={1}>

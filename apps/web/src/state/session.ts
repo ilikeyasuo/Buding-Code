@@ -3,6 +3,7 @@ import {
   createEnvironmentSessionAtoms,
   sessionDeniesScope,
 } from "@t3tools/client-runtime/state/session";
+import { isSharedRestrictedSession } from "@t3tools/client-runtime/sandbox";
 import {
   type AuthEnvironmentScope,
   type AuthSessionState,
@@ -88,6 +89,28 @@ export function useEnvironmentsWithScope(
   return useAtomValue(
     environmentsWithScopeAtom(
       `${scope}\n${environmentIdsKey(environments.map(({ environmentId }) => environmentId))}`,
+    ),
+  );
+}
+
+const sharedRestrictedEnvironmentsAtom = Atom.family((idsKey: string) => {
+  const ids = idsKey === "" ? [] : (idsKey.split("\n") as EnvironmentId[]);
+  return Atom.make((get) => {
+    const restricted = new Set<EnvironmentId>();
+    for (const id of ids) {
+      const state = AsyncResult.getOrElse(get(environmentSession.sessionStateAtom(id)), () => null);
+      if (isSharedRestrictedSession(state)) restricted.add(id);
+    }
+    return restricted;
+  }).pipe(Atom.withLabel(`web-shared-restricted-environments:${idsKey}`));
+});
+
+export function useSharedRestrictedEnvironmentIds(
+  environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
+): ReadonlySet<EnvironmentId> {
+  return useAtomValue(
+    sharedRestrictedEnvironmentsAtom(
+      environmentIdsKey(environments.map(({ environmentId }) => environmentId)),
     ),
   );
 }
