@@ -571,6 +571,7 @@ const pairingCredentialFields = {
   modelPolicy: Schema.optionalKey(AuthModelPolicy),
   maxSessionExpiresAt: Schema.optionalKey(Schema.DateTimeUtc),
   ttlMinutes: Schema.optionalKey(PositiveInt),
+  reusable: Schema.optionalKey(Schema.Boolean),
 };
 
 export const AuthCreatePairingCredentialInput = Schema.Union([

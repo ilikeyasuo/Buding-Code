@@ -285,6 +285,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Follows the relay's signed mint key manifests; older servers trust only the key pinned at link. */
   cloudMintKeyManifests: Schema.optionalKey(Schema.Boolean),
   /** Max count-windowed stream chunks a single WebSocket Ack releases when `?ackWindow=<n>` is set. */
+  /** True when this server runs inside an isolated host-managed shared sandbox container. */
+  sharedSandbox: Schema.optionalKey(Schema.Boolean),
   wsAckWindow: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;

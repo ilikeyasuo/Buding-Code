@@ -1,9 +1,11 @@
 import * as NodeWS from "@effect/platform-node/NodeWS";
-import type {
-  AuthClientSession,
-  AuthGrantScope,
-  AuthModelPolicy,
-  AuthSessionUpdateModelPolicyResult,
+import {
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+  type AuthClientSession,
+  type AuthGrantScope,
+  type AuthModelPolicy,
+  type AuthSessionUpdateModelPolicyResult,
 } from "@t3tools/contracts/auth";
 import { AuthPairingCredentialResult } from "@t3tools/contracts/auth";
 import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
@@ -116,6 +118,7 @@ export interface CreateSandboxCollaboratorPairingInput {
   readonly modelPolicy: AuthModelPolicy;
   readonly maxSessionExpiresAt?: DateTime.Utc | null;
   readonly ttlMinutes?: number;
+  readonly reusable?: boolean;
 }
 
 export interface WaitForSandboxReadyOptions {
@@ -171,6 +174,9 @@ export class SandboxAdminBridge extends Context.Service<
       endpoint: SandboxAdminEndpoint,
       input: UsageSummaryInput,
     ) => Effect.Effect<UsageSummary, SandboxAdminBridgeError>;
+    readonly getEnvironmentId: (
+      endpoint: Pick<SandboxAdminEndpoint, "sandboxId" | "loopbackPort">,
+    ) => Effect.Effect<string | null>;
     readonly getCloudLinkState: (
       endpoint: SandboxAdminEndpoint,
     ) => Effect.Effect<unknown, SandboxAdminBridgeError>;
@@ -224,11 +230,13 @@ function isCollaboratorSession(session: AuthClientSession): boolean {
   if (session.subject === SANDBOX_ADMIN_SUBJECT) return false;
   if (session.sessionId.startsWith(REUSABLE_DEV_SESSION_PREFIX)) return false;
   if (session.sessionId.startsWith(SANDBOX_ADMIN_SESSION_PREFIX)) return false;
-  return (
-    session.subject === COLLABORATOR_SUBJECT ||
-    session.modelPolicy !== undefined ||
-    session.pairingLinkId !== undefined
-  );
+  if (session.modelPolicy !== undefined) return true;
+  // Exclude unrestricted owner/T3 Connect admin sessions from collaborator listings.
+  const hasAdminScope =
+    session.scopes.includes(AuthSettingsWriteScope) ||
+    session.scopes.includes(AuthProvidersManageScope);
+  if (hasAdminScope) return false;
+  return session.subject === COLLABORATOR_SUBJECT || session.pairingLinkId !== undefined;
 }
 
 const make = Effect.gen(function* () {
@@ -495,6 +503,7 @@ const make = Effect.gen(function* () {
           ? { maxSessionExpiresAt: DateTime.formatIso(input.maxSessionExpiresAt) }
           : {}),
         ...(input.ttlMinutes !== undefined ? { ttlMinutes: input.ttlMinutes } : {}),
+        ...(input.reusable !== undefined ? { reusable: input.reusable } : {}),
       },
     );
     return yield* decodePairingCredentialResult(json).pipe(
@@ -608,6 +617,27 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const getEnvironmentId = Effect.fn("SandboxAdminBridge.getEnvironmentId")(function* (
+    endpoint: Pick<SandboxAdminEndpoint, "sandboxId" | "loopbackPort">,
+  ) {
+    const url = `http://127.0.0.1:${endpoint.loopbackPort}${READINESS_PATH}`;
+    return yield* Effect.scoped(
+      httpClient.execute(HttpClientRequest.get(url)).pipe(
+        Effect.flatMap((response) =>
+          response.status >= 200 && response.status < 300 ? response.json : Effect.succeed(null),
+        ),
+        Effect.map((json) => {
+          if (typeof json !== "object" || json === null) return null;
+          const value = (json as Record<string, unknown>).environmentId;
+          return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+        }),
+      ),
+    ).pipe(
+      Effect.timeout(READINESS_PROBE_TIMEOUT),
+      Effect.orElseSucceed(() => null),
+    );
+  });
+
   const getCloudLinkState = Effect.fn("SandboxAdminBridge.getCloudLinkState")(function* (
     endpoint: SandboxAdminEndpoint,
   ) {
@@ -675,6 +705,7 @@ const make = Effect.gen(function* () {
     updateCollaboratorModelPolicy,
     revokeCollaboratorSession,
     getUsageSummary,
+    getEnvironmentId,
     getCloudLinkState,
     createCloudLinkProof,
     applyCloudRelayConfig,

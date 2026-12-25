@@ -194,6 +194,8 @@ export const make = Effect.gen(function* () {
   const identity = yield* ServerEnvironmentIdentity;
   const hostPlatform = yield* HostProcess.Platform;
   const hostArchitecture = yield* HostProcess.Architecture;
+  const hostEnvironment = yield* HostProcess.Environment;
+  const isSharedSandbox = (hostEnvironment.T3_SANDBOX_ID ?? "").trim().length > 0;
   const hostLibc = hostPlatform === "linux" ? yield* HostProcess.LinuxLibc : undefined;
   const environmentId = yield* identity.getEnvironmentId;
   const cwdBaseName = path.basename(serverConfig.cwd).trim();
@@ -338,6 +340,7 @@ export const make = Effect.gen(function* () {
       agentFeedback: true,
       cloudMintKeyManifests: true,
       telemetryTiers: true,
+      ...(isSharedSandbox ? { sharedSandbox: true } : {}),
       wsAckWindow: MAX_SOCKET_ACK_WINDOW,
     },
   };

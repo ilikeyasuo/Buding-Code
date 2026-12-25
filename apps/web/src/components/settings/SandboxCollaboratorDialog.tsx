@@ -491,7 +491,7 @@ export function SandboxCollaboratorDialogView(props: {
                     <T>Active share links</T>
                   </h3>
                   <span className="text-muted-foreground text-xs">
-                    <T>Unused links stay here so you can copy them again anytime.</T>
+                    <T>Reusable until expired or revoked, copy anytime.</T>
                   </span>
                 </div>
                 <div className="flex flex-col divide-y rounded-lg border">

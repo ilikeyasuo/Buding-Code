@@ -59,13 +59,22 @@ export interface SandboxRelayLinkResult {
   readonly alreadyLinked: boolean;
 }
 
+export interface UnlinkSandboxRelayOptions {
+  readonly relayAccessToken?: string | undefined;
+  readonly environmentId?: string | null | undefined;
+  readonly containerRunning?: boolean | undefined;
+}
+
 export class SandboxRelayLinker extends Context.Service<
   SandboxRelayLinker,
   {
     readonly ensureLinked: (
       input: EnsureSandboxRelayLinkInput,
     ) => Effect.Effect<SandboxRelayLinkResult, SandboxRelayLinkError>;
-    readonly unlink: (endpoint: SandboxAdminBridge.SandboxAdminEndpoint) => Effect.Effect<void>;
+    readonly unlink: (
+      endpoint: SandboxAdminBridge.SandboxAdminEndpoint,
+      options?: UnlinkSandboxRelayOptions,
+    ) => Effect.Effect<void>;
   }
 >()("t3/sandbox/SandboxRelayLinker") {}
 
@@ -293,8 +302,29 @@ const make = Effect.gen(function* () {
 
   const unlink = Effect.fn("SandboxRelayLinker.unlink")(function* (
     endpoint: SandboxAdminBridge.SandboxAdminEndpoint,
+    options?: UnlinkSandboxRelayOptions,
   ) {
-    yield* adminBridge.unlinkCloud(endpoint).pipe(Effect.ignore);
+    const resolvedEnvironmentId =
+      options?.environmentId ??
+      (options?.containerRunning !== false
+        ? yield* adminBridge.getEnvironmentId(endpoint).pipe(Effect.orElseSucceed(() => null))
+        : null);
+    if (options?.containerRunning !== false) {
+      yield* adminBridge.unlinkCloud(endpoint).pipe(Effect.ignore);
+    }
+    const relayUrl = Option.getOrUndefined(configuredRelayUrl)?.trim().replace(/\/+$/u, "");
+    const relayAccessToken = options?.relayAccessToken?.trim();
+    if (!relayUrl || !relayAccessToken || !resolvedEnvironmentId) return;
+    const request = HttpClientRequest.delete(
+      `${relayUrl}/v1/client/environment-links/${encodeURIComponent(resolvedEnvironmentId)}`,
+    ).pipe(
+      HttpClientRequest.setHeader("authorization", `Bearer ${relayAccessToken}`),
+      HttpClientRequest.setHeader("accept", "application/json"),
+    );
+    yield* Effect.scoped(httpClient.execute(request)).pipe(
+      Effect.timeout(RELAY_REQUEST_TIMEOUT),
+      Effect.ignore,
+    );
   });
 
   return SandboxRelayLinker.of({

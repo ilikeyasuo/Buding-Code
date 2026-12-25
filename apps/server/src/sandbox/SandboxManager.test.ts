@@ -339,6 +339,7 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
             operation: "getUsageSummary",
           }),
         ),
+      getEnvironmentId: (endpoint) => Effect.succeed(`env-${endpoint.sandboxId}`),
       getCloudLinkState: (endpoint) =>
         Effect.sync(() => {
           const url = state.linkedUrls.get(endpoint.sandboxId);

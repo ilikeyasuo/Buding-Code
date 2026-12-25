@@ -66,6 +66,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import {
+  COLLABORATOR_REUSABLE_SUBJECT,
   MCP_APPROVAL_SUBJECT_PREFIX,
   PEER_LINK_PAIRING_SUBJECT_PREFIX,
 } from "../persistence/AuthPairingLinks.ts";
@@ -1626,6 +1627,11 @@ export const make = Effect.gen(function* () {
     proofKeyThumbprint?: string,
     callerSessionId?: AuthSessionId,
   ) {
+    const isReusableCollaborator =
+      input?.reusable === true &&
+      input?.modelPolicy !== undefined &&
+      input?.purpose !== "peer-link";
+    const maxTtlMinutes = isReusableCollaborator ? 10 * 365 * 24 * 60 : 7 * 24 * 60;
     const issued = yield* createPairingLink({
       ...(callerSessionId !== undefined ? { callerSessionId } : {}),
       ...(proofKeyThumbprint ? { proofKeyThumbprint } : {}),
@@ -1635,10 +1641,12 @@ export const make = Effect.gen(function* () {
       subject:
         input?.purpose === "peer-link" && input.access
           ? `${PEER_LINK_PAIRING_SUBJECT_PREFIX}${input.access}`
-          : "one-time-token",
+          : isReusableCollaborator
+            ? COLLABORATOR_REUSABLE_SUBJECT
+            : "one-time-token",
       ...(input?.label ? { label: input.label } : {}),
       ...(input?.ttlMinutes !== undefined
-        ? { ttl: Duration.minutes(Math.min(input.ttlMinutes, 7 * 24 * 60)) }
+        ? { ttl: Duration.minutes(Math.min(input.ttlMinutes, maxTtlMinutes)) }
         : {}),
       ...(input?.modelPolicy !== undefined ? { modelPolicy: input.modelPolicy } : {}),
       ...(input?.maxSessionExpiresAt !== undefined

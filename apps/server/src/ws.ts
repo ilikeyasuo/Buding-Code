@@ -3366,7 +3366,8 @@ export const layerSandboxWsRpc = SandboxWsRpcGroup.toLayer(
         sandboxManager.restart(input.sandboxId, { relayAccessToken: input.relayAccessToken }),
       [WS_METHODS.sandboxRecreate]: (input) =>
         sandboxManager.recreate(input.sandboxId, { relayAccessToken: input.relayAccessToken }),
-      [WS_METHODS.sandboxDelete]: (input) => sandboxManager.delete(input.sandboxId),
+      [WS_METHODS.sandboxDelete]: (input) =>
+        sandboxManager.delete(input.sandboxId, { relayAccessToken: input.relayAccessToken }),
       [WS_METHODS.sandboxResetWorkspaces]: (input) =>
         sandboxManager.resetWorkspaces(input.sandboxId),
       [WS_METHODS.sandboxSyncNow]: (input) => sandboxManager.syncNow(input.sandboxId),

@@ -261,10 +261,15 @@ function SandboxSettingsPageConnected(props: {
         }),
       );
     },
-    delete: (sandboxId) =>
-      runBoolean(m("Could not delete shared space"), () =>
-        deleteCmd({ environmentId, input: { sandboxId } }),
-      ),
+    delete: async (sandboxId) => {
+      const relayAccessToken = await readRelayAccessToken();
+      return runBoolean(m("Could not delete shared space"), () =>
+        deleteCmd({
+          environmentId,
+          input: { sandboxId, ...(relayAccessToken ? { relayAccessToken } : {}) },
+        }),
+      );
+    },
     resetWorkspaces: (sandboxId) =>
       runBoolean(m("Could not reset workspaces"), () =>
         resetCmd({ environmentId, input: { sandboxId } }),
@@ -703,22 +708,8 @@ export function SandboxSettingsView(props: {
                   ) : null}
 
                   <div className="flex flex-wrap items-center gap-1.5 border-t pt-3">
-                    {sandbox.status === "missing" ? (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        disabled={!permissions.canRecreate || isBusy}
-                        onClick={() =>
-                          void runSandboxAction(sandbox.id, gt`Shared space recreated`, () =>
-                            actions.recreate(sandbox.id),
-                          )
-                        }
-                      >
-                        <RotateCcwIcon />
-                        <T>Recreate</T>
-                      </Button>
-                    ) : sandbox.status === "running" || sandbox.status === "starting" ? (
+                    {sandbox.status === "missing" ? null : sandbox.status === "running" ||
+                      sandbox.status === "starting" ? (
                       <>
                         <Button
                           type="button"
@@ -765,6 +756,21 @@ export function SandboxSettingsView(props: {
                         <T>Start</T>
                       </Button>
                     )}
+
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={!permissions.canRecreate || isBusy}
+                      onClick={() =>
+                        void runSandboxAction(sandbox.id, gt`Shared space recreated`, () =>
+                          actions.recreate(sandbox.id),
+                        )
+                      }
+                    >
+                      <RotateCcwIcon />
+                      <T>Recreate</T>
+                    </Button>
 
                     <Button
                       type="button"

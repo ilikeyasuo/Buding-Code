@@ -148,6 +148,20 @@ const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscoveredEnviron
             // A machine saved over another route gets no T3 Connect route. An incompatible host
             // is saved when a later health check accepts it.
             const descriptor = Option.getOrUndefined(status)?.descriptor;
+            if (descriptor?.capabilities.sharedSandbox === true) {
+              // Hosted shared sandboxes are only joined explicitly via their pairing link;
+              // never auto-adopt them onto the host owner's own sidebar or notification stream.
+              const existing = saved.get(environmentId);
+              if (existing !== undefined && hasRelayRoute(existing)) {
+                const independentRoutes = connectionRoutes(existing).filter(
+                  (route) => !isRelayLearnedRoute(route),
+                );
+                if (independentRoutes.length === 1) {
+                  yield* registry.remove(environmentId).pipe(Effect.ignore);
+                }
+              }
+              continue;
+            }
             if (
               saved.has(environmentId) ||
               availability === "checking" ||

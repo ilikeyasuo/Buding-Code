@@ -26,6 +26,7 @@ import {
  */
 export const MCP_APPROVAL_SUBJECT_PREFIX = "mcp-approval:";
 export const PEER_LINK_PAIRING_SUBJECT_PREFIX = `${MCP_APPROVAL_SUBJECT_PREFIX}peer-link:`;
+export const COLLABORATOR_REUSABLE_SUBJECT = "collaborator-reusable";
 
 const SqliteFlag = Schema.Literals([0, 1]);
 
@@ -252,7 +253,10 @@ export const make = Effect.gen(function* () {
     }) =>
       sql`
         UPDATE auth_pairing_links
-        SET consumed_at = ${consumedAt}
+        SET consumed_at = CASE
+          WHEN subject = ${COLLABORATOR_REUSABLE_SUBJECT} THEN NULL
+          ELSE ${consumedAt}
+        END
         WHERE credential = ${credential}
           AND revoked_at IS NULL
           AND consumed_at IS NULL

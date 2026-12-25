@@ -65,7 +65,7 @@ const SANDBOX_ANTIGRAVITY_BINARY_PATH = `${DockerCliAdapter.SANDBOX_CONTAINER_PA
 const SANDBOX_CODEX_BINARY_PATH = `${DockerCliAdapter.SANDBOX_CONTAINER_PATHS.cliCache}/codex/current/bin/codex`;
 const DEFAULT_GRANT_EXPIRES_IN_HOURS = 24;
 const MAX_GRANT_EXPIRES_IN_HOURS = 720;
-const MAX_PAIRING_LINK_TTL_MINUTES = 7 * 24 * 60;
+const REUSABLE_NEVER_EXPIRING_TTL_MINUTES = 10 * 365 * 24 * 60;
 const MAX_PORT_ALLOCATION_ATTEMPTS = 16;
 const SANDBOX_ID_SAFE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/iu;
 
@@ -154,7 +154,10 @@ export class SandboxManager extends Context.Service<
       sandboxId: SandboxId,
       options?: { readonly relayAccessToken?: string | undefined },
     ) => Effect.Effect<SandboxSummary, SandboxError>;
-    readonly delete: (sandboxId: SandboxId) => Effect.Effect<SandboxDeleteResult, SandboxError>;
+    readonly delete: (
+      sandboxId: SandboxId,
+      options?: { readonly relayAccessToken?: string | undefined },
+    ) => Effect.Effect<SandboxDeleteResult, SandboxError>;
     readonly resetWorkspaces: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
     readonly syncNow: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
     readonly createCollaboratorGrant: (
@@ -238,6 +241,7 @@ const make = Effect.gen(function* () {
     return {
       root,
       adminToken: path.join(userdata, ".sandbox-admin-token"),
+      environmentIdFile: path.join(root, "environment-id"),
       shareLinks: path.join(root, "share-links.json"),
       userdata,
       workspaces: path.join(root, "workspaces"),
@@ -286,6 +290,29 @@ const make = Effect.gen(function* () {
     if (filtered.length !== existing.length) {
       yield* writeStoredShareLinks(sandboxId, filtered);
     }
+  });
+
+  const rememberSandboxEnvironmentId = Effect.fnUntraced(function* (
+    sandboxId: SandboxId,
+    endpoint: SandboxAdminBridge.SandboxAdminEndpoint,
+  ) {
+    const environmentId = yield* adminBridge
+      .getEnvironmentId(endpoint)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (environmentId) {
+      yield* writeSecretFile(sandboxPaths(sandboxId).environmentIdFile, `${environmentId}\n`).pipe(
+        Effect.ignore,
+      );
+    }
+    return environmentId;
+  });
+
+  const readStoredEnvironmentId = Effect.fnUntraced(function* (sandboxId: SandboxId) {
+    const raw = yield* fs
+      .readFileString(sandboxPaths(sandboxId).environmentIdFile)
+      .pipe(Effect.orElseSucceed(() => ""));
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
   });
 
   const ensureCodexCliIfPresent = Effect.fnUntraced(function* () {
@@ -928,6 +955,7 @@ const make = Effect.gen(function* () {
           detail: "Shared space server did not become ready in time.",
         });
       }
+      yield* rememberSandboxEnvironmentId(sandboxId, endpoint);
 
       yield* adminBridge.setDisplayName(endpoint, input.name).pipe(
         Effect.catch((cause) =>
@@ -1290,20 +1318,30 @@ const make = Effect.gen(function* () {
     return yield* toSummary(updated);
   });
 
-  const deleteSandbox = Effect.fn("SandboxManager.delete")(function* (sandboxId: SandboxId) {
+  const deleteSandbox = Effect.fn("SandboxManager.delete")(function* (
+    sandboxId: SandboxId,
+    options?: { readonly relayAccessToken?: string | undefined },
+  ) {
     const record = yield* loadRecordOrFail(sandboxId);
+    const storedEnvironmentId = yield* readStoredEnvironmentId(record.id);
 
     const containersBySandboxId = yield* inspectContainersMap().pipe(
       Effect.orElseSucceed(() => null),
     );
     const existing = containersBySandboxId?.get(record.id);
+    const containerRunning =
+      existing !== undefined && mapContainerState(existing.state) === "running";
+    yield* adminEndpointFor(record).pipe(
+      Effect.flatMap((endpoint) =>
+        relayLinker.unlink(endpoint, {
+          relayAccessToken: options?.relayAccessToken,
+          environmentId: storedEnvironmentId,
+          containerRunning,
+        }),
+      ),
+      Effect.ignore,
+    );
     if (existing) {
-      if (mapContainerState(existing.state) === "running") {
-        yield* adminEndpointFor(record).pipe(
-          Effect.flatMap((endpoint) => relayLinker.unlink(endpoint)),
-          Effect.ignore,
-        );
-      }
       yield* docker.removeContainer(existing.containerName, { force: true }).pipe(
         Effect.mapError(
           (cause) =>
@@ -1574,9 +1612,7 @@ const make = Effect.gen(function* () {
       ? [...AuthCollaboratorClientScopes, ...AuthCollaboratorTerminalScopes]
       : [...AuthCollaboratorClientScopes];
     const ttlMinutes =
-      expiresInHours === null
-        ? MAX_PAIRING_LINK_TTL_MINUTES
-        : Math.min(expiresInHours * 60, MAX_PAIRING_LINK_TTL_MINUTES);
+      expiresInHours === null ? REUSABLE_NEVER_EXPIRING_TTL_MINUTES : expiresInHours * 60;
     const credential = yield* adminBridge
       .createCollaboratorPairingCredential(endpoint, {
         ...(input.label !== undefined ? { label: input.label } : {}),
@@ -1584,6 +1620,7 @@ const make = Effect.gen(function* () {
         modelPolicy: input.modelPolicy,
         maxSessionExpiresAt,
         ttlMinutes,
+        reusable: true,
       })
       .pipe(
         Effect.mapError(
