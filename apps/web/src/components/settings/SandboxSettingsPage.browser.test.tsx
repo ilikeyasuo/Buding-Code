@@ -210,8 +210,8 @@ describe("SandboxSettingsView", () => {
         credential: "tok-secret-123",
         pairingUrl: "https://sbx-1.trycloudflare.com/pair#tok-secret-123",
         label: "Reviewer",
-        expiresAt: "2026-12-26T10:00:00.000Z" as never,
-        maxSessionExpiresAt: "2026-12-26T10:00:00.000Z" as never,
+        expiresAt: DateTime.makeUnsafe("2026-12-26T10:00:00.000Z"),
+        maxSessionExpiresAt: DateTime.makeUnsafe("2026-12-26T10:00:00.000Z"),
         scopes: ["orchestration:read" as const, "orchestration:operate" as const],
         modelPolicy: {
           allowedModels: [

@@ -706,17 +706,16 @@ function OpenCommandPaletteDialog(props: {
     EMPTY_PROJECT_GIT_CLONE_DRAFT,
   );
   const updateAddProjectCloneFlow = (next: AddProjectCloneFlow | null) => {
-    setAddProjectCloneFlow((current) => {
-      const sameConfirmTarget =
-        next?.step === "confirm" &&
-        current?.step === "confirm" &&
-        current.environmentId === next.environmentId &&
-        current.remoteUrl === next.remoteUrl;
-      if (!sameConfirmTarget) {
-        setCloneGitDraft(EMPTY_PROJECT_GIT_CLONE_DRAFT);
-      }
-      return next;
-    });
+    const current = addProjectCloneFlow;
+    const sameConfirmTarget =
+      next?.step === "confirm" &&
+      current?.step === "confirm" &&
+      current.environmentId === next.environmentId &&
+      current.remoteUrl === next.remoteUrl;
+    setAddProjectCloneFlow(next);
+    if (!sameConfirmTarget) {
+      setCloneGitDraft(EMPTY_PROJECT_GIT_CLONE_DRAFT);
+    }
   };
   const [newProjectFlow, setNewProjectFlow] = useState<{
     readonly environmentId: EnvironmentId;

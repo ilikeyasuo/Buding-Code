@@ -26,7 +26,6 @@ import { T, Var, useGT, useMessages } from "gt-react";
 import { useId, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useUsage } from "../../state/usage";
 import { sandboxEnvironment } from "../../state/sandbox";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -130,9 +129,7 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
     sessionsResult._tag === "Success" ? sessionsResult.value : [];
 
   const [usageWindow] = useState(buildUsageQueryWindow);
-  const [selectedEnvironmentIds] = useState<ReadonlySet<EnvironmentId>>(
-    () => new Set([props.environmentId]),
-  );
+  const selectedEnvironmentIds: ReadonlySet<EnvironmentId> = new Set([props.environmentId]);
   const usage = useUsage(usageWindow, selectedEnvironmentIds);
   const sharedUsageByLink = new Map(
     mergeSharedLinkUsage(
@@ -143,7 +140,7 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
           summary: env.summary,
         })),
     )
-      .filter((entry) => entry.sandboxId === undefined || entry.sandboxId === props.sandbox.id)
+      .filter((entry) => entry.sandboxId === props.sandbox.id)
       .map((entry) => [entry.pairingLinkId, entry.totalTokens] as const),
   );
 
@@ -157,18 +154,6 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
     reportFailure: false,
   });
 
-  const refreshCollaboratorState = () => {
-    appAtomRegistry.refresh(
-      sandboxEnvironment.listCollaboratorSessions({
-        environmentId: props.environmentId,
-        input: { sandboxId: props.sandbox.id },
-      }),
-    );
-    appAtomRegistry.refresh(
-      sandboxEnvironment.list({ environmentId: props.environmentId, input: {} }),
-    );
-  };
-
   const actions: SandboxCollaboratorActions = {
     createGrant: async (input) => {
       const result = await createGrantCmd({ environmentId: props.environmentId, input });
@@ -177,7 +162,6 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
         const err = squashAtomCommandFailure(result);
         return { _tag: "Failure", error: thrownErrorMessage(err, m) ?? "" };
       }
-      refreshCollaboratorState();
       return { _tag: "Success", value: result.value };
     },
     updateModelPolicy: async ({ sessionId, modelPolicy }) => {
@@ -197,7 +181,6 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
         );
         return false;
       }
-      refreshCollaboratorState();
       return true;
     },
     revokeSession: async (sessionId) => {
@@ -217,7 +200,6 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
         );
         return false;
       }
-      refreshCollaboratorState();
       return true;
     },
   };

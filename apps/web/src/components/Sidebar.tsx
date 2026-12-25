@@ -4331,41 +4331,61 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           const folderRow = sidebarFolderRowId(folder.group.projectKey);
                           const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
                           const memberRefs = folder.group.memberProjectRefs;
+                          const uniqueSharedEnvIds = new Set(
+                            memberRefs
+                              .map((ref) => ref.environmentId)
+                              .filter((id) => sharedRestrictedEnvironmentIds.has(id)),
+                          );
                           const allShared =
                             memberRefs.length > 0 &&
                             memberRefs.every((ref) =>
                               sharedRestrictedEnvironmentIds.has(ref.environmentId),
                             );
-                          const folderEnvId = allShared ? memberRefs[0]?.environmentId : undefined;
+                          const singleSharedEnvId =
+                            allShared && uniqueSharedEnvIds.size === 1
+                              ? [...uniqueSharedEnvIds][0]
+                              : undefined;
                           const targetList =
-                            folderEnvId !== undefined
-                              ? (node: ReactNode) => addSharedRow(folderEnvId, node)
+                            singleSharedEnvId !== undefined
+                              ? (node: ReactNode) => addSharedRow(singleSharedEnvId, node)
                               : (node: ReactNode) => items.push(node);
-                          targetList(
-                            <SidebarProjectFolderHeader
-                              key={`project-folder:${folder.group.projectKey}`}
-                              group={folder.group}
-                              collapsed={folder.collapsed}
-                              hiddenThreads={folder.hiddenThreads}
-                              onDragProject={manualProjectOrder ? setDraggedProjectKey : undefined}
-                              draggedProject={draggedProject}
-                              onDropProject={dropProject}
-                              onToggle={toggleProjectFolder}
-                              onNewThread={startThreadInProjectFolder}
-                              onContextMenu={handleProjectFolderContextMenu}
-                            />,
-                          );
-                          for (const thread of folder.threads) {
-                            if (
-                              !allShared &&
-                              sharedRestrictedEnvironmentIds.has(thread.environmentId)
-                            ) {
-                              addSharedRow(
-                                thread.environmentId,
-                                renderThreadRow(thread, "active", folderRow),
-                              );
-                            } else {
+                          if (!allShared || singleSharedEnvId !== undefined) {
+                            targetList(
+                              <SidebarProjectFolderHeader
+                                key={`project-folder:${folder.group.projectKey}`}
+                                group={folder.group}
+                                collapsed={folder.collapsed}
+                                hiddenThreads={folder.hiddenThreads}
+                                onDragProject={
+                                  manualProjectOrder ? setDraggedProjectKey : undefined
+                                }
+                                draggedProject={draggedProject}
+                                onDropProject={dropProject}
+                                onToggle={toggleProjectFolder}
+                                onNewThread={startThreadInProjectFolder}
+                                onContextMenu={handleProjectFolderContextMenu}
+                              />,
+                            );
+                          }
+                          if (singleSharedEnvId !== undefined) {
+                            for (const thread of folder.threads) {
                               targetList(renderThreadRow(thread, "active", folderRow));
+                            }
+                          } else {
+                            const folderAllThreads = [...folder.threads, ...folder.hiddenThreads];
+                            const visibleLocalThreads = folder.threads.filter(
+                              (thread) => !sharedRestrictedEnvironmentIds.has(thread.environmentId),
+                            );
+                            for (const thread of visibleLocalThreads) {
+                              items.push(renderThreadRow(thread, "active", folderRow));
+                            }
+                            for (const thread of folderAllThreads) {
+                              if (sharedRestrictedEnvironmentIds.has(thread.environmentId)) {
+                                addSharedRow(
+                                  thread.environmentId,
+                                  renderThreadRow(thread, "active", folderRow),
+                                );
+                              }
                             }
                           }
                           if (showMore || folder.canShowLess) {
@@ -4513,15 +4533,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           break;
                       }
                     }
+                    const sharedEntries: Array<readonly [EnvironmentId, ReactNode[]]> = [
+                      ...sharedRowsByEnv.entries(),
+                    ];
                     for (const sharedEnvId of sharedRestrictedEnvironmentIds) {
                       if (
+                        connectedEnvironmentIds.includes(sharedEnvId) &&
                         !excludedEnvironmentIds.has(sharedEnvId) &&
                         !sharedRowsByEnv.has(sharedEnvId)
                       ) {
-                        sharedRowsByEnv.set(sharedEnvId, []);
+                        sharedEntries.push([sharedEnvId, []]);
                       }
                     }
-                    if (sharedRowsByEnv.size > 0) {
+                    if (sharedEntries.length > 0) {
                       items.push(
                         <li
                           key="sidebar-shared-section"
@@ -4532,7 +4556,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             <span>{gt({ context: "sidebar section" })`Shared`}</span>
                           </div>
                           <ul className="flex flex-col gap-0.5">
-                            {[...sharedRowsByEnv.entries()].map(([sharedEnvId, rows]) => (
+                            {sharedEntries.map(([sharedEnvId, rows]) => (
                               <li key={sharedEnvId} className="list-none">
                                 <div className="flex items-center justify-between gap-1.5 px-2 py-1">
                                   <Badge variant="info" size="sm">

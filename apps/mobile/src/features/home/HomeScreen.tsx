@@ -929,6 +929,7 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozePresetsByEnvironmentId,
     rowPermissionsByEnvironmentId,
     environmentLabelsById,
+    sharedEnvironmentIds,
     searchQuery: props.searchQuery,
     selectedThreadKey,
     selectionMode,

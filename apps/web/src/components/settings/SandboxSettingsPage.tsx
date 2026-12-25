@@ -34,7 +34,6 @@ import { useId, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { sandboxEnvironment } from "../../state/sandbox";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -190,11 +189,6 @@ function SandboxSettingsPageConnected(props: {
   const resetCmd = useAtomCommand(sandboxEnvironment.resetWorkspaces, { reportFailure: false });
   const syncCmd = useAtomCommand(sandboxEnvironment.syncNow, { reportFailure: false });
 
-  const refreshHealth = () =>
-    appAtomRegistry.refresh(sandboxEnvironment.health({ environmentId, input: {} }));
-  const refreshList = () =>
-    appAtomRegistry.refresh(sandboxEnvironment.list({ environmentId, input: {} }));
-
   const runBoolean = async (
     errorTitle: string,
     call: () => Promise<AtomCommandResult<unknown, unknown>>,
@@ -212,7 +206,6 @@ function SandboxSettingsPageConnected(props: {
       );
       return false;
     }
-    refreshList();
     return true;
   };
 
@@ -228,9 +221,7 @@ function SandboxSettingsPageConnected(props: {
             description: thrownErrorMessage(err, m) ?? m("An error occurred."),
           }),
         );
-        return;
       }
-      refreshHealth();
     },
     create: async (input) => {
       const result = await createCmd({ environmentId, input });
@@ -239,7 +230,6 @@ function SandboxSettingsPageConnected(props: {
         const err = squashAtomCommandFailure(result);
         return { _tag: "Failure", error: thrownErrorMessage(err, m) ?? "" };
       }
-      refreshList();
       return { _tag: "Success", value: result.value };
     },
     rename: (sandboxId, name) =>
@@ -849,6 +839,7 @@ export function SandboxSettingsView(props: {
           />
         ) : (
           <SandboxCollaboratorDialog
+            key={`${environmentId}:${collaboratorSandbox.id}`}
             open
             onOpenChange={(open) => {
               if (!open) setCollaboratorSandbox(null);
