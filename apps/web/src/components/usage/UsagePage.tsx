@@ -58,6 +58,15 @@ import type { EnvironmentUsageStatus } from "@t3tools/client-runtime/state/usage
 import { useUsage } from "../../state/usage";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
+  mergeSharedLinkUsage,
+  type SharedLinkUsageTotals,
+} from "@t3tools/client-runtime/usage/shared-link-usage";
+import {
+  resolveUsageWindow,
+  windowPresetDays,
+  type UsageWindowPreset,
+} from "@t3tools/client-runtime/usage/usage-window-presets";
+import {
   enumerateDays,
   enumerateHourStarts,
   formatCount,
@@ -66,7 +75,6 @@ import {
   formatPercent,
   formatTokens,
   formatUsd,
-  makeWindow,
 } from "@t3tools/shared/usageFormat";
 import {
   formatUsageContractMismatch,
@@ -100,6 +108,7 @@ import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { UsageAccessQuestion, type UsageAccessPrompt } from "./UsageAccessDialog";
 import { AccountCreditsBillingPanel } from "./AccountCreditsBillingPanel";
 import { AgentUsageReport } from "./AgentUsageReport";
+import { SharedLinkUsageReport } from "./SharedLinkUsageReport";
 import { ProfileActivity, type ProfileActivityPhase } from "./ProfileActivity";
 import { UsageLimitsSection } from "./UsageLimits";
 import { UsageMachineMeter, UsageMachineMeterTrigger } from "./UsageMachineMeter";
@@ -121,6 +130,7 @@ import {
 import {
   METRIC_OPTIONS,
   WINDOW_OPTIONS,
+  WINDOW_PRESET_OPTIONS,
   resolveUsageShortcut,
   type UsageMetric,
 } from "./usageShortcuts";
@@ -140,8 +150,8 @@ function isUsageMetric(value: string | null | undefined): value is UsageMetric {
   return METRIC_OPTIONS.some((option) => option.value === value);
 }
 
-function isUsageWindowDays(value: number): value is UsagePagePreferences["windowDays"] {
-  return WINDOW_OPTIONS.some((option) => option.days === value);
+function isUsageWindowPreset(value: string | null | undefined): value is UsageWindowPreset {
+  return WINDOW_PRESET_OPTIONS.some((option) => option.preset === value);
 }
 
 const providerLabel = (provider: UsageProviderKind) => PROVIDER_PRESENTATION[provider].label;
@@ -211,20 +221,17 @@ export function UsagePage() {
   const locale = useLocale();
   const m = useMessages();
   const shortcutTitle = (
-    option: (typeof METRIC_OPTIONS)[number] | (typeof WINDOW_OPTIONS)[number],
+    option: (typeof METRIC_OPTIONS)[number] | (typeof WINDOW_PRESET_OPTIONS)[number],
   ) => {
+    if (option.command === null) return m(option.label);
     const shortcut = shortcutLabelForCommand(keybindings, option.command, {
       context: { usagePageOpen: true },
     });
     return shortcut ? gt`${{ label: m(option.label) }} (${{ shortcut }})` : m(option.label);
   };
   const [windowSelection, setWindowSelection] = useState(() => ({
-    days: preferences.windowDays,
-    window: makeWindow(
-      preferences.windowDays,
-      undefined,
-      preferences.windowDays === 1 ? "hour" : "day",
-    ),
+    preset: preferences.windowPreset,
+    window: resolveUsageWindow(preferences.windowPreset),
   }));
   const metric = preferences.metric;
   const showingLimits = metric === "limits";
@@ -236,8 +243,7 @@ export function UsagePage() {
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const hiddenProviders = new Set(preferences.hiddenProviders);
-  const { days: windowDays, window } = windowSelection;
-  const isPast24Hours = windowDays === 1;
+  const { preset: windowPreset, window } = windowSelection;
   const {
     merged: answeredUsage,
     environments,
@@ -277,12 +283,11 @@ export function UsagePage() {
     setPreferences(nextPreferences);
     saveUsagePagePreferences(nextPreferences);
   };
-  const selectWindow = (days: number) => {
-    if (!isUsageWindowDays(days)) return;
-    updatePreferences({ windowDays: days });
+  const selectWindow = (preset: UsageWindowPreset) => {
+    updatePreferences({ windowPreset: preset });
     setWindowSelection({
-      days,
-      window: makeWindow(days, undefined, days === 1 ? "hour" : "day"),
+      preset,
+      window: resolveUsageWindow(preset),
     });
   };
   const selectMetric = (nextMetric: UsageMetric) => {
@@ -336,7 +341,7 @@ export function UsagePage() {
     event.preventDefault();
     event.stopPropagation();
     if (metricOption) selectMetric(metricOption.value);
-    if (periodOption && !showingLimits) selectWindow(periodOption.days);
+    if (periodOption && !showingLimits) selectWindow(periodOption.preset);
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window capture keydown listener for usage metric, period, and close shortcuts
@@ -357,14 +362,14 @@ export function UsagePage() {
       });
       return;
     }
-    const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
+    const nextWindow = resolveUsageWindow(windowPreset);
     if (
       nextWindow.sinceDay !== window.sinceDay ||
       nextWindow.untilDay !== window.untilDay ||
       nextWindow.sinceTime !== window.sinceTime ||
       nextWindow.untilTime !== window.untilTime
     ) {
-      setWindowSelection({ days: windowDays, window: nextWindow });
+      setWindowSelection({ preset: windowPreset, window: nextWindow });
     }
     refreshingRef.current = true;
     setIsRefreshing(true);
@@ -408,7 +413,14 @@ export function UsagePage() {
     shownHourly && shownWindow.sinceTime !== undefined && shownWindow.untilTime !== undefined
       ? gt`${{ start: formatDateTimeShort(shownWindow.sinceTime, shownWindow.timeZone, hour12, locale) }} to ${{ end: formatDateTimeShort(shownWindow.untilTime, shownWindow.timeZone, hour12, locale) }}`
       : gt`${{ start: formatDayShort(shownWindow.sinceDay, locale) }} to ${{ end: formatDayShort(shownWindow.untilDay, locale) }}`;
-  const windowOptionLabel = WINDOW_OPTIONS.find((option) => option.days === windowDays)?.label;
+  const windowOptionLabel = WINDOW_PRESET_OPTIONS.find(
+    (option) => option.preset === windowPreset,
+  )?.label;
+  const sharedLinks = mergeSharedLinkUsage(shown?.environments ?? selectedEnvironments, {
+    hiddenProviders,
+    overallCostUsd: merged.costUsd,
+    overallTotalTokens: merged.totalTokens,
+  });
   const metricOptionLabel = METRIC_OPTIONS.find((option) => option.value === metric)?.label;
   const topbarContent = (
     <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-2 @4xl/usage-header:flex">
@@ -454,14 +466,14 @@ export function UsagePage() {
           <ToggleGroup
             aria-label={gt`Usage period`}
             variant="segmented"
-            value={[String(windowDays)]}
+            value={[windowPreset]}
             onValueChange={(next) => {
               const value = next[0];
-              if (value) selectWindow(Number(value));
+              if (isUsageWindowPreset(value)) selectWindow(value);
             }}
           >
-            {WINDOW_OPTIONS.map((option) => (
-              <Toggle key={option.days} value={String(option.days)} title={shortcutTitle(option)}>
+            {WINDOW_PRESET_OPTIONS.map((option) => (
+              <Toggle key={option.preset} value={option.preset} title={shortcutTitle(option)}>
                 {m(option.label)}
               </Toggle>
             ))}
@@ -495,7 +507,12 @@ export function UsagePage() {
       </div>
       <div className="ms-auto flex shrink-0 items-center justify-end gap-1 @4xl/usage-header:hidden">
         {showingLimits ? null : (
-          <Select value={String(windowDays)} onValueChange={(value) => selectWindow(Number(value))}>
+          <Select
+            value={windowPreset}
+            onValueChange={(value) => {
+              if (isUsageWindowPreset(value)) selectWindow(value);
+            }}
+          >
             <SelectTrigger
               aria-label={gt`Usage period`}
               size="compact"
@@ -505,12 +522,8 @@ export function UsagePage() {
               <SelectValue>{windowOptionLabel && m(windowOptionLabel)}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
-              {WINDOW_OPTIONS.map((option) => (
-                <SelectItem
-                  key={option.days}
-                  value={String(option.days)}
-                  title={shortcutTitle(option)}
-                >
+              {WINDOW_PRESET_OPTIONS.map((option) => (
+                <SelectItem key={option.preset} value={option.preset} title={shortcutTitle(option)}>
                   {m(option.label)}
                 </SelectItem>
               ))}
@@ -596,8 +609,9 @@ export function UsagePage() {
             ) : (
               <UsageOverview
                 merged={merged}
+                sharedLinks={sharedLinks}
                 shownWindow={shownWindow}
-                windowDays={windowDays}
+                windowPreset={windowPreset}
                 hour12={hour12}
                 days={days}
                 hours={hours}
@@ -655,8 +669,9 @@ export function UsagePage() {
 
 function UsageOverview({
   merged,
+  sharedLinks,
   shownWindow,
-  windowDays,
+  windowPreset,
   hour12,
   days,
   hours,
@@ -673,8 +688,9 @@ function UsageOverview({
   onSelectModel,
 }: {
   readonly merged: MergedUsage;
+  readonly sharedLinks: readonly SharedLinkUsageTotals[];
   readonly shownWindow: UsageSummaryInput;
-  readonly windowDays: number;
+  readonly windowPreset: UsageWindowPreset;
   readonly hour12: boolean;
   readonly days: readonly string[];
   readonly hours: readonly string[];
@@ -849,7 +865,7 @@ function UsageOverview({
     memberMessageStats,
     liveAgents,
   });
-  const savings = computeUsageSavings(merged, days, savingsPlans, windowDays);
+  const savings = computeUsageSavings(merged, days, savingsPlans, windowPresetDays(windowPreset));
   const shownHourly = shownWindow.resolution === "hour";
   const loading = usageLoading(showingKept, selectedEnvironments, refreshingUsage, hiddenProviders);
   // Copy the primitive; JSX reads of loading.partial would merge all derivations into one compiler cache
@@ -1146,6 +1162,32 @@ function UsageOverview({
             timeZone={shownWindow.timeZone}
             hour12={hour12}
             hiddenProviders={hiddenProviders}
+          />
+        </section>
+      ) : null}
+
+      {sharedLinks.length > 0 ? (
+        <section className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-medium text-foreground">
+              <T>By shared link</T>
+            </h2>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {gt`${plural(
+                { count: sharedLinks.length },
+                {
+                  one: part`${{ formatted: formatCount(sharedLinks.length, locale) }} shared link`,
+                  other: part`${{ formatted: formatCount(sharedLinks.length, locale) }} shared links`,
+                },
+              )}`}
+            </span>
+          </div>
+          <SharedLinkUsageReport
+            links={sharedLinks}
+            metric={metric}
+            loading={loadingPartial}
+            timeZone={shownWindow.timeZone}
+            hour12={hour12}
           />
         </section>
       ) : null}

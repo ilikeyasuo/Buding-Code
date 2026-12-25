@@ -2,7 +2,19 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@t3tools/contracts/usage";
+import {
+  mergeSharedLinkUsage,
+  type SharedLinkUsageTotals,
+} from "@t3tools/client-runtime/usage/shared-link-usage";
+import {
+  resolveUsageWindow,
+  type UsageWindowPreset,
+} from "@t3tools/client-runtime/usage/usage-window-presets";
+import {
+  USAGE_CONTRACT_VERSION,
+  type UsageProviderKind,
+  type UsageSharedLinkStatus,
+} from "@t3tools/contracts/usage";
 import { type RouteProp, useIsFocused, useRoute } from "@react-navigation/native";
 import { toggleUsageProvider } from "@t3tools/client-runtime/state/usage";
 import {
@@ -24,7 +36,6 @@ import {
   formatPercent,
   formatTokens,
   formatUsd,
-  makeWindow,
 } from "@t3tools/shared/usageFormat";
 import {
   formatUsageContractMismatch,
@@ -83,26 +94,40 @@ const VIEW_OPTIONS = [
 
 const WINDOW_OPTIONS = [
   {
-    value: 1,
+    value: "today",
+    label: msg({ context: "short label for today" })`Today`,
+    accessibilityLabel: msg("Today"),
+  },
+  {
+    value: "yesterday",
+    label: msg({ context: "short label for yesterday" })`Yesterday`,
+    accessibilityLabel: msg("Yesterday"),
+  },
+  {
+    value: "24h",
     label: msg({ context: "short label for the past 24 hours" })`24h`,
     accessibilityLabel: msg("Past 24 hours"),
   },
   {
-    value: 7,
+    value: "7d",
     label: msg({ context: "short label for the past 7 days" })`7d`,
     accessibilityLabel: msg("Past 7 days"),
   },
   {
-    value: 30,
+    value: "30d",
     label: msg({ context: "short label for the past 30 days" })`30d`,
     accessibilityLabel: msg("Past 30 days"),
   },
   {
-    value: 90,
+    value: "90d",
     label: msg({ context: "short label for the past 90 days" })`90d`,
     accessibilityLabel: msg("Past 90 days"),
   },
-] as const;
+] as const satisfies readonly {
+  readonly value: UsageWindowPreset;
+  readonly label: string | Msg;
+  readonly accessibilityLabel: string | Msg;
+}[];
 
 const CHART_HEIGHT = 156;
 const WIDE_CHART_HEIGHT = 260;
@@ -156,12 +181,15 @@ function UsageScreen(props: {
   // A workspace pane knows its width in the render that resizes it; measuring lags a frame.
   const width = useWorkspaceSettledContentWidth() ?? measuredWidth;
   const wide = width >= WIDE_WIDTH;
-  const [windowSelection, setWindowSelection] = useState(() => ({
-    days: 30,
-    window: makeWindow(30),
+  const [windowSelection, setWindowSelection] = useState<{
+    readonly preset: UsageWindowPreset;
+    readonly window: ReturnType<typeof resolveUsageWindow>;
+  }>(() => ({
+    preset: "30d",
+    window: resolveUsageWindow("30d"),
   }));
-  const { days: windowDays, window } = windowSelection;
-  const isPast24Hours = windowDays === 1;
+  const { preset: windowPreset, window } = windowSelection;
+  const isHourly = window.resolution === "hour";
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<UsageProviderKind>>(
@@ -195,10 +223,10 @@ function UsageScreen(props: {
 
   const days = enumerateDays(window.sinceDay, window.untilDay);
   const chartDays =
-    isPast24Hours && window.sinceTime !== undefined && window.untilTime !== undefined
+    isHourly && window.sinceTime !== undefined && window.untilTime !== undefined
       ? enumerateHourStarts(window.sinceTime, window.untilTime)
       : days;
-  const chartTotals: readonly DailyTotals[] = isPast24Hours
+  const chartTotals: readonly DailyTotals[] = isHourly
     ? merged.hourly.map((hour) => ({
         day: hour.hourStart,
         costUsd: hour.costUsd,
@@ -206,6 +234,11 @@ function UsageScreen(props: {
         byProvider: hour.byProvider,
       }))
     : merged.daily;
+  const sharedLinks = mergeSharedLinkUsage(selectedEnvironments, {
+    hiddenProviders,
+    overallCostUsd: merged.costUsd,
+    overallTotalTokens: merged.totalTokens,
+  });
 
   const [refreshingUsage, setRefreshingUsage] = useState(false);
   const refreshingRef = useRef(false);
@@ -219,22 +252,22 @@ function UsageScreen(props: {
     },
     m,
   );
-  const selectWindow = (days: number) => {
+  const selectWindow = (preset: UsageWindowPreset) => {
     setWindowSelection({
-      days,
-      window: makeWindow(days, undefined, days === 1 ? "hour" : "day"),
+      preset,
+      window: resolveUsageWindow(preset),
     });
   };
   const refreshWindow = () => {
     if (refreshingRef.current) return;
-    const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
+    const nextWindow = resolveUsageWindow(windowPreset);
     if (
       nextWindow.sinceDay !== window.sinceDay ||
       nextWindow.untilDay !== window.untilDay ||
       nextWindow.sinceTime !== window.sinceTime ||
       nextWindow.untilTime !== window.untilTime
     ) {
-      setWindowSelection({ days: windowDays, window: nextWindow });
+      setWindowSelection({ preset: windowPreset, window: nextWindow });
     }
     refreshingRef.current = true;
     setRefreshingUsage(true);
@@ -251,7 +284,7 @@ function UsageScreen(props: {
     metric,
     sinceDay: window.sinceDay,
     untilDay: window.untilDay,
-    isPast24Hours,
+    isPast24Hours: isHourly,
     timeZone: window.timeZone,
   };
 
@@ -326,7 +359,7 @@ function UsageScreen(props: {
                 ) : (
                   <SegmentedControl
                     options={windowOptions}
-                    selected={windowDays}
+                    selected={windowPreset}
                     onSelect={selectWindow}
                     size="compact"
                     className="flex-1"
@@ -368,7 +401,7 @@ function UsageScreen(props: {
                   {wide ? null : (
                     <SegmentedControl
                       options={windowOptions}
-                      selected={windowDays}
+                      selected={windowPreset}
                       onSelect={selectWindow}
                       size="compact"
                     />
@@ -433,7 +466,7 @@ function UsageScreen(props: {
                                 height={WIDE_CHART_HEIGHT}
                                 fill
                                 title={
-                                  isPast24Hours
+                                  isHourly
                                     ? metric === "cost"
                                       ? gt`Hourly cost`
                                       : gt`Hourly processed tokens`
@@ -449,7 +482,7 @@ function UsageScreen(props: {
                         )}
                         <TotalsSection
                           merged={merged}
-                          isPast24Hours={isPast24Hours}
+                          isPast24Hours={isHourly}
                           columns={width >= 900 ? 6 : wide ? 3 : 2}
                         />
                         <BreakdownSection merged={merged} metric={metric} wide={wide} />
@@ -463,6 +496,9 @@ function UsageScreen(props: {
                               />
                             </View>
                           </SettingsSection>
+                        ) : null}
+                        {sharedLinks.length > 0 ? (
+                          <SharedLinksSection links={sharedLinks} metric={metric} />
                         ) : null}
                       </UsageUpdating>
                     </>
@@ -973,6 +1009,94 @@ function MetricCell(props: {
         <Text className="text-xs text-foreground-tertiary">{props.detail}</Text>
       ) : null}
     </View>
+  );
+}
+
+function sharedLinkStatusLabel(status: UsageSharedLinkStatus, resolve: MessageResolver): string {
+  switch (status) {
+    case "active":
+      return resolve(msg({ context: "shared link status" })`Active`);
+    case "expired":
+      return resolve(msg({ context: "shared link status" })`Expired`);
+    case "revoked":
+      return resolve(msg({ context: "shared link status" })`Revoked`);
+  }
+}
+
+function SharedLinksSection(props: {
+  readonly links: readonly SharedLinkUsageTotals[];
+  readonly metric: UsageChartMetric;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const locale = useFormattingLocale();
+  const cost = props.metric === "cost";
+  // Hermes lacks toSorted.
+  const ordered = [...props.links].sort((left, right) =>
+    cost
+      ? right.costUsd - left.costUsd || right.totalTokens - left.totalTokens
+      : right.totalTokens - left.totalTokens || right.costUsd - left.costUsd,
+  );
+  return (
+    <SettingsSection title={gt`By shared link`}>
+      <View className="gap-4 p-4">
+        {ordered.map((link) => {
+          const title = link.label ?? link.sandboxName ?? link.pairingLinkId.slice(0, 8);
+          const subtitle = [
+            link.sandboxName !== undefined && link.sandboxName !== title ? link.sandboxName : null,
+            sharedLinkStatusLabel(link.status, m),
+            m(
+              msg`${plural({ count: link.turns }, { one: part`${{ formatted: formatCount(link.turns, locale) }} turn`, other: part`${{ formatted: formatCount(link.turns, locale) }} turns` })}`,
+            ),
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          const primaryValue = cost
+            ? formatUsd(link.costUsd, locale)
+            : formatTokens(link.totalTokens, locale);
+          const secondaryValue = cost
+            ? formatTokens(link.totalTokens, locale)
+            : formatUsd(link.costUsd, locale);
+          return (
+            <View key={link.pairingLinkId} className="gap-1.5">
+              <View className="flex-row items-start justify-between gap-3">
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Text className="text-base font-t3-medium text-foreground" numberOfLines={1}>
+                    {title}
+                  </Text>
+                  <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                    {subtitle}
+                  </Text>
+                </View>
+                <View className="items-end gap-0.5">
+                  <Text className="text-base font-t3-medium tabular-nums text-foreground">
+                    {primaryValue}
+                  </Text>
+                  <Text className="text-xs tabular-nums text-foreground-muted">
+                    {secondaryValue}
+                  </Text>
+                </View>
+              </View>
+              <Text className="text-xs tabular-nums text-foreground-muted">
+                {gt`${{ input: formatTokens(link.totals.uncachedInputTokens, locale) }} in · ${{ cached: formatTokens(link.totals.cachedInputTokens, locale) }} cached · ${{ output: formatTokens(link.totals.outputTokens, locale) }} out`}
+              </Text>
+              {link.models.length > 0 ? (
+                <View className="gap-0.5 pl-3">
+                  {link.models.map((model) => (
+                    <Text
+                      key={`${model.provider}:${model.model}`}
+                      className="text-xs tabular-nums text-foreground-tertiary"
+                    >
+                      {gt`${{ model: model.model }} · ${{ tokens: formatTokens(model.totalTokens, locale) }} · ${{ cost: formatUsd(model.costUsd, locale) }}`}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          );
+        })}
+      </View>
+    </SettingsSection>
   );
 }
 

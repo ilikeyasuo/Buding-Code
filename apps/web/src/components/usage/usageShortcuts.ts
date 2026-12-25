@@ -1,3 +1,4 @@
+import type { UsageWindowPreset } from "@t3tools/client-runtime/usage/usage-window-presets";
 import { msg } from "gt-react";
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import type { UsageChartMetric } from "./UsageProviderChart";
@@ -11,11 +12,21 @@ export const METRIC_OPTIONS = [
 ] as const satisfies readonly { value: UsageMetric; label: string; command: KeybindingCommand }[];
 
 export const WINDOW_OPTIONS = [
-  { days: 1, label: msg("Past 24h"), command: "usage.period.day" },
-  { days: 7, label: msg("7 days"), command: "usage.period.week" },
-  { days: 30, label: msg("30 days"), command: "usage.period.month" },
-  { days: 90, label: msg("90 days"), command: "usage.period.quarter" },
+  { preset: "24h", days: 1, label: msg("Past 24h"), command: "usage.period.day" },
+  { preset: "7d", days: 7, label: msg("7 days"), command: "usage.period.week" },
+  { preset: "30d", days: 30, label: msg("30 days"), command: "usage.period.month" },
+  { preset: "90d", days: 90, label: msg("90 days"), command: "usage.period.quarter" },
 ] as const;
+
+export const WINDOW_PRESET_OPTIONS = [
+  { preset: "today", label: msg("Today"), command: null },
+  { preset: "yesterday", label: msg("Yesterday"), command: null },
+  ...WINDOW_OPTIONS,
+] as const satisfies readonly {
+  readonly preset: UsageWindowPreset;
+  readonly label: string;
+  readonly command: KeybindingCommand | null;
+}[];
 
 export function resolveUsageShortcut(
   event: ShortcutEventLike & { target: EventTarget | null },

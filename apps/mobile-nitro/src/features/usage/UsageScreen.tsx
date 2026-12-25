@@ -1,8 +1,20 @@
 import { useAtomValue } from "@effect/atom-react";
 import { toggleUsageProvider } from "@t3tools/client-runtime/state/usage";
 import { usageProgress } from "@t3tools/client-runtime/state/usage-progress";
+import {
+  mergeSharedLinkUsage,
+  type SharedLinkUsageTotals,
+} from "@t3tools/client-runtime/usage/shared-link-usage";
+import {
+  resolveUsageWindow,
+  type UsageWindowPreset,
+} from "@t3tools/client-runtime/usage/usage-window-presets";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { UsageProviderKind } from "@t3tools/contracts/usage";
+import type {
+  UsageProviderKind,
+  UsageSharedLinkStatus,
+  UsageSummaryInput,
+} from "@t3tools/contracts/usage";
 import {
   enumerateDays,
   enumerateHourStarts,
@@ -12,7 +24,6 @@ import {
   formatPercent,
   formatTokens,
   formatUsd,
-  makeWindow,
 } from "@t3tools/shared/usageFormat";
 import { formatCacheSavings, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
 import { CHATGPT_USAGE_URL } from "@t3tools/shared/usageLimits";
@@ -66,11 +77,13 @@ const VIEW_OPTIONS = [
 ] as const satisfies readonly { value: UsageView; label: string | Msg }[];
 
 const WINDOW_OPTIONS = [
-  { value: 1, label: msg({ context: "short label for the past 24 hours" })`24h` },
-  { value: 7, label: msg({ context: "short label for the past 7 days" })`7d` },
-  { value: 30, label: msg({ context: "short label for the past 30 days" })`30d` },
-  { value: 90, label: msg({ context: "short label for the past 90 days" })`90d` },
-] as const;
+  { value: "today", label: msg({ context: "short label for today" })`Today` },
+  { value: "yesterday", label: msg({ context: "short label for yesterday" })`Yesterday` },
+  { value: "24h", label: msg({ context: "short label for the past 24 hours" })`24h` },
+  { value: "7d", label: msg({ context: "short label for the past 7 days" })`7d` },
+  { value: "30d", label: msg({ context: "short label for the past 30 days" })`30d` },
+  { value: "90d", label: msg({ context: "short label for the past 90 days" })`90d` },
+] as const satisfies readonly { readonly value: UsageWindowPreset; readonly label: string | Msg }[];
 
 const CHART_HEIGHT = 156;
 const providerLabel = (provider: UsageProviderKind) => PROVIDER_LABEL[provider];
@@ -106,17 +119,17 @@ export function UsageScreen() {
   const listBottomPadding = useListBottomPadding(18);
   const [view, setView] = useState<UsageView>("limits");
   const [windowSelection, setWindowSelection] = useState<{
-    readonly days: number;
-    readonly window: ReturnType<typeof makeWindow>;
+    readonly preset: UsageWindowPreset;
+    readonly window: UsageSummaryInput;
   } | null>(null);
   const showingLimits = view === "limits";
   const resolvedWindowSelection =
     !showingLimits && windowSelection === null
-      ? { days: 30, window: makeWindow(30) }
+      ? { preset: "30d" as UsageWindowPreset, window: resolveUsageWindow("30d") }
       : windowSelection;
-  const windowDays = resolvedWindowSelection?.days ?? 30;
+  const windowPreset = resolvedWindowSelection?.preset ?? "30d";
   const window = resolvedWindowSelection?.window ?? null;
-  const isPast24Hours = windowDays === 1;
+  const isHourly = window?.resolution === "hour";
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<UsageProviderKind>>(
@@ -156,15 +169,17 @@ export function UsageScreen() {
 
   const selectView = useCallback((next: UsageView) => {
     if (next !== "limits") {
-      setWindowSelection((current) => current ?? { days: 30, window: makeWindow(30) });
+      setWindowSelection(
+        (current) => current ?? { preset: "30d", window: resolveUsageWindow("30d") },
+      );
     }
     setView(next);
   }, []);
-  const selectWindow = (days: number) =>
-    setWindowSelection({ days, window: makeWindow(days, undefined, days === 1 ? "hour" : "day") });
+  const selectWindow = (preset: UsageWindowPreset) =>
+    setWindowSelection({ preset, window: resolveUsageWindow(preset) });
   const refreshWindow = () => {
     if (refreshingRef.current) return;
-    const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
+    const nextWindow = resolveUsageWindow(windowPreset);
     if (
       window === null ||
       nextWindow.sinceDay !== window.sinceDay ||
@@ -172,7 +187,7 @@ export function UsageScreen() {
       nextWindow.sinceTime !== window.sinceTime ||
       nextWindow.untilTime !== window.untilTime
     ) {
-      setWindowSelection({ days: windowDays, window: nextWindow });
+      setWindowSelection({ preset: windowPreset, window: nextWindow });
     }
     refreshingRef.current = true;
     setRefreshingUsage(true);
@@ -185,10 +200,10 @@ export function UsageScreen() {
   const chartDays =
     window === null
       ? []
-      : isPast24Hours && window.sinceTime !== undefined && window.untilTime !== undefined
+      : isHourly && window.sinceTime !== undefined && window.untilTime !== undefined
         ? enumerateHourStarts(window.sinceTime, window.untilTime)
         : enumerateDays(window.sinceDay, window.untilDay);
-  const chartTotals: readonly DailyTotals[] = isPast24Hours
+  const chartTotals: readonly DailyTotals[] = isHourly
     ? merged.hourly.map((hour) => ({
         day: hour.hourStart,
         costUsd: hour.costUsd,
@@ -196,6 +211,13 @@ export function UsageScreen() {
         byProvider: hour.byProvider,
       }))
     : merged.daily;
+  const sharedLinks = showingLimits
+    ? []
+    : mergeSharedLinkUsage(selectedEnvironments, {
+        hiddenProviders,
+        overallCostUsd: merged.costUsd,
+        overallTotalTokens: merged.totalTokens,
+      });
 
   const showEnvironmentFilter = environments.length > 1 || selectedEnvironmentIds !== null;
   const selectEnvironment = (id: EnvironmentId | null) =>
@@ -294,7 +316,7 @@ export function UsageScreen() {
       <View layout={{ paddingTop: 10, paddingBottom: 12 }}>
         <SegmentedControl
           options={windowOptions}
-          selected={windowDays}
+          selected={windowPreset}
           onSelect={selectWindow}
           compact
         />
@@ -366,7 +388,7 @@ export function UsageScreen() {
             days={chartDays}
             daily={chartTotals}
             metric={metric}
-            isPast24Hours={isPast24Hours}
+            isPast24Hours={isHourly}
             sinceDay={window.sinceDay}
             untilDay={window.untilDay}
             timeZone={window.timeZone}
@@ -374,7 +396,7 @@ export function UsageScreen() {
           />,
         ),
       );
-      add("totals", dim(<TotalsSection merged={merged} isPast24Hours={isPast24Hours} />));
+      add("totals", dim(<TotalsSection merged={merged} isPast24Hours={isHourly} />));
       if (metric === "cost" ? merged.costUsd > 0 : merged.totalTokens > 0) {
         add("breakdown", dim(<BreakdownSection merged={merged} metric={metric} />));
       }
@@ -389,6 +411,9 @@ export function UsageScreen() {
             </SectionCard>,
           ),
         );
+      }
+      if (sharedLinks.length > 0) {
+        add("sharedLinks", dim(<SharedLinksSection links={sharedLinks} metric={metric} />));
       }
     }
   }
@@ -713,6 +738,104 @@ function UsageRows(props: {
         );
       })}
     </View>
+  );
+}
+
+function sharedLinkStatusLabel(status: UsageSharedLinkStatus, resolve: MessageResolver): string {
+  switch (status) {
+    case "active":
+      return resolve(msg({ context: "shared link status" })`Active`);
+    case "expired":
+      return resolve(msg({ context: "shared link status" })`Expired`);
+    case "revoked":
+      return resolve(msg({ context: "shared link status" })`Revoked`);
+  }
+}
+
+function SharedLinksSection(props: {
+  readonly links: readonly SharedLinkUsageTotals[];
+  readonly metric: UsageChartMetric;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const locale = useFormattingLocale();
+  const cost = props.metric === "cost";
+  const ordered = [...props.links].sort((left, right) =>
+    cost
+      ? right.costUsd - left.costUsd || right.totalTokens - left.totalTokens
+      : right.totalTokens - left.totalTokens || right.costUsd - left.costUsd,
+  );
+  return (
+    <SectionCard title={m(msg("By shared link"))}>
+      <View layout={{ gap: 16, padding: 16 }}>
+        {ordered.map((link) => {
+          const title = link.label ?? link.sandboxName ?? link.pairingLinkId.slice(0, 8);
+          const subtitle = [
+            link.sandboxName !== undefined && link.sandboxName !== title ? link.sandboxName : null,
+            sharedLinkStatusLabel(link.status, m),
+            m(
+              msg`${plural({ count: link.turns }, { one: part`${{ formatted: formatCount(link.turns, locale) }} turn`, other: part`${{ formatted: formatCount(link.turns, locale) }} turns` })}`,
+            ),
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          const primaryValue = cost
+            ? formatUsd(link.costUsd, locale)
+            : formatTokens(link.totalTokens, locale);
+          const secondaryValue = cost
+            ? formatTokens(link.totalTokens, locale)
+            : formatUsd(link.costUsd, locale);
+          return (
+            <View key={link.pairingLinkId} layout={{ gap: 6 }}>
+              <View layout={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
+                <View layout={{ flex: 1, gap: 2 }}>
+                  <Text
+                    fontSize={15}
+                    fontWeight="medium"
+                    color={theme.foreground}
+                    numberOfLines={1}
+                  >
+                    {title}
+                  </Text>
+                  <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+                    {subtitle}
+                  </Text>
+                </View>
+                <View layout={{ alignItems: "flex-end", gap: 2 }}>
+                  <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
+                    {primaryValue}
+                  </Text>
+                  <Text fontSize={12} color={theme.secondary}>
+                    {secondaryValue}
+                  </Text>
+                </View>
+              </View>
+              <Text fontSize={12} color={theme.secondary} numberOfLines={2}>
+                {m(
+                  msg`${{ input: formatTokens(link.totals.uncachedInputTokens, locale) }} in · ${{ cached: formatTokens(link.totals.cachedInputTokens, locale) }} cached · ${{ output: formatTokens(link.totals.outputTokens, locale) }} out`,
+                )}
+              </Text>
+              {link.models.length > 0 ? (
+                <View layout={{ gap: 2, paddingLeft: 12 }}>
+                  {link.models.map((model) => (
+                    <Text
+                      key={`${model.provider}:${model.model}`}
+                      fontSize={12}
+                      color={theme.tertiary}
+                      numberOfLines={1}
+                    >
+                      {m(
+                        msg`${{ model: model.model }} · ${{ tokens: formatTokens(model.totalTokens, locale) }} · ${{ cost: formatUsd(model.costUsd, locale) }}`,
+                      )}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          );
+        })}
+      </View>
+    </SectionCard>
   );
 }
 
