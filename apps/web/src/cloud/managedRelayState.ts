@@ -258,15 +258,16 @@ export function useManagedRelayDevices() {
 /** How this account can raise its tunnel cap: link T3 Chat, or upgrade the linked plan. */
 export type ManagedTunnelUpgrade = "link" | "pro" | "premier" | null;
 
-// Mirrors the relay's cap: a manual override is exact, otherwise the T3 Chat plan raises the default.
+// Mirrors the relay's cap: a manual override is exact, hosted T3 Chat plans raise the default,
+// and self-hosted relays without T3 Chat billing or an explicit override have unlimited tunnels.
 function managedTunnelCap(t3Chat: RelayT3ChatLinkResponse): {
-  readonly limit: number;
+  readonly limit: number | null;
   readonly upgrade: ManagedTunnelUpgrade;
 } {
   if (t3Chat.maxTunnelsOverride !== undefined) {
     return { limit: t3Chat.maxTunnelsOverride, upgrade: null };
   }
-  if (!t3Chat.available) return { limit: DEFAULT_MANAGED_TUNNEL_LIMIT, upgrade: null };
+  if (!t3Chat.available) return { limit: null, upgrade: null };
   switch (t3Chat.link?.plan) {
     case "premier":
       return { limit: T3CHAT_PLAN_TUNNEL_LIMITS.premier, upgrade: null };
