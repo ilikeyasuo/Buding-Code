@@ -519,6 +519,7 @@ const migrationEntries = [
   ],
   [181, "RefreshEscapeSearchText", () => import("./Migrations/181_RefreshEscapeSearchText.ts")],
   [182, "CollaboratorModelPolicy", () => import("./Migrations/182_CollaboratorModelPolicy.ts")],
+  [183, "SharedLinkTokenUsage", () => import("./Migrations/183_SharedLinkTokenUsage.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

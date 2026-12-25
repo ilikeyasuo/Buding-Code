@@ -4246,4 +4246,197 @@ describe("UsageService", () => {
         assert.isUndefined(decodedLegacy.cpuUsagePercent);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "populates UsageSummary.bySharedLink from host and sandbox databases and refreshes revision on status changes",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home, settings } = yield* setup;
+
+        yield* Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const sandboxDbPath = NodePath.join(
+            config.stateDir,
+            "sandboxes",
+            "sb-alpha",
+            "userdata",
+            "statev2.sqlite",
+          );
+          yield* Effect.promise(() =>
+            NodeFSP.mkdir(NodePath.dirname(sandboxDbPath), { recursive: true }),
+          );
+
+          const schemaSql = `
+            CREATE TABLE auth_pairing_links (
+              id TEXT PRIMARY KEY,
+              credential TEXT NOT NULL UNIQUE,
+              method TEXT NOT NULL,
+              scopes TEXT NOT NULL,
+              subject TEXT NOT NULL,
+              label TEXT,
+              created_at TEXT NOT NULL,
+              expires_at TEXT NOT NULL,
+              consumed_at TEXT,
+              revoked_at TEXT,
+              max_session_expires_at TEXT
+            );
+            CREATE TABLE shared_link_token_usage (
+              id TEXT PRIMARY KEY,
+              pairing_link_id TEXT NOT NULL,
+              thread_id TEXT,
+              turn_id TEXT,
+              parent_turn_id TEXT,
+              provider TEXT NOT NULL,
+              model TEXT NOT NULL,
+              uncached_input_tokens INTEGER NOT NULL DEFAULT 0,
+              cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+              cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+              output_tokens INTEGER NOT NULL DEFAULT 0,
+              reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+              cost_usd REAL NOT NULL DEFAULT 0,
+              recorded_at TEXT NOT NULL
+            );
+          `;
+
+          const hostDb = new NodeSqlite.DatabaseSync(config.dbPath);
+          try {
+            hostDb.exec(schemaSql);
+            hostDb
+              .prepare(
+                "INSERT INTO auth_pairing_links (id, credential, method, scopes, subject, label, created_at, expires_at, revoked_at, max_session_expires_at) VALUES (?, ?, 'one-time-token', '[]', 'sub-host', ?, '2026-08-01T00:00:00.000Z', '2026-08-10T00:00:00.000Z', NULL, '2026-08-10T00:00:00.000Z')",
+              )
+              .run("host-link-1", "cred-host-1", "Host Guest");
+            hostDb
+              .prepare(
+                "INSERT INTO shared_link_token_usage (id, pairing_link_id, provider, model, uncached_input_tokens, cached_input_tokens, cache_creation_tokens, output_tokens, reasoning_tokens, cost_usd, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              )
+              .run(
+                "host-turn-today",
+                "host-link-1",
+                "antigravity",
+                "gemini-2.5-pro",
+                600,
+                200,
+                50,
+                300,
+                80,
+                0.2,
+                "2026-08-02T10:00:00.000Z",
+              );
+            hostDb
+              .prepare(
+                "INSERT INTO shared_link_token_usage (id, pairing_link_id, provider, model, uncached_input_tokens, cached_input_tokens, cache_creation_tokens, output_tokens, reasoning_tokens, cost_usd, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              )
+              .run(
+                "host-turn-yesterday",
+                "host-link-1",
+                "antigravity",
+                "gemini-2.5-pro",
+                9000,
+                0,
+                0,
+                4000,
+                0,
+                2.5,
+                "2026-08-01T12:00:00.000Z",
+              );
+          } finally {
+            hostDb.close();
+          }
+
+          const sandboxDb = new NodeSqlite.DatabaseSync(sandboxDbPath);
+          try {
+            sandboxDb.exec(schemaSql);
+            sandboxDb
+              .prepare(
+                "INSERT INTO auth_pairing_links (id, credential, method, scopes, subject, label, created_at, expires_at, revoked_at, max_session_expires_at) VALUES (?, ?, 'one-time-token', '[]', 'sub-sb', ?, '2026-08-01T00:00:00.000Z', '2026-08-10T00:00:00.000Z', '2026-08-02T12:00:00.000Z', '2026-08-10T00:00:00.000Z')",
+              )
+              .run("sb-link-1", "cred-sb-1", "Sandbox Guest");
+            sandboxDb
+              .prepare(
+                "INSERT INTO shared_link_token_usage (id, pairing_link_id, provider, model, uncached_input_tokens, cached_input_tokens, cache_creation_tokens, output_tokens, reasoning_tokens, cost_usd, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              )
+              .run(
+                "sb-turn-today",
+                "sb-link-1",
+                "claude",
+                "claude-sonnet-4-5",
+                300,
+                100,
+                25,
+                150,
+                40,
+                0.1,
+                "2026-08-02T11:00:00.000Z",
+              );
+          } finally {
+            sandboxDb.close();
+          }
+
+          const service = yield* UsageService.make;
+          const todayInput: UsageSummaryInput = {
+            timeZone: "UTC",
+            sinceDay: UsageDay.make("2026-08-02"),
+            untilDay: UsageDay.make("2026-08-02"),
+          };
+          const summary = yield* service.readSummary(todayInput);
+          assert.isDefined(summary.bySharedLink);
+          assert.strictEqual(summary.bySharedLink?.length, 2);
+
+          const hostEntry = summary.bySharedLink?.find(
+            (entry) => entry.pairingLinkId === "host-link-1",
+          );
+          const sandboxEntry = summary.bySharedLink?.find(
+            (entry) => entry.pairingLinkId === "sb-link-1",
+          );
+          assert.strictEqual(hostEntry?.label, "Host Guest");
+          assert.strictEqual(hostEntry?.status, "active");
+          assert.strictEqual(hostEntry?.turns, 1);
+          assert.deepStrictEqual(hostEntry?.totals, {
+            uncachedInputTokens: 600,
+            cachedInputTokens: 200,
+            cacheCreationTokens: 50,
+            outputTokens: 300,
+            reasoningTokens: 80,
+          });
+          assert.strictEqual(sandboxEntry?.sandboxId, "sb-alpha");
+          assert.strictEqual(sandboxEntry?.status, "revoked");
+          assert.strictEqual(sandboxEntry?.label, "Sandbox Guest");
+          assert.strictEqual(sandboxEntry?.turns, 1);
+
+          // Unchanged read returns notModified.
+          const unchanged = yield* service.readSummary({
+            ...todayInput,
+            ifRevision: summary.revision,
+          });
+          assert.strictEqual(unchanged.notModified, true);
+
+          // Revoking the host link updates status and revision even when maxStaleMs hits cache.
+          const hostDbUpdate = new NodeSqlite.DatabaseSync(config.dbPath);
+          try {
+            hostDbUpdate
+              .prepare("UPDATE auth_pairing_links SET revoked_at = ? WHERE id = ?")
+              .run("2026-08-02T14:00:00.000Z", "host-link-1");
+          } finally {
+            hostDbUpdate.close();
+          }
+
+          const refreshed = yield* service.readSummary({
+            ...todayInput,
+            maxStaleMs: 60_000,
+            ifRevision: summary.revision,
+          });
+          assert.isUndefined(refreshed.notModified);
+          assert.notStrictEqual(refreshed.revision, summary.revision);
+          assert.strictEqual(
+            refreshed.bySharedLink?.find((entry) => entry.pairingLinkId === "host-link-1")?.status,
+            "revoked",
+          );
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(layerService({ prefix: "usage-service-shared-links", home, settings })),
+        );
+      }),
+  );
 });

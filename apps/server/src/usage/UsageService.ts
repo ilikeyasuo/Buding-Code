@@ -63,6 +63,11 @@ import {
   type PreAggregatedFileRollup,
 } from "./usageAggregation.ts";
 import { readBotAttributionSnapshot, type BotAttributionInfo } from "./usageBotAttribution.ts";
+import {
+  discoverSandboxSharedLinkSources,
+  readSandboxSharedLinkUsage,
+  resolveSharedLinkWindowBounds,
+} from "./usageSharedLinkAttribution.ts";
 import { makeUsageMachineMetricsSampler } from "./usageMachineMetrics.ts";
 import {
   createOverrideRateTable,
@@ -1871,6 +1876,21 @@ export const make = Effect.gen(function* () {
     }
   };
 
+  const readSharedLinkAttribution = Effect.fn("UsageService.readSharedLinkAttribution")(function* (
+    input: UsageSummaryInput,
+    hourlyWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null,
+  ) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const bounds = resolveSharedLinkWindowBounds(input, hourlyWindow);
+    const sandboxes = discoverSandboxSharedLinkSources(config.stateDir, config.dbPath);
+    return yield* readSandboxSharedLinkUsage({
+      sandboxes,
+      sinceIso: bounds.sinceIso,
+      untilIso: bounds.untilIso,
+      nowIso: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
+    });
+  });
+
   const scanSummary = Effect.fn("UsageService.scanSummary")(function* (
     input: UsageSummaryInput,
     settings: ServerSettingsValue,
@@ -1945,22 +1965,29 @@ export const make = Effect.gen(function* () {
             yield* Effect.all([ensureScanCacheLoaded, loadSavedRates], { concurrency: 2 }).pipe(
               Effect.forkIn(serviceScope),
             );
-            const botSnapshot = yield* Effect.sync(() =>
-              readBotAttributionSnapshot(config.stateDir, config.dbPath),
-            );
+            const [botSnapshot, bySharedLink] = yield* Effect.all([
+              Effect.sync(() => readBotAttributionSnapshot(config.stateDir, config.dbPath)),
+              readSharedLinkAttribution(input, hourlyWindow),
+            ]);
             const machine = yield* machineMetricsSampler.sample({
               activeBots: botSnapshot.bots.length,
               activeChannels: botSnapshot.activeChannels,
             });
             const finishedAtMs = yield* Clock.currentTimeMillis;
+            const { bySharedLink: _prevSharedLinks, ...baseSaved } = saved;
             // readAt stays the scan time: clients let the newest read win when two servers share a directory.
             return {
               summary: {
-                ...saved,
+                ...baseSaved,
+                ...(bySharedLink.length > 0 ? { bySharedLink } : {}),
                 sources: markedSources,
                 scanDurationMs: Math.max(0, finishedAtMs - startedAtMs),
-                revision:
-                  saved.revision ?? computeUsageSummaryRevision(input, saved.buckets, saved.byBot),
+                revision: computeUsageSummaryRevision(
+                  input,
+                  baseSaved.buckets,
+                  baseSaved.byBot,
+                  bySharedLink,
+                ),
                 machine,
               },
               fromMemory: true,
@@ -1978,15 +2005,28 @@ export const make = Effect.gen(function* () {
         summaryCacheKey(input, settings, ratesVersion, fileCacheVersion),
       );
       if (cachedSummary !== undefined && startedAtMs - cachedSummary.scannedAtMs <= maxStaleMs) {
-        const botSnapshot = yield* Effect.sync(() =>
-          readBotAttributionSnapshot(config.stateDir, config.dbPath),
-        );
+        const [botSnapshot, bySharedLink] = yield* Effect.all([
+          Effect.sync(() => readBotAttributionSnapshot(config.stateDir, config.dbPath)),
+          readSharedLinkAttribution(input, hourlyWindow),
+        ]);
         const machine = yield* machineMetricsSampler.sample({
           activeBots: botSnapshot.bots.length,
           activeChannels: botSnapshot.activeChannels,
         });
+        const { bySharedLink: _prevSharedLinks, ...baseCached } = cachedSummary.summary;
         return {
-          summary: { ...cachedSummary.summary, scanDurationMs: 0, machine },
+          summary: {
+            ...baseCached,
+            ...(bySharedLink.length > 0 ? { bySharedLink } : {}),
+            revision: computeUsageSummaryRevision(
+              input,
+              baseCached.buckets,
+              baseCached.byBot,
+              bySharedLink,
+            ),
+            scanDurationMs: 0,
+            machine,
+          },
           fromMemory: false,
         };
       }
@@ -2608,18 +2648,24 @@ export const make = Effect.gen(function* () {
       effectiveScannedAtMs < startedAtMs
         ? DateTime.makeUnsafe(effectiveScannedAtMs)
         : yield* DateTime.now;
-    const [pendingAccessRequests, machine] = yield* Effect.all(
+    const [pendingAccessRequests, machine, bySharedLink] = yield* Effect.all(
       [
         accessRequests(settings).pipe(Effect.provideContext(readerContext)),
         machineMetricsSampler.sample({
           activeBots: botAttribution.bots.length,
           activeChannels: botAttribution.activeChannels,
         }),
+        readSharedLinkAttribution(input, hourlyWindow),
       ],
-      { concurrency: 2 },
+      { concurrency: 3 },
     );
     const finishedAtMs = yield* Clock.currentTimeMillis;
-    const revision = computeUsageSummaryRevision(input, aggregated.buckets, aggregated.byBot);
+    const revision = computeUsageSummaryRevision(
+      input,
+      aggregated.buckets,
+      aggregated.byBot,
+      bySharedLink,
+    );
 
     const summary = {
       contractVersion: USAGE_CONTRACT_VERSION,
@@ -2635,6 +2681,7 @@ export const make = Effect.gen(function* () {
       accessRequests: pendingAccessRequests,
       revision,
       ...(aggregated.byBot.length > 0 ? { byBot: aggregated.byBot } : {}),
+      ...(bySharedLink.length > 0 ? { bySharedLink } : {}),
       machine,
     } satisfies UsageSummary;
 
@@ -2752,6 +2799,7 @@ function computeUsageSummaryRevision(
   input: UsageSummaryInput,
   buckets: unknown,
   byBot?: readonly unknown[],
+  bySharedLink?: readonly unknown[],
 ): string {
   const payload = [
     USAGE_CONTRACT_VERSION,
@@ -2764,6 +2812,9 @@ function computeUsageSummaryRevision(
     input.modelFilter ?? null,
     buckets,
     ...(byBot !== undefined && byBot.length > 0 ? [byBot] : []),
+    ...(bySharedLink !== undefined && bySharedLink.length > 0
+      ? ["bySharedLink", bySharedLink]
+      : []),
   ];
   return NodeCrypto.createHash("sha256").update(encodeRevisionPayload(payload)).digest("base64url");
 }
