@@ -8,6 +8,7 @@ import {
   ClientWebDeployment,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 
 export const ServerAuthPolicy = Schema.Literals([
@@ -177,6 +178,32 @@ export const AuthAdministrativeClientScopes = [
   AuthRelayConfigureScope,
 ] as const;
 
+export const AuthCollaboratorClientScopes = [
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
+  AuthSourceControlWriteScope,
+  AuthPreviewOperateScope,
+] as const;
+
+export const AuthCollaboratorTerminalScopes = [
+  AuthTerminalReadScope,
+  AuthTerminalOperateScope,
+] as const;
+
+export const AuthModelAllowlistEntry = Schema.Struct({
+  providerKind: ProviderDriverKind,
+  instanceId: Schema.optionalKey(ProviderInstanceId),
+  models: Schema.Array(TrimmedNonEmptyString),
+});
+export type AuthModelAllowlistEntry = typeof AuthModelAllowlistEntry.Type;
+
+export const AuthModelPolicy = Schema.Struct({
+  allowedModels: Schema.Array(AuthModelAllowlistEntry),
+});
+export type AuthModelPolicy = typeof AuthModelPolicy.Type;
+
 export const AuthTokenExchangeGrantType =
   "urn:ietf:params:oauth:grant-type:token-exchange" as const;
 export const AuthAccessTokenType = "urn:ietf:params:oauth:token-type:access_token" as const;
@@ -331,6 +358,8 @@ export const AuthPairingCredentialResult = Schema.Struct({
   purpose: Schema.optionalKey(Schema.Literal("peer-link")),
   /** Set when the code approves one agent sign-in at this level. Older servers omit it. */
   access: Schema.optionalKey(AuthMcpClientAccess),
+  modelPolicy: Schema.optionalKey(AuthModelPolicy),
+  maxSessionExpiresAt: Schema.optionalKey(Schema.DateTimeUtc),
 });
 export type AuthPairingCredentialResult = typeof AuthPairingCredentialResult.Type;
 
@@ -376,6 +405,8 @@ export const AuthPairingLink = Schema.Struct({
   expiresAt: Schema.DateTimeUtc,
   /** Set while a T3 Connect device waits for approval. Older servers never send it. */
   connectDeviceRequest: Schema.optionalKey(AuthConnectDeviceRequest),
+  modelPolicy: Schema.optionalKey(AuthModelPolicy),
+  maxSessionExpiresAt: Schema.optionalKey(Schema.DateTimeUtc),
 });
 export type AuthPairingLink = typeof AuthPairingLink.Type;
 
@@ -404,6 +435,9 @@ export const AuthClientSession = Schema.Struct({
    * that has one ends every session of that key. Absent without a key, and from older servers.
    */
   proofKeyThumbprint: Schema.optionalKey(TrimmedNonEmptyString),
+  modelPolicy: Schema.optionalKey(AuthModelPolicy),
+  maxSessionExpiresAt: Schema.optionalKey(Schema.DateTimeUtc),
+  pairingLinkId: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type AuthClientSession = typeof AuthClientSession.Type;
 
@@ -496,6 +530,19 @@ export const AuthRevokeClientSessionInput = Schema.Struct({
 });
 export type AuthRevokeClientSessionInput = typeof AuthRevokeClientSessionInput.Type;
 
+export const AuthSessionUpdateModelPolicyInput = Schema.Struct({
+  sessionId: AuthSessionId,
+  modelPolicy: Schema.NullOr(AuthModelPolicy),
+});
+export type AuthSessionUpdateModelPolicyInput = typeof AuthSessionUpdateModelPolicyInput.Type;
+
+export const AuthSessionUpdateModelPolicyResult = Schema.Struct({
+  updated: Schema.Boolean,
+  sessionId: AuthSessionId,
+  modelPolicy: Schema.NullOr(AuthModelPolicy),
+});
+export type AuthSessionUpdateModelPolicyResult = typeof AuthSessionUpdateModelPolicyResult.Type;
+
 export const AuthApproveConnectDeviceInput = Schema.Struct({
   pairingLinkId: TrimmedNonEmptyString,
 });
@@ -519,6 +566,8 @@ export type AuthRevokeConnectDeviceResult = typeof AuthRevokeConnectDeviceResult
 const pairingCredentialFields = {
   label: Schema.optionalKey(TrimmedNonEmptyString),
   scopes: Schema.optionalKey(AuthGrantScopes),
+  modelPolicy: Schema.optionalKey(AuthModelPolicy),
+  maxSessionExpiresAt: Schema.optionalKey(Schema.DateTimeUtc),
 };
 
 export const AuthCreatePairingCredentialInput = Schema.Union([
@@ -549,6 +598,9 @@ export const AuthSessionState = Schema.Struct({
   /** This client's own session, so it can tell what it did from what another client did. */
   sessionId: Schema.optionalKey(AuthSessionId),
   expiresAt: Schema.optionalKey(Schema.DateTimeUtc),
+  modelPolicy: Schema.optionalKey(AuthModelPolicy),
+  maxSessionExpiresAt: Schema.optionalKey(Schema.DateTimeUtc),
+  pairingLinkId: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type AuthSessionState = typeof AuthSessionState.Type;
 

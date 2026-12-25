@@ -185,6 +185,32 @@ export const UsageBotEntry = Schema.Struct({
 });
 export type UsageBotEntry = typeof UsageBotEntry.Type;
 
+export const UsageSharedLinkStatus = Schema.Literals(["active", "expired", "revoked"]);
+export type UsageSharedLinkStatus = typeof UsageSharedLinkStatus.Type;
+
+export const UsageSharedLinkModelEntry = Schema.Struct({
+  provider: UsageProviderKind,
+  model: TrimmedNonEmptyString,
+  totals: UsageTokenTotals,
+  costUsd: Schema.Number,
+  turns: NonNegativeInt,
+});
+export type UsageSharedLinkModelEntry = typeof UsageSharedLinkModelEntry.Type;
+
+export const UsageSharedLinkEntry = Schema.Struct({
+  pairingLinkId: TrimmedNonEmptyString,
+  label: Schema.NullOr(TrimmedNonEmptyString),
+  sandboxId: Schema.optionalKey(TrimmedNonEmptyString),
+  sandboxName: Schema.optionalKey(TrimmedNonEmptyString),
+  status: UsageSharedLinkStatus,
+  totals: UsageTokenTotals,
+  costUsd: Schema.Number,
+  turns: NonNegativeInt,
+  models: Schema.Array(UsageSharedLinkModelEntry),
+  lastActiveAt: Schema.NullOr(Schema.String),
+});
+export type UsageSharedLinkEntry = typeof UsageSharedLinkEntry.Type;
+
 export const UsageMachineMetrics = Schema.Struct({
   hostname: TrimmedNonEmptyString,
   platform: TrimmedNonEmptyString,
@@ -223,6 +249,8 @@ export const UsageSummary = Schema.Struct({
   notModified: Schema.optional(Schema.Literal(true)),
   /** Per-bot usage breakdown attributed from OpenBot sessions and bot workspaces. */
   byBot: Schema.optionalKey(Schema.Array(UsageBotEntry)),
+  /** Per-shared-link collaborator usage aggregated from managed sandboxes and local links. */
+  bySharedLink: Schema.optionalKey(Schema.Array(UsageSharedLinkEntry)),
   /** Live host machine resource snapshot and OpenBot counts captured on the server. */
   machine: Schema.optionalKey(UsageMachineMetrics),
 });

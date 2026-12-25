@@ -1,17 +1,27 @@
 import { describe, expect, it } from "vite-plus/test";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
 import {
+  AuthClientSession,
+  AuthCollaboratorClientScopes,
+  AuthCollaboratorTerminalScopes,
   AuthEnvironmentScopes,
   AuthEnvironmentScope,
   authScopeRequiredResponse,
   AuthGrantScopes,
+  AuthModelPolicy,
+  AuthPairingLink,
   AuthStandardClientScopes,
   authScopeResponse,
   AuthSessionState,
   sessionGrantsScope,
 } from "./auth.ts";
 import { EnvironmentAuthInvalidError } from "./environmentHttp.ts";
+
+const decodeAuthPairingLinkJson = Schema.decodeSync(Schema.toCodecJson(AuthPairingLink));
+const decodeAuthClientSessionJson = Schema.decodeSync(Schema.toCodecJson(AuthClientSession));
+const decodeAuthSessionStateJson = Schema.decodeSync(Schema.toCodecJson(AuthSessionState));
 
 describe("authorization grants", () => {
   it("decodes legacy review credentials without offering them in new grants", () => {
@@ -163,5 +173,109 @@ describe("authorization grants", () => {
         traceId: "trace-future",
       }).credentialFailureReason,
     ).toBeUndefined();
+  });
+
+  it("limits collaborator default scopes to workspace work without host administration", () => {
+    for (const included of [
+      "orchestration:read",
+      "orchestration:operate",
+      "filesystem:read",
+      "filesystem:write",
+      "source-control:write",
+      "preview:operate",
+    ]) {
+      expect(AuthCollaboratorClientScopes).toContain(included);
+    }
+
+    for (const excluded of [
+      "settings:write",
+      "providers:manage",
+      "access:read",
+      "access:write",
+      "environment:maintain",
+      "relay:write",
+      "relay:configure",
+      "diagnostics:read",
+      "terminal:read",
+      "terminal:operate",
+    ]) {
+      expect(AuthCollaboratorClientScopes).not.toContain(excluded);
+    }
+
+    expect(AuthCollaboratorTerminalScopes).toEqual(["terminal:read", "terminal:operate"]);
+  });
+
+  it("decodes AuthModelPolicy and rejects empty model strings", () => {
+    const decode = Schema.decodeUnknownExit(AuthModelPolicy);
+
+    expect(
+      Exit.isSuccess(
+        decode({
+          allowedModels: [{ providerKind: "antigravity", models: ["gemini-4-neon-medium"] }],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decode({
+          allowedModels: [{ providerKind: "antigravity", models: [""] }],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decode({
+          allowedModels: [{ providerKind: "antigravity", models: ["   "] }],
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("accepts optional collaborator policy fields on pairing and session DTOs", () => {
+    const policy = {
+      allowedModels: [{ providerKind: "antigravity", models: ["gemini-4-neon-medium"] }],
+    };
+
+    const pairingLink = decodeAuthPairingLinkJson({
+      id: "link-1",
+      scopes: ["orchestration:read"],
+      subject: "collaborator",
+      createdAt: "2026-12-25T09:00:00.000Z",
+      expiresAt: "2026-12-26T09:00:00.000Z",
+      modelPolicy: policy,
+      maxSessionExpiresAt: "2026-12-26T09:00:00.000Z",
+    });
+    expect(pairingLink.modelPolicy?.allowedModels[0]?.models).toEqual(["gemini-4-neon-medium"]);
+
+    const session = decodeAuthClientSessionJson({
+      sessionId: "sess-1",
+      subject: "collaborator",
+      scopes: ["orchestration:read"],
+      method: "dpop-access-token",
+      client: { deviceType: "desktop" },
+      issuedAt: "2026-12-25T09:00:00.000Z",
+      expiresAt: "2026-12-25T13:00:00.000Z",
+      lastConnectedAt: null,
+      connected: true,
+      current: false,
+      modelPolicy: policy,
+      maxSessionExpiresAt: "2026-12-26T09:00:00.000Z",
+      pairingLinkId: "link-1",
+    });
+    expect(session.pairingLinkId).toBe("link-1");
+
+    const sessionState = decodeAuthSessionStateJson({
+      authenticated: true,
+      auth: {
+        policy: "remote-reachable",
+        bootstrapMethods: ["one-time-token"],
+        sessionMethods: ["dpop-access-token"],
+        sessionCookieName: "session",
+      },
+      modelPolicy: policy,
+      maxSessionExpiresAt: "2026-12-26T09:00:00.000Z",
+      pairingLinkId: "link-1",
+    });
+    expect(sessionState.pairingLinkId).toBe("link-1");
   });
 });

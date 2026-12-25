@@ -108,8 +108,25 @@ import { ExternalLauncherError, LaunchEditorInput } from "./editor.ts";
 import {
   AuthAccessStreamError,
   AuthAccessStreamEvent,
+  AuthClientSession,
+  AuthSessionUpdateModelPolicyInput,
+  AuthSessionUpdateModelPolicyResult,
   EnvironmentAuthorizationError,
 } from "./auth.ts";
+import {
+  SandboxCollaboratorGrantInput,
+  SandboxCollaboratorGrantResult,
+  SandboxCreateInput,
+  SandboxDeleteResult,
+  SandboxDockerHealth,
+  SandboxError,
+  SandboxIdInput,
+  SandboxRenameInput,
+  SandboxRevokeSessionInput,
+  SandboxRevokeSessionResult,
+  SandboxSessionPolicyUpdateInput,
+  SandboxSummary,
+} from "./sandbox.ts";
 import { ClientActivityReportInput } from "./background.ts";
 import {
   FilesystemGetMetadataInput,
@@ -168,6 +185,9 @@ import {
 } from "./worktreeSetup.ts";
 import {
   GitActionProgressEvent,
+  ProjectGitConfigGetInput,
+  ProjectGitConfigSetInput,
+  ProjectGitConfigStatus,
   VcsSwitchRefInput,
   VcsSwitchRefResult,
   GitCommandError,
@@ -1195,6 +1215,24 @@ export const WS_METHODS = {
   projectCloneCancel: "projectClone.cancel",
   projectCloneRetry: "projectClone.retry",
   subscribeProjectClones: "subscribeProjectClones",
+  projectGitConfigGet: "projectGitConfig.get",
+  projectGitConfigSet: "projectGitConfig.set",
+  authSessionUpdateModelPolicy: "auth.sessionUpdateModelPolicy",
+  sandboxHealth: "sandbox.health",
+  sandboxList: "sandbox.list",
+  sandboxCreate: "sandbox.create",
+  sandboxRename: "sandbox.rename",
+  sandboxStart: "sandbox.start",
+  sandboxStop: "sandbox.stop",
+  sandboxRestart: "sandbox.restart",
+  sandboxRecreate: "sandbox.recreate",
+  sandboxDelete: "sandbox.delete",
+  sandboxResetWorkspaces: "sandbox.resetWorkspaces",
+  sandboxSyncNow: "sandbox.syncNow",
+  sandboxCreateCollaboratorGrant: "sandbox.createCollaboratorGrant",
+  sandboxListCollaboratorSessions: "sandbox.listCollaboratorSessions",
+  sandboxUpdateCollaboratorModelPolicy: "sandbox.updateCollaboratorModelPolicy",
+  sandboxRevokeCollaboratorSession: "sandbox.revokeCollaboratorSession",
 
   subscribeVcsStatus: "subscribeVcsStatus",
   subscribeVcsBranch: "subscribeVcsBranch",
@@ -2225,6 +2263,120 @@ const WsSubscribeProjectClonesRpc = Rpc.make(WS_METHODS.subscribeProjectClones, 
   error: EnvironmentAuthorizationError,
   stream: true,
 });
+
+const WsProjectGitConfigGetRpc = Rpc.make(WS_METHODS.projectGitConfigGet, {
+  payload: ProjectGitConfigGetInput,
+  success: ProjectGitConfigStatus,
+  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectGitConfigSetRpc = Rpc.make(WS_METHODS.projectGitConfigSet, {
+  payload: ProjectGitConfigSetInput,
+  success: ProjectGitConfigStatus,
+  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsAuthSessionUpdateModelPolicyRpc = Rpc.make(WS_METHODS.authSessionUpdateModelPolicy, {
+  payload: AuthSessionUpdateModelPolicyInput,
+  success: AuthSessionUpdateModelPolicyResult,
+  error: Schema.Union([AuthAccessStreamError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxHealthRpc = Rpc.make(WS_METHODS.sandboxHealth, {
+  payload: Schema.Struct({}),
+  success: SandboxDockerHealth,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxListRpc = Rpc.make(WS_METHODS.sandboxList, {
+  payload: Schema.Struct({}),
+  success: Schema.Array(SandboxSummary),
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxCreateRpc = Rpc.make(WS_METHODS.sandboxCreate, {
+  payload: SandboxCreateInput,
+  success: SandboxSummary,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxRenameRpc = Rpc.make(WS_METHODS.sandboxRename, {
+  payload: SandboxRenameInput,
+  success: SandboxSummary,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxStartRpc = Rpc.make(WS_METHODS.sandboxStart, {
+  payload: SandboxIdInput,
+  success: SandboxSummary,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxStopRpc = Rpc.make(WS_METHODS.sandboxStop, {
+  payload: SandboxIdInput,
+  success: SandboxSummary,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxRestartRpc = Rpc.make(WS_METHODS.sandboxRestart, {
+  payload: SandboxIdInput,
+  success: SandboxSummary,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxRecreateRpc = Rpc.make(WS_METHODS.sandboxRecreate, {
+  payload: SandboxIdInput,
+  success: SandboxSummary,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxDeleteRpc = Rpc.make(WS_METHODS.sandboxDelete, {
+  payload: SandboxIdInput,
+  success: SandboxDeleteResult,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxResetWorkspacesRpc = Rpc.make(WS_METHODS.sandboxResetWorkspaces, {
+  payload: SandboxIdInput,
+  success: SandboxSummary,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxSyncNowRpc = Rpc.make(WS_METHODS.sandboxSyncNow, {
+  payload: SandboxIdInput,
+  success: SandboxSummary,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxCreateCollaboratorGrantRpc = Rpc.make(WS_METHODS.sandboxCreateCollaboratorGrant, {
+  payload: SandboxCollaboratorGrantInput,
+  success: SandboxCollaboratorGrantResult,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxListCollaboratorSessionsRpc = Rpc.make(WS_METHODS.sandboxListCollaboratorSessions, {
+  payload: SandboxIdInput,
+  success: Schema.Array(AuthClientSession),
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxUpdateCollaboratorModelPolicyRpc = Rpc.make(
+  WS_METHODS.sandboxUpdateCollaboratorModelPolicy,
+  {
+    payload: SandboxSessionPolicyUpdateInput,
+    success: AuthSessionUpdateModelPolicyResult,
+    error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsSandboxRevokeCollaboratorSessionRpc = Rpc.make(
+  WS_METHODS.sandboxRevokeCollaboratorSession,
+  {
+    payload: SandboxRevokeSessionInput,
+    success: SandboxRevokeSessionResult,
+    error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+  },
+);
 
 const WsSourceControlPublishRepositoryRpc = Rpc.make(WS_METHODS.sourceControlPublishRepository, {
   payload: SourceControlPublishRepositoryInput,
@@ -4347,6 +4499,24 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectCloneCancelRpc,
   WsProjectCloneRetryRpc,
   WsSubscribeProjectClonesRpc,
+  WsProjectGitConfigGetRpc,
+  WsProjectGitConfigSetRpc,
+  WsAuthSessionUpdateModelPolicyRpc,
+  WsSandboxHealthRpc,
+  WsSandboxListRpc,
+  WsSandboxCreateRpc,
+  WsSandboxRenameRpc,
+  WsSandboxStartRpc,
+  WsSandboxStopRpc,
+  WsSandboxRestartRpc,
+  WsSandboxRecreateRpc,
+  WsSandboxDeleteRpc,
+  WsSandboxResetWorkspacesRpc,
+  WsSandboxSyncNowRpc,
+  WsSandboxCreateCollaboratorGrantRpc,
+  WsSandboxListCollaboratorSessionsRpc,
+  WsSandboxUpdateCollaboratorModelPolicyRpc,
+  WsSandboxRevokeCollaboratorSessionRpc,
   WsProjectsListEntriesRpc,
   WsProjectsListIgnoredFilesRpc,
   WsProjectsReadFileRpc,
