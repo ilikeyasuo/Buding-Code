@@ -269,7 +269,6 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.sourceControlAppAccess]: AuthOrchestrationReadScope,
   [WS_METHODS.sourceControlStarred]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeProjectClones]: AuthOrchestrationReadScope,
-  [WS_METHODS.projectGitConfigGet]: AuthOrchestrationReadScope,
   [WS_METHODS.sandboxHealth]: AuthAccessReadScope,
   [WS_METHODS.sandboxList]: AuthAccessReadScope,
   [WS_METHODS.sandboxListCollaboratorSessions]: AuthAccessReadScope,

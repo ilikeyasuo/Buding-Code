@@ -8,6 +8,9 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
+import { openShareSessionDialog } from "../components/chat/shareSessionDialogState";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { sandboxEnvironment } from "../state/sandbox";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -168,6 +171,9 @@ export function useThreadActionMenu(input: {
         hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
         supports,
         snoozePresets,
+        canShareSession: appAtomRegistry.get(
+          sandboxEnvironment.createCollaboratorGrant.permissionAtom(threadRef.environmentId),
+        ),
         canShareWithGuest,
         canMoveWorkspace: canMoveThreadWorkspace(thread),
         canContinueElsewhere:
@@ -336,6 +342,9 @@ export function useThreadActionMenu(input: {
           return;
         case "continue-elsewhere":
           openThreadHandoffDialog(threadRef);
+          return;
+        case "share-session":
+          openShareSessionDialog(threadRef);
           return;
         case "share-guest":
           openGuestShareDialog(threadRef);

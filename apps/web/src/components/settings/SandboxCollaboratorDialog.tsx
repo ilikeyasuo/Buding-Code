@@ -45,13 +45,13 @@ import {
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
 const EXPIRY_OPTIONS = [
   { value: "4", hours: 4 },
   { value: "24", hours: 24 },
   { value: "168", hours: 168 },
+  { value: "never", hours: null },
 ] as const;
 
 function formatGrantExpiry(value: DateTime.Utc): string {
@@ -231,7 +231,6 @@ export function SandboxCollaboratorDialogView(props: {
 
   const [label, setLabel] = useState("");
   const [expiryValue, setExpiryValue] = useState("24");
-  const [includeTerminal, setIncludeTerminal] = useState(false);
   // Keep null until the user edits so late-loading provider models default to all selected.
   const [selectedModelKeysOverride, setSelectedModelKeysOverride] = useState<Set<string> | null>(
     null,
@@ -251,7 +250,13 @@ export function SandboxCollaboratorDialogView(props: {
   });
 
   const expiryLabel = (value: string) =>
-    value === "4" ? gt`4 hours` : value === "168" ? gt`7 days` : gt`24 hours`;
+    value === "4"
+      ? gt`4 hours`
+      : value === "168"
+        ? gt`7 days`
+        : value === "never"
+          ? gt`Never`
+          : gt`24 hours`;
 
   const toggleModelKey = (target: Set<string>, key: string, checked: boolean) => {
     const next = new Set(target);
@@ -265,13 +270,13 @@ export function SandboxCollaboratorDialogView(props: {
     setCreating(true);
     setFormError(null);
     const trimmedLabel = label.trim();
-    const hours = EXPIRY_OPTIONS.find((option) => option.value === expiryValue)?.hours ?? 24;
+    const matchedOption = EXPIRY_OPTIONS.find((option) => option.value === expiryValue);
+    const hours = matchedOption ? matchedOption.hours : 24;
     const result = await props.actions.createGrant({
       sandboxId: props.sandbox.id,
       ...(trimmedLabel.length > 0 ? { label: trimmedLabel } : {}),
       modelPolicy: buildModelPolicyFromKeys(selectedModelKeys, modelOptions),
       expiresInHours: hours,
-      includeTerminal,
     });
     setCreating(false);
     if (result._tag === "Failure") {
@@ -464,28 +469,6 @@ export function SandboxCollaboratorDialogView(props: {
                 ) : null}
               </div>
 
-              <label
-                htmlFor={`${idPrefix}-terminal`}
-                className="flex items-center justify-between gap-3 text-sm"
-              >
-                <span className="flex flex-col">
-                  <span className="font-medium">
-                    <T>Allow terminal access</T>
-                  </span>
-                  <span className="text-muted-foreground text-xs">
-                    <T>
-                      Off by default. Lets this collaborator open shell terminals in the sandbox.
-                    </T>
-                  </span>
-                </span>
-                <Switch
-                  id={`${idPrefix}-terminal`}
-                  checked={includeTerminal}
-                  disabled={!canCreateGrant}
-                  onCheckedChange={setIncludeTerminal}
-                />
-              </label>
-
               {formError ? (
                 <p className="text-destructive-foreground text-xs">{formError}</p>
               ) : null}
@@ -508,15 +491,20 @@ export function SandboxCollaboratorDialogView(props: {
                       <T>Share this pairing link</T>
                     </span>
                     <span className="text-muted-foreground text-xs">
-                      <T>
-                        Link expires <Var>{formatGrantExpiry(createdGrant.expiresAt)}</Var>
-                      </T>
+                      {createdGrant.maxSessionExpiresAt === null ? (
+                        <T>Access never expires</T>
+                      ) : (
+                        <T>
+                          Access expires{" "}
+                          <Var>{formatGrantExpiry(createdGrant.maxSessionExpiresAt)}</Var>
+                        </T>
+                      )}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
                     <code
                       dir="ltr"
-                      className="min-w-0 flex-1 break-all rounded bg-background px-2 py-1 font-mono text-xs"
+                      className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded bg-background px-2 py-1 font-mono text-xs"
                     >
                       {createdGrant.pairingUrl}
                     </code>
@@ -540,7 +528,7 @@ export function SandboxCollaboratorDialogView(props: {
               </h3>
               {props.sessions.length === 0 ? (
                 <p className="rounded-lg border p-4 text-center text-muted-foreground text-sm">
-                  <T>No active collaborator sessions for this sandbox.</T>
+                  <T>No active collaborator sessions yet.</T>
                 </p>
               ) : (
                 <div className="flex flex-col divide-y rounded-lg border">

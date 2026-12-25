@@ -190,7 +190,7 @@ import * as DockerCliAdapter from "./sandbox/DockerCliAdapter.ts";
 import * as SandboxAdminBridge from "./sandbox/SandboxAdminBridge.ts";
 import * as SandboxCliCache from "./sandbox/SandboxCliCache.ts";
 import * as SandboxManager from "./sandbox/SandboxManager.ts";
-import * as SandboxTunnelManager from "./sandbox/SandboxTunnelManager.ts";
+import * as SandboxRelayLinker from "./sandbox/SandboxRelayLinker.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
@@ -211,7 +211,6 @@ import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
-import * as ProjectGitConfigService from "./git/ProjectGitConfigService.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
@@ -604,7 +603,6 @@ const layerVcs = Layer.empty.pipe(
   Layer.provideMerge(layerVcsDriverRegistry),
   Layer.provideMerge(VcsProvisioningService.layer.pipe(Layer.provide(layerVcsDriverRegistry))),
   Layer.provideMerge(layerGitWorkflow),
-  Layer.provideMerge(ProjectGitConfigService.layer),
   Layer.provideMerge(layerReview),
   Layer.provideMerge(layerSourceControlRepositoryService),
   Layer.provideMerge(
@@ -967,8 +965,7 @@ const layerSandbox = SandboxManager.layer.pipe(
       SandboxInstances.layer.pipe(Layer.provideMerge(layerPersistence)),
       DockerCliAdapter.layer,
       SandboxCliCache.layer,
-      SandboxTunnelManager.layer.pipe(Layer.provide(layerRelayClient)),
-      SandboxAdminBridge.layer,
+      SandboxRelayLinker.layer.pipe(Layer.provideMerge(SandboxAdminBridge.layer)),
       AntigravityDriver.AntigravitySyncEvents.layer,
       NetService.layer,
     ),

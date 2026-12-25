@@ -272,12 +272,6 @@ import {
   remoteProjectSourceIcon,
   sourceControlHostIcon,
 } from "./CommandPaletteAddProject";
-import {
-  EMPTY_PROJECT_GIT_CLONE_DRAFT,
-  ProjectGitCloneCredentialsFields,
-  toProjectGitConfigInput,
-  type ProjectGitCloneDraft,
-} from "./git/ProjectGitConfigDialog";
 import { useCommandPaletteThreadActions } from "./CommandPaletteThreadActions";
 import {
   CommandPaletteThreadQueryContext,
@@ -702,21 +696,6 @@ function OpenCommandPaletteDialog(props: {
   );
   const [isPickingProjectFolder, setIsPickingProjectFolder] = useState(false);
   const [addProjectCloneFlow, setAddProjectCloneFlow] = useState<AddProjectCloneFlow | null>(null);
-  const [cloneGitDraft, setCloneGitDraft] = useState<ProjectGitCloneDraft>(
-    EMPTY_PROJECT_GIT_CLONE_DRAFT,
-  );
-  const updateAddProjectCloneFlow = (next: AddProjectCloneFlow | null) => {
-    const current = addProjectCloneFlow;
-    const sameConfirmTarget =
-      next?.step === "confirm" &&
-      current?.step === "confirm" &&
-      current.environmentId === next.environmentId &&
-      current.remoteUrl === next.remoteUrl;
-    setAddProjectCloneFlow(next);
-    if (!sameConfirmTarget) {
-      setCloneGitDraft(EMPTY_PROJECT_GIT_CLONE_DRAFT);
-    }
-  };
   const [newProjectFlow, setNewProjectFlow] = useState<{
     readonly environmentId: EnvironmentId;
     readonly sourcesEnvironmentId: EnvironmentId | null;
@@ -1267,7 +1246,7 @@ function OpenCommandPaletteDialog(props: {
     setPendingBrowseItemValue(null);
     cloneLookupGeneration.current += 1;
     setIsRemoteProjectLookingUp(false);
-    updateAddProjectCloneFlow(null);
+    setAddProjectCloneFlow(null);
     setNewProjectFlow(null);
     if (viewStack.length <= 1) {
       setAddProjectEnvironmentId(null);
@@ -1340,7 +1319,7 @@ function OpenCommandPaletteDialog(props: {
           : Promise.resolve(),
       () => {
         setAddProjectEnvironmentId(environmentId);
-        updateAddProjectCloneFlow(null);
+        setAddProjectCloneFlow(null);
         pushPaletteView(view);
       },
     );
@@ -1351,7 +1330,7 @@ function OpenCommandPaletteDialog(props: {
     source: AddProjectRemoteSource,
   ): void => {
     setAddProjectEnvironmentId(environmentId);
-    updateAddProjectCloneFlow({ step: "repository", environmentId, source });
+    setAddProjectCloneFlow({ step: "repository", environmentId, source });
     pushPaletteView({
       addonIcon: remoteProjectSourceIcon(source, ADDON_ICON_CLASS),
       groups: [],
@@ -1372,7 +1351,7 @@ function OpenCommandPaletteDialog(props: {
     sourcesEnvironmentId: EnvironmentId | null,
   ): void => {
     setAddProjectEnvironmentId(environmentId);
-    updateAddProjectCloneFlow(null);
+    setAddProjectCloneFlow(null);
     setNewProjectFlow({ environmentId, sourcesEnvironmentId });
     setNewProjectPublishes(false);
     setNewProjectPublishKind(null);
@@ -2766,7 +2745,7 @@ function OpenCommandPaletteDialog(props: {
           addProjectCloneFlow.environmentId,
           remoteUrl,
         );
-        updateAddProjectCloneFlow({
+        setAddProjectCloneFlow({
           step: "confirm",
           environmentId: addProjectCloneFlow.environmentId,
           source: addProjectCloneFlow.source,
@@ -2810,7 +2789,7 @@ function OpenCommandPaletteDialog(props: {
         remoteUrl,
         repository.nameWithOwner,
       );
-      updateAddProjectCloneFlow({
+      setAddProjectCloneFlow({
         step: "confirm",
         environmentId: addProjectCloneFlow.environmentId,
         source: addProjectCloneFlow.source,
@@ -2875,7 +2854,6 @@ function OpenCommandPaletteDialog(props: {
     const flowGeneration = cloneLookupGeneration.current;
     using projectOpen = captureProjectOpen();
     setIsRemoteProjectCloning(true);
-    const gitConfig = toProjectGitConfigInput(cloneGitDraft);
     const startResult = await startProjectClone({
       environmentId: addProjectCloneFlow.environmentId,
       input: {
@@ -2884,13 +2862,9 @@ function OpenCommandPaletteDialog(props: {
         createdAt: new Date().toISOString(),
         remoteUrl: addProjectCloneFlow.remoteUrl,
         destinationPath,
-        ...(gitConfig ? { gitConfig } : {}),
       },
     });
     setIsRemoteProjectCloning(false);
-    if (startResult._tag === "Success") {
-      setCloneGitDraft(EMPTY_PROJECT_GIT_CLONE_DRAFT);
-    }
     if (startResult._tag === "Failure") {
       if (!isAtomCommandInterrupted(startResult)) {
         toastManager.add(
@@ -3814,18 +3788,13 @@ function OpenCommandPaletteDialog(props: {
         />
       ) : null}
       {addProjectCloneFlow?.step === "confirm" ? (
-        <>
-          <RemoteRepositorySummary
-            source={addProjectCloneFlow.source}
-            title={
-              addProjectCloneFlow.repository?.nameWithOwner ?? addProjectCloneFlow.repositoryInput
-            }
-            description={addProjectCloneFlow.repository?.url ?? addProjectCloneFlow.remoteUrl}
-          />
-          <div className="shrink-0 px-3 pb-2">
-            <ProjectGitCloneCredentialsFields value={cloneGitDraft} onChange={setCloneGitDraft} />
-          </div>
-        </>
+        <RemoteRepositorySummary
+          source={addProjectCloneFlow.source}
+          title={
+            addProjectCloneFlow.repository?.nameWithOwner ?? addProjectCloneFlow.repositoryInput
+          }
+          description={addProjectCloneFlow.repository?.url ?? addProjectCloneFlow.remoteUrl}
+        />
       ) : null}
       {workspaceFolderError ? (
         <div role="alert" className="px-4 py-3 text-sm text-destructive">

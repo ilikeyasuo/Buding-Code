@@ -1,5 +1,5 @@
 import type { AuthClientSession } from "@t3tools/contracts/auth";
-import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { AuthSessionId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   SandboxId,
@@ -14,6 +14,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render } from "../../../test/render";
+import { ShareSessionDialogView } from "../chat/ShareSessionDialog";
 import {
   SandboxSettingsView,
   type SandboxSettingsActions,
@@ -89,7 +90,6 @@ const sampleSessions: readonly AuthClientSession[] = [
 ];
 
 const fullPermissions: SandboxSettingsPermissions = {
-  canCreate: true,
   canRename: true,
   canStart: true,
   canStop: true,
@@ -103,7 +103,6 @@ const fullPermissions: SandboxSettingsPermissions = {
 function makeActions(): SandboxSettingsActions {
   return {
     checkHealth: vi.fn(async () => undefined),
-    create: vi.fn(async () => ({ _tag: "Success" as const, value: sampleSandbox })),
     rename: vi.fn(async () => true),
     start: vi.fn(async () => true),
     stop: vi.fn(async () => true),
@@ -234,12 +233,12 @@ describe("SandboxSettingsView", () => {
     await expect.element(page.getByText(/1(?:\.0)?\s*GB/i)).toBeVisible();
 
     await userEvent.click(page.getByRole("button", { name: /Rename/i }));
-    const renameInput = page.getByRole("textbox", { name: /Sandbox name/i });
+    const renameInput = page.getByRole("textbox", { name: /Shared space name/i });
     await renameInput.fill("Design Sandbox");
     await userEvent.click(page.getByRole("button", { name: "Save" }));
     expect(rename).toHaveBeenCalledWith(sandboxId, "Design Sandbox");
     // Keeps rename editor open on failure.
-    await expect.element(page.getByRole("textbox", { name: /Sandbox name/i })).toBeVisible();
+    await expect.element(page.getByRole("textbox", { name: /Shared space name/i })).toBeVisible();
 
     shouldFailRename = false;
     await userEvent.click(page.getByRole("button", { name: "Save" }));
@@ -270,11 +269,121 @@ describe("SandboxSettingsView", () => {
         sandboxId,
         label: "Reviewer",
         expiresInHours: 24,
-        includeTerminal: false,
       }),
     );
     await expect
       .element(page.getByText("https://sbx-1.trycloudflare.com/pair#tok-secret-123"))
       .toBeVisible();
+  });
+
+  it("shows empty state guidance without a standalone create button on the Settings page", async () => {
+    const actions = makeActions();
+    await using _screen = await render(
+      <SandboxSettingsView
+        environmentId={envId}
+        environmentLabel="This machine"
+        candidates={[{ environmentId: envId, label: "This machine" }]}
+        onSelectEnvironment={() => undefined}
+        health={{
+          available: true,
+          detail: null,
+          checkedAt: "2026-12-25T10:00:00.000Z",
+        }}
+        sandboxes={[]}
+        providers={sampleProviders}
+        permissions={fullPermissions}
+        actions={actions}
+      />,
+    );
+
+    await expect.element(page.getByText(/Right-click any thread/i).first()).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: /Create share link|Create Sandbox/i }))
+      .not.toBeInTheDocument();
+  });
+
+  it("ShareSessionDialogView auto-creates a shared space on demand, copies the thread, and supports Never expiry", async () => {
+    const createSpace = vi.fn(async () => ({ _tag: "Success" as const, value: sampleSandbox }));
+    const createGrant = vi.fn(async () => ({
+      _tag: "Success" as const,
+      value: {
+        sandboxId,
+        pairingLinkId: "link-never",
+        credential: "tok-never",
+        pairingUrl: "https://sbx-1.buding-code.dingdingzi.top:18443/pair#token=tok-never",
+        label: "Teammate",
+        expiresAt: DateTime.makeUnsafe("2026-12-26T10:00:00.000Z"),
+        maxSessionExpiresAt: null,
+        scopes: ["orchestration:read" as const, "orchestration:operate" as const],
+        modelPolicy: {
+          allowedModels: [
+            {
+              providerKind: ProviderDriverKind.make("antigravity"),
+              models: ["gemini-2.5-pro", "gemini-2.5-flash"],
+            },
+          ],
+        },
+        importedThreadId: ThreadId.make("imported-thread-1"),
+      },
+    }));
+    const threadId = ThreadId.make("thread-source-1");
+    await using _screen = await render(
+      <ShareSessionDialogView
+        open
+        onOpenChange={() => undefined}
+        threadId={threadId}
+        threadTitle="Architecture Review"
+        isSignedIn
+        getRelayAccessToken={async () => "oidc-token-123"}
+        health={{
+          available: true,
+          detail: null,
+          checkedAt: "2026-12-25T10:00:00.000Z",
+        }}
+        spaces={[]}
+        providers={sampleProviders}
+        canCreateSpace
+        canCreateGrant
+        actions={{
+          checkHealth: vi.fn(async () => undefined),
+          createSpace,
+          startSpace: vi.fn(async () => true),
+          recreateSpace: vi.fn(async () => true),
+          createGrant,
+        }}
+      />,
+    );
+
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog).toBeVisible();
+    await expect.element(dialog.getByText(/Architecture Review/)).toBeVisible();
+    // Terminal toggle & custom HTTPS URL must not exist.
+    await expect.element(dialog.getByText(/Allow terminal access/i)).not.toBeInTheDocument();
+    await expect.element(dialog.getByText(/Custom HTTPS URL/i)).not.toBeInTheDocument();
+
+    await dialog.getByRole("textbox", { name: /Label/i }).fill("Teammate");
+    await userEvent.click(dialog.getByRole("combobox", { name: /Expires after/i }));
+    await userEvent.click(page.getByRole("option", { name: /^Never$/ }));
+    await userEvent.click(dialog.getByRole("button", { name: /Create share link/i }));
+
+    expect(createSpace).toHaveBeenCalledWith({
+      name: "Shared Sessions",
+      relayAccessToken: "oidc-token-123",
+    });
+    expect(createGrant).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sandboxId,
+        label: "Teammate",
+        expiresInHours: null,
+        sourceThreadId: threadId,
+      }),
+    );
+    await expect
+      .element(
+        dialog.getByText("https://sbx-1.buding-code.dingdingzi.top:18443/pair#token=tok-never"),
+      )
+      .toBeVisible();
+    await expect.element(dialog.getByText(/Conversation copied/i)).toBeVisible();
+    await expect.element(dialog.getByText(/Access never expires/i)).toBeVisible();
   });
 });

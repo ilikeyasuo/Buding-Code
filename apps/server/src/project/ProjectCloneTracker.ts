@@ -67,10 +67,6 @@ export interface ProjectCloneHooks {
     readonly workspaceRoot: string;
     readonly subdirectory: string | null;
   }) => Effect.Effect<void>;
-  readonly withCloneEnv?: <A, E>(
-    projectId: ProjectId,
-    effect: (env: NodeJS.ProcessEnv) => Effect.Effect<A, E>,
-  ) => Effect.Effect<A, E | SourceControlRepositoryError>;
 }
 
 const DONE_RETENTION = "30 seconds";
@@ -99,15 +95,6 @@ interface TrackedClone {
     readonly subdirectory: string | null;
   };
 }
-
-const resolveCloneProtocol = (input: ProjectCloneStartInput): SourceControlCloneProtocol => {
-  if (input.protocol !== undefined && input.protocol !== "auto") {
-    return input.protocol;
-  }
-  if (input.gitConfig?.credential?.kind === "https-token") return "https";
-  if (input.gitConfig?.credential?.kind === "ssh-key") return "ssh";
-  return input.protocol ?? "auto";
-};
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -236,23 +223,18 @@ export const make = Effect.gen(function* () {
   ) {
     const pulses = yield* Queue.sliding<void>(1);
     yield* watchForStall(projectId, pulses).pipe(Effect.forkScoped);
-    const runClone = (env?: NodeJS.ProcessEnv) =>
-      repositories.cloneRepository(
-        {
-          remoteUrl: tracked.input.cloneUrl,
-          destinationPath: tracked.input.destinationPath,
-          protocol: tracked.input.protocol,
-        },
-        {
-          onProgress: (update) =>
-            Queue.offer(pulses, undefined).pipe(Effect.andThen(progress(projectId, update))),
-          timeoutMs: null,
-          ...(env !== undefined ? { env } : {}),
-        },
-      );
-    return yield* tracked.hooks.withCloneEnv
-      ? tracked.hooks.withCloneEnv(projectId, runClone)
-      : runClone();
+    return yield* repositories.cloneRepository(
+      {
+        remoteUrl: tracked.input.cloneUrl,
+        destinationPath: tracked.input.destinationPath,
+        protocol: tracked.input.protocol,
+      },
+      {
+        onProgress: (update) =>
+          Queue.offer(pulses, undefined).pipe(Effect.andThen(progress(projectId, update))),
+        timeoutMs: null,
+      },
+    );
   }, Effect.scoped);
 
   /**
@@ -310,8 +292,7 @@ export const make = Effect.gen(function* () {
 
   const start: ProjectCloneTracker["Service"]["start"] = Effect.fn("ProjectCloneTracker.start")(
     function* (input, hooks) {
-      const protocol = resolveCloneProtocol(input);
-      const prepared = yield* repositories.prepareClone({ ...input, protocol });
+      const prepared = yield* repositories.prepareClone(input);
       const startedAt = yield* nowIso;
       const snapshot: ProjectCloneSnapshot = {
         projectId: input.projectId,
@@ -349,7 +330,7 @@ export const make = Effect.gen(function* () {
             cloneUrl: prepared.cloneUrl,
             destinationPath: prepared.destinationPath,
             repository: prepared.repository,
-            protocol,
+            protocol: input.protocol ?? "auto",
             subdirectory: input.subdirectory ?? null,
           },
         });

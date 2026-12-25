@@ -7,6 +7,8 @@ import {
   type AuthClientSession,
   type AuthSessionUpdateModelPolicyResult,
 } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   type SandboxCollaboratorGrantInput,
   type SandboxCollaboratorGrantResult,
@@ -15,6 +17,7 @@ import {
   type SandboxDockerHealth,
   SandboxError,
   SandboxId,
+  type SandboxImportedMessage,
   type SandboxRecord,
   type SandboxRenameInput,
   type SandboxRevokeSessionInput,
@@ -28,6 +31,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -41,6 +45,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import { relayUrlConfig } from "../cloud/publicConfig.ts";
 import * as SandboxInstances from "../persistence/SandboxInstances.ts";
 import { resolveSharedAntigravityTokenPath } from "../provider/antigravityAuthSupport.ts";
 import {
@@ -51,7 +56,7 @@ import { buildPairingUrl } from "../startupAccess.ts";
 import * as DockerCliAdapter from "./DockerCliAdapter.ts";
 import * as SandboxAdminBridge from "./SandboxAdminBridge.ts";
 import * as SandboxCliCache from "./SandboxCliCache.ts";
-import * as SandboxTunnelManager from "./SandboxTunnelManager.ts";
+import * as SandboxRelayLinker from "./SandboxRelayLinker.ts";
 
 const SANDBOX_ANTIGRAVITY_BINARY_PATH = `${DockerCliAdapter.SANDBOX_CONTAINER_PATHS.cliCache}/antigravity/current/antigravity`;
 const DEFAULT_GRANT_EXPIRES_IN_HOURS = 24;
@@ -114,6 +119,13 @@ function dockerHealthDetail(health: DockerCliAdapter.DockerHealthStatus): string
   }
 }
 
+export interface SandboxImportedConversationSource {
+  readonly sourceEnvironmentId: EnvironmentId;
+  readonly sourceThreadId: ThreadId;
+  readonly title: string;
+  readonly messages: ReadonlyArray<SandboxImportedMessage>;
+}
+
 export class SandboxManager extends Context.Service<
   SandboxManager,
   {
@@ -121,15 +133,25 @@ export class SandboxManager extends Context.Service<
     readonly list: () => Effect.Effect<ReadonlyArray<SandboxSummary>, SandboxError>;
     readonly create: (input: SandboxCreateInput) => Effect.Effect<SandboxSummary, SandboxError>;
     readonly rename: (input: SandboxRenameInput) => Effect.Effect<SandboxSummary, SandboxError>;
-    readonly start: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
+    readonly start: (
+      sandboxId: SandboxId,
+      options?: { readonly relayAccessToken?: string | undefined },
+    ) => Effect.Effect<SandboxSummary, SandboxError>;
     readonly stop: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
-    readonly restart: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
-    readonly recreate: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
+    readonly restart: (
+      sandboxId: SandboxId,
+      options?: { readonly relayAccessToken?: string | undefined },
+    ) => Effect.Effect<SandboxSummary, SandboxError>;
+    readonly recreate: (
+      sandboxId: SandboxId,
+      options?: { readonly relayAccessToken?: string | undefined },
+    ) => Effect.Effect<SandboxSummary, SandboxError>;
     readonly delete: (sandboxId: SandboxId) => Effect.Effect<SandboxDeleteResult, SandboxError>;
     readonly resetWorkspaces: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
     readonly syncNow: (sandboxId: SandboxId) => Effect.Effect<SandboxSummary, SandboxError>;
     readonly createCollaboratorGrant: (
       input: SandboxCollaboratorGrantInput,
+      options?: { readonly importedConversation?: SandboxImportedConversationSource | undefined },
     ) => Effect.Effect<SandboxCollaboratorGrantResult, SandboxError>;
     readonly listCollaboratorSessions: (
       sandboxId: SandboxId,
@@ -159,8 +181,11 @@ const make = Effect.gen(function* () {
   const repository = yield* SandboxInstances.SandboxInstanceRepository;
   const docker = yield* DockerCliAdapter.DockerCliAdapter;
   const cliCache = yield* SandboxCliCache.SandboxCliCache;
-  const tunnelManager = yield* SandboxTunnelManager.SandboxTunnelManager;
+  const relayLinker = yield* SandboxRelayLinker.SandboxRelayLinker;
   const adminBridge = yield* SandboxAdminBridge.SandboxAdminBridge;
+  const configuredRelayUrl = yield* Config.option(relayUrlConfig).pipe(
+    Effect.orElseSucceed(() => Option.none<string>()),
+  );
   const syncEvents = yield* Effect.serviceOption(AntigravitySyncEvents);
   const managerScope = yield* Effect.scope;
 
@@ -206,12 +231,23 @@ const make = Effect.gen(function* () {
   };
 
   const resolveImageBuildOptions = Effect.fnUntraced(function* () {
-    const candidateRoot = path.resolve(import.meta.dirname, "../../../..");
-    const dockerfilePath = path.join(candidateRoot, "infra", "sandbox", "Dockerfile");
-    const exists = yield* fs.exists(dockerfilePath).pipe(Effect.orElseSucceed(() => false));
-    return exists
-      ? { contextDir: candidateRoot, dockerfilePath: "infra/sandbox/Dockerfile" }
-      : undefined;
+    const rootsToSearch = [import.meta.dirname, process.cwd()];
+    const visited = new Set<string>();
+    for (const startDir of rootsToSearch) {
+      let current = path.resolve(startDir);
+      while (!visited.has(current)) {
+        visited.add(current);
+        const dockerfilePath = path.join(current, "infra", "sandbox", "Dockerfile");
+        const exists = yield* fs.exists(dockerfilePath).pipe(Effect.orElseSucceed(() => false));
+        if (exists) {
+          return { contextDir: current, dockerfilePath: "infra/sandbox/Dockerfile" };
+        }
+        const parent = path.dirname(current);
+        if (parent === current) break;
+        current = parent;
+      }
+    }
+    return undefined;
   });
 
   const waitForSandboxReady = Effect.fnUntraced(function* (
@@ -512,10 +548,7 @@ const make = Effect.gen(function* () {
   });
 
   const toSummary = Effect.fnUntraced(function* (record: SandboxRecord) {
-    const activeTunnel = yield* tunnelManager.getTunnel(record.id);
-    const publicUrl =
-      record.customHttpsUrl ??
-      (record.status === "running" ? (activeTunnel?.url ?? record.tunnelUrl) : null);
+    const publicUrl = record.status === "running" ? record.tunnelUrl : null;
     const diskUsage = yield* Ref.get(diskUsageCacheRef);
     const sessionCounts = yield* Ref.get(sessionCountCacheRef);
     return {
@@ -546,25 +579,27 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const startTunnelIfNeeded = Effect.fnUntraced(function* (
-    record: Pick<SandboxRecord, "id" | "loopbackPort" | "customHttpsUrl">,
+  const ensureRelayTunnel = Effect.fnUntraced(function* (
+    endpoint: SandboxAdminBridge.SandboxAdminEndpoint,
+    relayAccessToken?: string,
   ) {
-    if (record.customHttpsUrl !== null) {
-      return null;
-    }
-    const tunnel = yield* tunnelManager
-      .startQuickTunnel({ sandboxId: record.id, loopbackPort: record.loopbackPort })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new SandboxError({
-              reason: "tunnel_failed",
-              detail: "Could not start quick tunnel for sandbox.",
-              cause,
-            }),
-        ),
-      );
-    return tunnel.url;
+    const linked = yield* relayLinker.ensureLinked({ endpoint, relayAccessToken }).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Sandbox relay link failed.", {
+          sandboxId: endpoint.sandboxId,
+          cause,
+        }),
+      ),
+      Effect.mapError(
+        (cause) =>
+          new SandboxError({
+            reason: "tunnel_failed",
+            detail: cause.message,
+            cause,
+          }),
+      ),
+    );
+    return linked.publicUrl;
   });
 
   const reconcileSingleStatus = (
@@ -683,10 +718,17 @@ const make = Effect.gen(function* () {
     const containerName = containerNameForSandbox(sandboxId);
     const paths = yield* ensureSandboxDirs(sandboxId);
     let containerStarted = false;
-    let tunnelStarted = false;
+    let relayLinked = false;
+    let createdEndpoint: SandboxAdminBridge.SandboxAdminEndpoint | null = null;
 
     return yield* Effect.gen(function* () {
       const adminToken = generateAdminToken();
+      const endpoint: SandboxAdminBridge.SandboxAdminEndpoint = {
+        sandboxId,
+        loopbackPort,
+        adminToken,
+      };
+      createdEndpoint = endpoint;
       yield* writeSecretFile(paths.adminToken, adminToken).pipe(
         Effect.mapError(
           (cause) =>
@@ -740,6 +782,9 @@ const make = Effect.gen(function* () {
               DockerCliAdapter.SANDBOX_CONTAINER_PATHS.adminTokenFile,
             T3_SANDBOX_ID: sandboxId,
             T3_SANDBOX_NAME: input.name,
+            ...(Option.isSome(configuredRelayUrl)
+              ? { T3CODE_RELAY_URL: configuredRelayUrl.value }
+              : {}),
           },
         })
         .pipe(
@@ -754,34 +799,32 @@ const make = Effect.gen(function* () {
         );
       containerStarted = true;
 
-      const customHttpsUrl = input.customHttpsUrl ?? null;
-      const tunnelUrl = yield* startTunnelIfNeeded({
-        id: sandboxId,
-        loopbackPort,
-        customHttpsUrl,
-      });
-      tunnelStarted = tunnelUrl !== null;
-
       let lastError: string | null = null;
-      const endpoint = { sandboxId, loopbackPort, adminToken };
+      let tunnelUrl: string | null = null;
       if (!(yield* waitForSandboxReady(endpoint))) {
-        lastError = "Sandbox server did not become ready in time.";
-      } else {
-        yield* adminBridge.setDisplayName(endpoint, input.name).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Could not push initial display name to sandbox.", {
-              sandboxId,
-              cause,
-            }).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  lastError = "Could not sync display name to sandbox yet.";
-                }),
-              ),
+        return yield* new SandboxError({
+          reason: "container_operation_failed",
+          detail: "Shared space server did not become ready in time.",
+        });
+      }
+
+      yield* adminBridge.setDisplayName(endpoint, input.name).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not push initial display name to sandbox.", {
+            sandboxId,
+            cause,
+          }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                lastError = "Could not sync display name to shared space yet.";
+              }),
             ),
           ),
-        );
-      }
+        ),
+      );
+
+      tunnelUrl = yield* ensureRelayTunnel(endpoint, input.relayAccessToken);
+      relayLinked = true;
 
       const timestamp = yield* nowIso();
       const record: SandboxRecord = {
@@ -790,7 +833,7 @@ const make = Effect.gen(function* () {
         containerName,
         loopbackPort,
         tunnelUrl,
-        customHttpsUrl,
+        customHttpsUrl: null,
         status: "running",
         authSyncStatus: authSync.authSyncStatus,
         authSyncedAt: authSync.authSyncedAt,
@@ -815,8 +858,8 @@ const make = Effect.gen(function* () {
     }).pipe(
       Effect.onError(() =>
         Effect.gen(function* () {
-          if (tunnelStarted) {
-            yield* tunnelManager.stopTunnel(sandboxId);
+          if (relayLinked && createdEndpoint !== null) {
+            yield* relayLinker.unlink(createdEndpoint).pipe(Effect.ignore);
           }
           if (containerStarted) {
             yield* docker.removeContainer(containerName, { force: true }).pipe(Effect.ignore);
@@ -857,7 +900,10 @@ const make = Effect.gen(function* () {
     return yield* toSummary(updated);
   });
 
-  const start = Effect.fn("SandboxManager.start")(function* (sandboxId: SandboxId) {
+  const start = Effect.fn("SandboxManager.start")(function* (
+    sandboxId: SandboxId,
+    options?: { readonly relayAccessToken?: string | undefined },
+  ) {
     const record = yield* loadRecordOrFail(sandboxId);
     const containersBySandboxId = yield* inspectContainersMap().pipe(
       Effect.mapError(
@@ -905,32 +951,33 @@ const make = Effect.gen(function* () {
       ),
     );
 
-    const tunnelUrl = yield* startTunnelIfNeeded(record).pipe(
-      Effect.tapError((tunnelError) =>
-        nowIso().pipe(
-          Effect.flatMap((timestamp) =>
-            persistRecord({
-              ...record,
-              status: "running",
-              tunnelUrl: null,
-              authSyncStatus: authSync.authSyncStatus,
-              authSyncedAt: authSync.authSyncedAt,
-              lastError: tunnelError.detail,
-              updatedAt: timestamp,
-            }).pipe(Effect.ignore),
-          ),
-        ),
-      ),
-    );
     const endpoint = yield* adminEndpointFor(record);
     let lastError: string | null = null;
+    let tunnelUrl: string | null = null;
     if (!(yield* waitForSandboxReady(endpoint))) {
-      lastError = "Sandbox server did not become ready in time.";
+      lastError = "Shared space server did not become ready in time.";
     } else {
       yield* adminBridge.setDisplayName(endpoint, record.name).pipe(Effect.ignore);
       if (authSync.authSyncStatus === "synced") {
         yield* adminBridge.refreshProviders(endpoint).pipe(Effect.ignore);
       }
+      tunnelUrl = yield* ensureRelayTunnel(endpoint, options?.relayAccessToken).pipe(
+        Effect.tapError((tunnelError) =>
+          nowIso().pipe(
+            Effect.flatMap((timestamp) =>
+              persistRecord({
+                ...record,
+                status: "running",
+                tunnelUrl: null,
+                authSyncStatus: authSync.authSyncStatus,
+                authSyncedAt: authSync.authSyncedAt,
+                lastError: tunnelError.detail,
+                updatedAt: timestamp,
+              }).pipe(Effect.ignore),
+            ),
+          ),
+        ),
+      );
     }
 
     const updated: SandboxRecord = {
@@ -948,7 +995,6 @@ const make = Effect.gen(function* () {
 
   const stop = Effect.fn("SandboxManager.stop")(function* (sandboxId: SandboxId) {
     const record = yield* loadRecordOrFail(sandboxId);
-    yield* tunnelManager.stopTunnel(record.id);
 
     const containersBySandboxId = yield* inspectContainersMap().pipe(
       Effect.orElseSucceed(() => null),
@@ -979,13 +1025,18 @@ const make = Effect.gen(function* () {
     return yield* toSummary(updated);
   });
 
-  const restart = Effect.fn("SandboxManager.restart")(function* (sandboxId: SandboxId) {
-    return yield* start(sandboxId);
+  const restart = Effect.fn("SandboxManager.restart")(function* (
+    sandboxId: SandboxId,
+    options?: { readonly relayAccessToken?: string | undefined },
+  ) {
+    return yield* start(sandboxId, options);
   });
 
-  const recreate = Effect.fn("SandboxManager.recreate")(function* (sandboxId: SandboxId) {
+  const recreate = Effect.fn("SandboxManager.recreate")(function* (
+    sandboxId: SandboxId,
+    options?: { readonly relayAccessToken?: string | undefined },
+  ) {
     const record = yield* loadRecordOrFail(sandboxId);
-    yield* tunnelManager.stopTunnel(record.id);
 
     const containersBySandboxId = yield* inspectContainersMap().pipe(
       Effect.mapError(
@@ -1053,6 +1104,9 @@ const make = Effect.gen(function* () {
           T3CODE_SANDBOX_ADMIN_TOKEN_FILE: DockerCliAdapter.SANDBOX_CONTAINER_PATHS.adminTokenFile,
           T3_SANDBOX_ID: record.id,
           T3_SANDBOX_NAME: record.name,
+          ...(Option.isSome(configuredRelayUrl)
+            ? { T3CODE_RELAY_URL: configuredRelayUrl.value }
+            : {}),
         },
       })
       .pipe(
@@ -1066,34 +1120,35 @@ const make = Effect.gen(function* () {
         ),
       );
 
-    const tunnelUrl = yield* startTunnelIfNeeded(record).pipe(
-      Effect.tapError((tunnelError) =>
-        nowIso().pipe(
-          Effect.flatMap((timestamp) =>
-            persistRecord({
-              ...record,
-              status: "running",
-              tunnelUrl: null,
-              authSyncStatus: authSync.authSyncStatus,
-              authSyncedAt: authSync.authSyncedAt,
-              cliVersion: cliResult.version,
-              cliSyncedAt: timestamp,
-              lastError: tunnelError.detail,
-              updatedAt: timestamp,
-            }).pipe(Effect.ignore),
-          ),
-        ),
-      ),
-    );
     const endpoint = { sandboxId: record.id, loopbackPort: record.loopbackPort, adminToken };
     let lastError: string | null = null;
+    let tunnelUrl: string | null = null;
     if (!(yield* waitForSandboxReady(endpoint))) {
-      lastError = "Sandbox server did not become ready in time.";
+      lastError = "Shared space server did not become ready in time.";
     } else {
       yield* adminBridge.setDisplayName(endpoint, record.name).pipe(Effect.ignore);
       if (authSync.authSyncStatus === "synced") {
         yield* adminBridge.refreshProviders(endpoint).pipe(Effect.ignore);
       }
+      tunnelUrl = yield* ensureRelayTunnel(endpoint, options?.relayAccessToken).pipe(
+        Effect.tapError((tunnelError) =>
+          nowIso().pipe(
+            Effect.flatMap((timestamp) =>
+              persistRecord({
+                ...record,
+                status: "running",
+                tunnelUrl: null,
+                authSyncStatus: authSync.authSyncStatus,
+                authSyncedAt: authSync.authSyncedAt,
+                cliVersion: cliResult.version,
+                cliSyncedAt: timestamp,
+                lastError: tunnelError.detail,
+                updatedAt: timestamp,
+              }).pipe(Effect.ignore),
+            ),
+          ),
+        ),
+      );
     }
 
     const timestamp = yield* nowIso();
@@ -1115,13 +1170,18 @@ const make = Effect.gen(function* () {
 
   const deleteSandbox = Effect.fn("SandboxManager.delete")(function* (sandboxId: SandboxId) {
     const record = yield* loadRecordOrFail(sandboxId);
-    yield* tunnelManager.stopTunnel(record.id);
 
     const containersBySandboxId = yield* inspectContainersMap().pipe(
       Effect.orElseSucceed(() => null),
     );
     const existing = containersBySandboxId?.get(record.id);
     if (existing) {
+      if (mapContainerState(existing.state) === "running") {
+        yield* adminEndpointFor(record).pipe(
+          Effect.flatMap((endpoint) => relayLinker.unlink(endpoint)),
+          Effect.ignore,
+        );
+      }
       yield* docker.removeContainer(existing.containerName, { force: true }).pipe(
         Effect.mapError(
           (cause) =>
@@ -1285,52 +1345,109 @@ const make = Effect.gen(function* () {
 
   const createCollaboratorGrant = Effect.fn("SandboxManager.createCollaboratorGrant")(function* (
     input: SandboxCollaboratorGrantInput,
+    options?: { readonly importedConversation?: SandboxImportedConversationSource | undefined },
   ) {
-    const expiresInHours = input.expiresInHours ?? DEFAULT_GRANT_EXPIRES_IN_HOURS;
-    if (
-      !Number.isInteger(expiresInHours) ||
-      expiresInHours < 1 ||
-      expiresInHours > MAX_GRANT_EXPIRES_IN_HOURS
-    ) {
-      return yield* new SandboxError({
-        reason: "invalid_input",
-        detail: `expiresInHours must be between 1 and ${MAX_GRANT_EXPIRES_IN_HOURS}.`,
-      });
-    }
-
+    const neverExpires = input.expiresInHours === null || input.maxSessionExpiresAt === null;
     const now = yield* DateTime.now;
     const nowMillis = DateTime.toEpochMillis(now);
     const maxAllowedMillis = nowMillis + MAX_GRANT_EXPIRES_IN_HOURS * 60 * 60 * 1000;
-    const maxSessionExpiresAt =
-      input.maxSessionExpiresAt ?? DateTime.add(now, { hours: expiresInHours });
-    const maxSessionMillis = DateTime.toEpochMillis(maxSessionExpiresAt);
-    if (maxSessionMillis <= nowMillis || maxSessionMillis > maxAllowedMillis) {
-      return yield* new SandboxError({
-        reason: "invalid_input",
-        detail: "maxSessionExpiresAt must be in the future and at most 30 days ahead.",
-      });
+
+    let expiresInHours: number | null = null;
+    let maxSessionExpiresAt: DateTime.Utc | null = null;
+    if (!neverExpires) {
+      expiresInHours = input.expiresInHours ?? DEFAULT_GRANT_EXPIRES_IN_HOURS;
+      if (
+        !Number.isInteger(expiresInHours) ||
+        expiresInHours < 1 ||
+        expiresInHours > MAX_GRANT_EXPIRES_IN_HOURS
+      ) {
+        return yield* new SandboxError({
+          reason: "invalid_input",
+          detail: `expiresInHours must be between 1 and ${MAX_GRANT_EXPIRES_IN_HOURS}.`,
+        });
+      }
+      maxSessionExpiresAt =
+        input.maxSessionExpiresAt ?? DateTime.add(now, { hours: expiresInHours });
+      const maxSessionMillis = DateTime.toEpochMillis(maxSessionExpiresAt);
+      if (maxSessionMillis <= nowMillis || maxSessionMillis > maxAllowedMillis) {
+        return yield* new SandboxError({
+          reason: "invalid_input",
+          detail: "maxSessionExpiresAt must be in the future and at most 30 days ahead.",
+        });
+      }
     }
 
     const record = yield* loadRecordOrFail(input.sandboxId);
     if (record.status !== "running") {
       return yield* new SandboxError({
         reason: "container_operation_failed",
-        detail: "Sandbox must be running before creating a collaborator pairing link.",
-      });
-    }
-    const activeTunnel = yield* tunnelManager.getTunnel(record.id);
-    const publicUrl = record.customHttpsUrl ?? activeTunnel?.url ?? record.tunnelUrl;
-    if (!publicUrl) {
-      return yield* new SandboxError({
-        reason: "tunnel_failed",
-        detail: "Sandbox has no active HTTPS URL to share.",
+        detail: "Shared space must be running before creating a share link.",
       });
     }
 
-    const scopes = input.includeTerminal
+    const endpoint = yield* adminEndpointFor(record);
+    let publicUrl = record.tunnelUrl;
+    if (!publicUrl) {
+      const linkState = yield* adminBridge
+        .getCloudLinkState(endpoint)
+        .pipe(Effect.orElseSucceed(() => null));
+      const linkedPublicUrl = SandboxRelayLinker.extractPublicUrlFromLinkState(linkState);
+      if (linkedPublicUrl !== null) {
+        publicUrl = linkedPublicUrl;
+        yield* persistRecord({
+          ...record,
+          tunnelUrl: publicUrl,
+          updatedAt: yield* nowIso(),
+        }).pipe(Effect.ignore);
+      }
+    }
+    if (!publicUrl) {
+      return yield* new SandboxError({
+        reason: "tunnel_failed",
+        detail:
+          "Shared space is not linked to your Bud Code domain yet. Sign in and start or recreate the shared space.",
+      });
+    }
+
+    let importedThreadId: ThreadId | undefined;
+    if (options?.importedConversation !== undefined) {
+      const firstAllowedEntry = input.modelPolicy.allowedModels[0];
+      const firstAllowedModel = firstAllowedEntry?.models[0];
+      if (!firstAllowedEntry || !firstAllowedModel) {
+        return yield* new SandboxError({
+          reason: "invalid_input",
+          detail: "At least one allowed model must be selected to share a conversation.",
+        });
+      }
+      const imported = yield* adminBridge
+        .importConversation(endpoint, {
+          sourceEnvironmentId: options.importedConversation.sourceEnvironmentId,
+          sourceThreadId: options.importedConversation.sourceThreadId,
+          handoffId: `share-${NodeCrypto.randomUUID().slice(0, 12)}`,
+          title: options.importedConversation.title,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("antigravity"),
+            model: firstAllowedModel,
+          },
+          messages: options.importedConversation.messages,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new SandboxError({
+                reason: "admin_bridge_failed",
+                detail: "Could not copy thread conversation into the shared space.",
+                cause,
+              }),
+          ),
+        );
+      importedThreadId = imported.threadId;
+    }
+
+    const includeTerminal = input.includeTerminal ?? true;
+    const scopes = includeTerminal
       ? [...AuthCollaboratorClientScopes, ...AuthCollaboratorTerminalScopes]
       : [...AuthCollaboratorClientScopes];
-    const endpoint = yield* adminEndpointFor(record);
     const credential = yield* adminBridge
       .createCollaboratorPairingCredential(endpoint, {
         ...(input.label !== undefined ? { label: input.label } : {}),
@@ -1343,19 +1460,21 @@ const make = Effect.gen(function* () {
           (cause) =>
             new SandboxError({
               reason: "admin_bridge_failed",
-              detail: "Could not create collaborator pairing link on sandbox.",
+              detail: "Could not create collaborator pairing link on shared space.",
               cause,
             }),
         ),
       );
 
-    const requestedExpiry = DateTime.add(now, { hours: expiresInHours });
     const issuedExpiryMillis = DateTime.toEpochMillis(credential.expiresAt);
-    const effectiveExpiryMillis = Math.min(
-      issuedExpiryMillis,
-      DateTime.toEpochMillis(requestedExpiry),
-      maxSessionMillis,
-    );
+    const effectiveExpiryMillis =
+      maxSessionExpiresAt !== null && expiresInHours !== null
+        ? Math.min(
+            issuedExpiryMillis,
+            DateTime.toEpochMillis(DateTime.add(now, { hours: expiresInHours })),
+            DateTime.toEpochMillis(maxSessionExpiresAt),
+          )
+        : issuedExpiryMillis;
 
     return {
       sandboxId: record.id,
@@ -1367,6 +1486,7 @@ const make = Effect.gen(function* () {
       maxSessionExpiresAt,
       scopes,
       modelPolicy: input.modelPolicy,
+      ...(importedThreadId !== undefined ? { importedThreadId } : {}),
     } satisfies SandboxCollaboratorGrantResult;
   });
 
@@ -1689,15 +1809,15 @@ const make = Effect.gen(function* () {
             ? current.tunnelUrl
             : null
           : current.tunnelUrl;
-      if (
-        containersBySandboxId !== null &&
-        reconciledStatus === "running" &&
-        current.customHttpsUrl === null
-      ) {
-        const existingTunnel = yield* tunnelManager.getTunnel(current.id);
-        tunnelUrl =
-          existingTunnel?.url ??
-          (yield* startTunnelIfNeeded(current).pipe(Effect.orElseSucceed(() => null)));
+      if (containersBySandboxId !== null && reconciledStatus === "running") {
+        const linkState = yield* adminEndpointFor(current).pipe(
+          Effect.flatMap((endpoint) => adminBridge.getCloudLinkState(endpoint)),
+          Effect.orElseSucceed(() => null),
+        );
+        const linkedPublicUrl = SandboxRelayLinker.extractPublicUrlFromLinkState(linkState);
+        if (linkedPublicUrl !== null) {
+          tunnelUrl = linkedPublicUrl;
+        }
       }
 
       const reconciled = yield* authSyncLock.withPermits(1)(

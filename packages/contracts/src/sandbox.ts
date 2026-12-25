@@ -3,12 +3,23 @@ import * as Schema from "effect/Schema";
 import { AuthGrantScopes, AuthModelPolicy } from "./auth.ts";
 import {
   AuthSessionId,
+  EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
   PortSchema,
   PositiveInt,
+  ProjectId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
+
+export const SandboxImportedMessage = Schema.Struct({
+  role: Schema.Literals(["user", "assistant"]),
+  text: Schema.String.check(Schema.isMaxLength(200_000)),
+  createdAt: IsoDateTime,
+});
+export type SandboxImportedMessage = typeof SandboxImportedMessage.Type;
 
 export const SandboxId = TrimmedNonEmptyString.pipe(Schema.brand("SandboxId"));
 export type SandboxId = typeof SandboxId.Type;
@@ -83,12 +94,13 @@ export type SandboxSummary = typeof SandboxSummary.Type;
 
 export const SandboxIdInput = Schema.Struct({
   sandboxId: SandboxId,
+  relayAccessToken: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type SandboxIdInput = typeof SandboxIdInput.Type;
 
 export const SandboxCreateInput = Schema.Struct({
   name: TrimmedNonEmptyString,
-  customHttpsUrl: Schema.optionalKey(SandboxHttpsUrl),
+  relayAccessToken: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type SandboxCreateInput = typeof SandboxCreateInput.Type;
 
@@ -108,9 +120,12 @@ export const SandboxCollaboratorGrantInput = Schema.Struct({
   sandboxId: SandboxId,
   label: Schema.optionalKey(TrimmedNonEmptyString),
   modelPolicy: AuthModelPolicy,
-  expiresInHours: Schema.optionalKey(PositiveInt),
-  maxSessionExpiresAt: Schema.optionalKey(Schema.DateTimeUtc),
+  /** Positive hours, `null` for never expiring, or omitted for the default 24h window. */
+  expiresInHours: Schema.optionalKey(Schema.NullOr(PositiveInt)),
+  maxSessionExpiresAt: Schema.optionalKey(Schema.NullOr(Schema.DateTimeUtc)),
   includeTerminal: Schema.optionalKey(Schema.Boolean),
+  /** Optional host thread whose conversation history is copied into the shared space. */
+  sourceThreadId: Schema.optionalKey(ThreadId),
 });
 export type SandboxCollaboratorGrantInput = typeof SandboxCollaboratorGrantInput.Type;
 
@@ -121,11 +136,28 @@ export const SandboxCollaboratorGrantResult = Schema.Struct({
   pairingUrl: TrimmedNonEmptyString,
   label: Schema.optionalKey(TrimmedNonEmptyString),
   expiresAt: Schema.DateTimeUtc,
-  maxSessionExpiresAt: Schema.DateTimeUtc,
+  maxSessionExpiresAt: Schema.NullOr(Schema.DateTimeUtc),
   scopes: AuthGrantScopes,
   modelPolicy: AuthModelPolicy,
+  importedThreadId: Schema.optionalKey(ThreadId),
 });
 export type SandboxCollaboratorGrantResult = typeof SandboxCollaboratorGrantResult.Type;
+
+export const SandboxImportConversationInput = Schema.Struct({
+  sourceEnvironmentId: EnvironmentId,
+  sourceThreadId: ThreadId,
+  handoffId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(512)),
+  modelSelection: ModelSelection,
+  messages: Schema.Array(SandboxImportedMessage),
+});
+export type SandboxImportConversationInput = typeof SandboxImportConversationInput.Type;
+
+export const SandboxImportConversationResult = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+});
+export type SandboxImportConversationResult = typeof SandboxImportConversationResult.Type;
 
 export const SandboxSessionPolicyUpdateInput = Schema.Struct({
   sandboxId: SandboxId,

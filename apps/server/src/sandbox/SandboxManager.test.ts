@@ -8,7 +8,7 @@ import {
   type AuthGrantScope,
   type AuthModelPolicy,
 } from "@t3tools/contracts/auth";
-import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { SandboxError, SandboxId } from "@t3tools/contracts/sandbox";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -31,7 +31,7 @@ import * as DockerCliAdapter from "./DockerCliAdapter.ts";
 import * as SandboxAdminBridge from "./SandboxAdminBridge.ts";
 import * as SandboxCliCache from "./SandboxCliCache.ts";
 import * as SandboxManager from "./SandboxManager.ts";
-import * as SandboxTunnelManager from "./SandboxTunnelManager.ts";
+import * as SandboxRelayLinker from "./SandboxRelayLinker.ts";
 
 const isSandboxError = Schema.is(SandboxError);
 
@@ -51,9 +51,9 @@ interface HarnessState {
   stoppedContainers: Array<string>;
   restartedContainers: Array<string>;
   removedContainers: Array<{ readonly name: string; readonly force: boolean }>;
-  tunnels: Map<string, SandboxTunnelManager.ActiveSandboxTunnel>;
-  startedTunnels: Array<SandboxTunnelManager.StartQuickTunnelInput>;
-  stoppedTunnels: Array<string>;
+  linkedUrls: Map<string, string>;
+  linkCalls: Array<SandboxRelayLinker.EnsureSandboxRelayLinkInput>;
+  unlinkCalls: Array<SandboxId>;
   cliVersion: string;
   cliCacheCalls: Array<SandboxCliCache.EnsureAntigravityLinuxBinaryInput>;
   displayNameCalls: Array<{ readonly sandboxId: SandboxId; readonly name: string }>;
@@ -62,12 +62,17 @@ interface HarnessState {
   refreshCalls: Array<{ readonly sandboxId: SandboxId; readonly refreshModels: boolean }>;
   failNextTunnel?: boolean;
   logoutCalls: Array<SandboxId>;
+  importedConversations: Array<{
+    readonly sandboxId: SandboxId;
+    readonly title: string;
+    readonly messageCount: number;
+  }>;
   pairingCalls: Array<{
     readonly sandboxId: SandboxId;
     readonly label?: string;
     readonly scopes: ReadonlyArray<AuthGrantScope>;
     readonly modelPolicy: AuthModelPolicy;
-    readonly maxSessionExpiresAt: DateTime.Utc;
+    readonly maxSessionExpiresAt?: DateTime.Utc | null;
   }>;
   policyUpdates: Array<{
     readonly sandboxId: SandboxId;
@@ -112,9 +117,9 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
     stoppedContainers: [],
     restartedContainers: [],
     removedContainers: [],
-    tunnels: new Map(),
-    startedTunnels: [],
-    stoppedTunnels: [],
+    linkedUrls: new Map(),
+    linkCalls: [],
+    unlinkCalls: [],
     cliVersion: "1.6.4",
     cliCacheCalls: [],
     displayNameCalls: [],
@@ -122,6 +127,7 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
     bridgeOrder: [],
     refreshCalls: [],
     logoutCalls: [],
+    importedConversations: [],
     pairingCalls: [],
     policyUpdates: [],
     revokedSessions: [],
@@ -215,31 +221,45 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
     }),
   );
 
-  const tunnelLayer = Layer.succeed(
-    SandboxTunnelManager.SandboxTunnelManager,
-    SandboxTunnelManager.SandboxTunnelManager.of({
-      startQuickTunnel: (input) =>
-        Effect.suspend(() => {
-          state.startedTunnels.push(input);
-          if (state.failNextTunnel) {
-            state.failNextTunnel = false;
-            return Effect.fail(new Error("cloudflared failed") as never);
-          }
-          const tunnel: SandboxTunnelManager.ActiveSandboxTunnel = {
-            sandboxId: input.sandboxId,
-            url: `https://sandbox-${nextTunnelIndex++}.trycloudflare.com`,
-            pid: 9000 + nextTunnelIndex,
-            loopbackPort: input.loopbackPort,
-          };
-          state.tunnels.set(input.sandboxId, tunnel);
-          return Effect.succeed(tunnel);
-        }),
-      stopTunnel: (sandboxId) =>
+  const relayLinkerLayer = Layer.succeed(
+    SandboxRelayLinker.SandboxRelayLinker,
+    SandboxRelayLinker.SandboxRelayLinker.of({
+      ensureLinked: (
+        input,
+      ): Effect.Effect<
+        SandboxRelayLinker.SandboxRelayLinkResult,
+        SandboxRelayLinker.SandboxRelayLinkError
+      > =>
+        Effect.suspend(
+          (): Effect.Effect<
+            SandboxRelayLinker.SandboxRelayLinkResult,
+            SandboxRelayLinker.SandboxRelayLinkError
+          > => {
+            state.linkCalls.push(input);
+            if (state.failNextTunnel) {
+              state.failNextTunnel = false;
+              return Effect.fail(
+                new SandboxRelayLinker.SandboxRelayLinkError({
+                  sandboxId: input.endpoint.sandboxId,
+                  reason: "relay-request-failed",
+                  detail: "relay link failed",
+                }),
+              );
+            }
+            const existing = state.linkedUrls.get(input.endpoint.sandboxId);
+            if (existing !== undefined) {
+              return Effect.succeed({ publicUrl: existing, alreadyLinked: true });
+            }
+            const publicUrl = `https://sb-${nextTunnelIndex++}.buding-code.dingdingzi.top:18443`;
+            state.linkedUrls.set(input.endpoint.sandboxId, publicUrl);
+            return Effect.succeed({ publicUrl, alreadyLinked: false });
+          },
+        ),
+      unlink: (endpoint) =>
         Effect.sync(() => {
-          state.stoppedTunnels.push(sandboxId);
-          state.tunnels.delete(sandboxId);
+          state.unlinkCalls.push(endpoint.sandboxId);
+          state.linkedUrls.delete(endpoint.sandboxId);
         }),
-      getTunnel: (sandboxId) => Effect.succeed(state.tunnels.get(sandboxId) ?? null),
     }),
   );
 
@@ -271,13 +291,16 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
       createCollaboratorPairingCredential: (endpoint, input) =>
         Effect.sync(() => {
           state.pairingCalls.push({ sandboxId: endpoint.sandboxId, ...input });
+          const defaultExpiry = DateTime.makeUnsafe("2026-12-26T12:00:00.000Z");
           return {
             id: "link-1",
             credential: "PAIR-CODE-1234",
             ...(input.label !== undefined ? { label: input.label } : {}),
-            expiresAt: input.maxSessionExpiresAt,
+            expiresAt: input.maxSessionExpiresAt ?? defaultExpiry,
             modelPolicy: input.modelPolicy,
-            maxSessionExpiresAt: input.maxSessionExpiresAt,
+            ...(input.maxSessionExpiresAt !== undefined && input.maxSessionExpiresAt !== null
+              ? { maxSessionExpiresAt: input.maxSessionExpiresAt }
+              : {}),
           };
         }),
       listCollaboratorSessions: (endpoint) =>
@@ -296,7 +319,35 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
           state.revokedSessions.push({ sandboxId: endpoint.sandboxId, sessionId });
           return true;
         }),
-      getUsageSummary: () => Effect.die("unused"),
+      getUsageSummary: (endpoint) =>
+        Effect.fail(
+          new SandboxAdminBridge.SandboxAdminBridgeError({
+            sandboxId: endpoint.sandboxId,
+            operation: "getUsageSummary",
+          }),
+        ),
+      getCloudLinkState: (endpoint) =>
+        Effect.sync(() => {
+          const url = state.linkedUrls.get(endpoint.sandboxId);
+          return url !== undefined
+            ? { linked: true, endpoint: { httpBaseUrl: url } }
+            : { linked: false };
+        }),
+      createCloudLinkProof: () => Effect.succeed("stub-proof"),
+      applyCloudRelayConfig: () => Effect.succeed({ linked: true }),
+      unlinkCloud: () => Effect.void,
+      importConversation: (endpoint, input) =>
+        Effect.sync(() => {
+          state.importedConversations.push({
+            sandboxId: endpoint.sandboxId,
+            title: input.title,
+            messageCount: input.messages.length,
+          });
+          return {
+            threadId: ThreadId.make("imported-thread-1"),
+            projectId: ProjectId.make("project:shared-sessions"),
+          };
+        }),
     }),
   );
 
@@ -322,7 +373,7 @@ const makeHarness = Effect.fn("SandboxManagerTest.makeHarness")(function* (
     AntigravityDriver.AntigravitySyncEvents.layer,
     dockerLayer,
     cliCacheLayer,
-    tunnelLayer,
+    relayLinkerLayer,
     adminBridgeLayer,
     netLayer,
   ).pipe(Layer.provideMerge(NodeServices.layer));
@@ -391,7 +442,7 @@ describe("SandboxManager", () => {
         expect(created.authSyncedAt).not.toBeNull();
         expect(created.cliVersion).toBe("1.6.4");
         expect(created.loopbackPort).toBe(44100);
-        expect(created.publicUrl).toBe("https://sandbox-1.trycloudflare.com");
+        expect(created.publicUrl).toBe("https://sb-1.buding-code.dingdingzi.top:18443");
 
         const paths = harness.sandboxPaths(created.id);
         expect(yield* harness.fs.readFileString(paths.token)).toBe("host-token-v1");
@@ -433,9 +484,8 @@ describe("SandboxManager", () => {
         );
         expect(harness.state.createdSpecs[0]!.env?.T3CODE_DEV_AUTH_TOKEN).toBeUndefined();
         expect(harness.state.bridgeOrder.slice(0, 2)).toEqual(["waitForReady", "setDisplayName"]);
-        expect(harness.state.startedTunnels).toEqual([
-          { sandboxId: created.id, loopbackPort: 44100 },
-        ]);
+        expect(harness.state.linkCalls).toHaveLength(1);
+        expect(harness.state.linkCalls[0]?.endpoint.sandboxId).toBe(created.id);
         expect(harness.state.displayNameCalls).toEqual([
           { sandboxId: created.id, name: "Alice Sandbox" },
         ]);
@@ -481,7 +531,7 @@ describe("SandboxManager", () => {
 
         const afterStop = yield* harness.manager.stop(stoppedBox.id);
         expect(afterStop.status).toBe("stopped");
-        expect(harness.state.stoppedTunnels).toContain(stoppedBox.id);
+        expect(afterStop.publicUrl).toBeNull();
 
         const logoutDone = yield* Deferred.make<void>();
         harness.state.onLogout = (id) =>
@@ -604,11 +654,14 @@ describe("SandboxManager", () => {
   );
 
   it.effect(
-    "createCollaboratorGrant composes pairingUrl from active tunnel or customHttpsUrl, passes scopes/modelPolicy/expiry, and bounds expiresInHours",
+    "createCollaboratorGrant composes pairingUrl from relay domain, defaults terminal scopes on, supports Never expiry and imported conversation, and bounds expiresInHours",
     () =>
       Effect.gen(function* () {
         const harness = yield* makeHarness({ initialHostToken: "host-token-v1" });
-        const created = yield* harness.manager.create({ name: "Collab Box" });
+        const created = yield* harness.manager.create({
+          name: "Collab Box",
+          relayAccessToken: "oidc-token-1",
+        });
 
         const grant = yield* harness.manager.createCollaboratorGrant({
           sandboxId: created.id,
@@ -618,33 +671,53 @@ describe("SandboxManager", () => {
         });
 
         expect(grant.pairingUrl).toBe(
-          "https://sandbox-1.trycloudflare.com/pair#token=PAIR-CODE-1234",
+          "https://sb-1.buding-code.dingdingzi.top:18443/pair#token=PAIR-CODE-1234",
         );
-        expect(grant.scopes).toEqual(AuthCollaboratorClientScopes);
+        expect(grant.scopes).toEqual([
+          ...AuthCollaboratorClientScopes,
+          ...AuthCollaboratorTerminalScopes,
+        ]);
         expect(grant.modelPolicy).toEqual(MODEL_POLICY);
-        expect(harness.state.pairingCalls[0]?.scopes).toEqual(AuthCollaboratorClientScopes);
-
-        const terminalGrant = yield* harness.manager.createCollaboratorGrant({
-          sandboxId: created.id,
-          modelPolicy: MODEL_POLICY,
-          includeTerminal: true,
-        });
-        expect(terminalGrant.scopes).toEqual([
+        expect(grant.maxSessionExpiresAt).not.toBeNull();
+        expect(harness.state.pairingCalls[0]?.scopes).toEqual([
           ...AuthCollaboratorClientScopes,
           ...AuthCollaboratorTerminalScopes,
         ]);
 
-        const custom = yield* harness.manager.create({
-          name: "Custom HTTPS Box",
-          customHttpsUrl: "https://sandbox.example.com",
-        });
-        const customGrant = yield* harness.manager.createCollaboratorGrant({
-          sandboxId: custom.id,
-          modelPolicy: MODEL_POLICY,
-        });
-        expect(customGrant.pairingUrl).toBe(
-          "https://sandbox.example.com/pair#token=PAIR-CODE-1234",
+        // Never-expiring grant + imported conversation.
+        const neverGrant = yield* harness.manager.createCollaboratorGrant(
+          {
+            sandboxId: created.id,
+            modelPolicy: MODEL_POLICY,
+            expiresInHours: null,
+            includeTerminal: false,
+          },
+          {
+            importedConversation: {
+              sourceEnvironmentId: EnvironmentId.make("host-env-1"),
+              sourceThreadId: ThreadId.make("host-thread-1"),
+              title: "Architecture Chat",
+              messages: [
+                {
+                  role: "user",
+                  text: "Help me design this.",
+                  createdAt: "2026-12-25T10:00:00.000Z",
+                },
+                {
+                  role: "assistant",
+                  text: "Sure, here is a plan.",
+                  createdAt: "2026-12-25T10:00:05.000Z",
+                },
+              ],
+            },
+          },
         );
+        expect(neverGrant.maxSessionExpiresAt).toBeNull();
+        expect(neverGrant.scopes).toEqual(AuthCollaboratorClientScopes);
+        expect(neverGrant.importedThreadId).toBe(ThreadId.make("imported-thread-1"));
+        expect(harness.state.importedConversations).toEqual([
+          { sandboxId: created.id, title: "Architecture Chat", messageCount: 2 },
+        ]);
 
         // Enforce upper bound of 720 hours (30 days).
         const tooLongExit = yield* harness.manager
@@ -738,7 +811,7 @@ describe("SandboxManager", () => {
         const harness = yield* makeHarness({ initialHostToken: "host-token-v1" });
         const created = yield* harness.manager.create({ name: "Transient Inspect Box" });
         expect(created.status).toBe("running");
-        expect(created.tunnelUrl).toBe("https://sandbox-1.trycloudflare.com");
+        expect(created.tunnelUrl).toBe("https://sb-1.buding-code.dingdingzi.top:18443");
 
         // Simulate an explicit SignedOut while the host token file has not yet disappeared.
         yield* harness.manager.handleHostSyncEvent({
@@ -758,7 +831,7 @@ describe("SandboxManager", () => {
         expect(after._tag).toBe("Some");
         if (after._tag === "Some") {
           expect(after.value.status).toBe("running");
-          expect(after.value.tunnelUrl).toBe("https://sandbox-1.trycloudflare.com");
+          expect(after.value.tunnelUrl).toBe("https://sb-1.buding-code.dingdingzi.top:18443");
           expect(after.value.authSyncStatus).toBe("host-signed-out");
         }
         expect(yield* harness.fs.exists(harness.sandboxPaths(created.id).token)).toBe(false);
@@ -798,7 +871,7 @@ describe("SandboxManager", () => {
   );
 
   it.effect(
-    "start and recreate persist running status with null tunnelUrl if tunnel startup fails, and createCollaboratorGrant rejects stopped sandboxes even with customHttpsUrl",
+    "start and recreate persist running status with null tunnelUrl if relay link fails, and createCollaboratorGrant rejects stopped sandboxes",
     () =>
       Effect.gen(function* () {
         const harness = yield* makeHarness({ initialHostToken: "host-token-v1" });
@@ -834,14 +907,13 @@ describe("SandboxManager", () => {
           "refreshProviders",
         ]);
 
-        const custom = yield* harness.manager.create({
-          name: "Stopped Custom HTTPS",
-          customHttpsUrl: "https://stopped.example.com",
+        const stoppedBox = yield* harness.manager.create({
+          name: "Stopped Box",
         });
-        yield* harness.manager.stop(custom.id);
+        yield* harness.manager.stop(stoppedBox.id);
         const stoppedGrantExit = yield* harness.manager
           .createCollaboratorGrant({
-            sandboxId: custom.id,
+            sandboxId: stoppedBox.id,
             modelPolicy: MODEL_POLICY,
           })
           .pipe(Effect.exit);

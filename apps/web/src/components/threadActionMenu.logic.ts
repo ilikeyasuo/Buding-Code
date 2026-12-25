@@ -28,6 +28,7 @@ export type ThreadActionMenuId =
   | "mark-unread"
   | "organize"
   | "hand-off"
+  | "share-session"
   | "share-guest"
   | "move-workspace"
   | "continue-elsewhere"
@@ -135,6 +136,8 @@ export interface ThreadActionMenuState {
     readonly titleRegeneration: boolean;
   };
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
+  /** Scoped Antigravity shared-session links need sandbox grant permission. */
+  readonly canShareSession?: boolean;
   /** Guest links need their own grant, so the caller checks it instead of `canOperate`. */
   readonly canShareWithGuest?: boolean;
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
@@ -172,6 +175,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "new-thread-on-branch",
     "project-settings",
     "mark-unread",
+    "share-session",
     "share-guest",
     "copy",
     "copy-path",
@@ -502,6 +506,9 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      ...(state.canShareSession
+        ? [{ id: "share-session" as const, label: resolve(msg("Share session…")) }]
+        : []),
       ...submenuOrSingle(
         {
           id: "hand-off",
@@ -626,6 +633,9 @@ export function buildThreadActionMenuItems(
       : []),
     ...(state.hasCompletedRun && !state.isRunning
       ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")), icon: "mail-open" }]
+      : []),
+    ...(state.canShareSession
+      ? [{ id: "share-session" as const, label: resolve(msg("Share session…")), icon: "share-2" }]
       : []),
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]

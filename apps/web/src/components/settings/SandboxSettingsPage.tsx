@@ -22,7 +22,6 @@ import {
   CopyIcon,
   PencilIcon,
   PlayIcon,
-  PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SquareIcon,
@@ -30,8 +29,10 @@ import {
   UsersIcon,
 } from "lucide-react";
 import { T, Var, useGT, useMessages } from "gt-react";
-import { useId, useState } from "react";
+import { useState } from "react";
 
+import { useAuth } from "../../cloud/accountAuth";
+import { resolveRelayClerkTokenOptions } from "../../cloud/publicConfig";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
 import { sandboxEnvironment } from "../../state/sandbox";
@@ -48,17 +49,7 @@ import {
 } from "../ui/alert-dialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import {
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-} from "../ui/dialog";
 import { Input } from "../ui/input";
-import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { formatAccessTimestamp } from "./ConnectionsSettings.logic";
@@ -88,7 +79,6 @@ const AUTH_BADGE_VARIANT = {
 } as const satisfies Record<SandboxAuthSyncStatus, "success" | "info" | "warning" | "error">;
 
 export interface SandboxSettingsPermissions {
-  readonly canCreate: boolean;
   readonly canRename: boolean;
   readonly canStart: boolean;
   readonly canStop: boolean;
@@ -101,13 +91,6 @@ export interface SandboxSettingsPermissions {
 
 export interface SandboxSettingsActions {
   readonly checkHealth: () => Promise<void>;
-  readonly create: (input: {
-    readonly name: string;
-    readonly customHttpsUrl?: string;
-  }) => Promise<
-    | { readonly _tag: "Success"; readonly value: SandboxSummary }
-    | { readonly _tag: "Failure"; readonly error: string | null }
-  >;
   readonly rename: (sandboxId: SandboxId, name: string) => Promise<boolean>;
   readonly start: (sandboxId: SandboxId) => Promise<boolean>;
   readonly stop: (sandboxId: SandboxId) => Promise<boolean>;
@@ -126,9 +109,9 @@ export function SandboxSettingsPage() {
   if (!environment) {
     return (
       <SettingsPageContainer>
-        <SettingsSection title={gt`Sandboxes`}>
+        <SettingsSection title={gt`Shared sessions`}>
           <p className="text-muted-foreground text-sm">
-            <T>Connect an environment to manage Antigravity sandboxes.</T>
+            <T>Connect an environment to manage shared sessions.</T>
           </p>
         </SettingsSection>
       </SettingsPageContainer>
@@ -158,6 +141,7 @@ function SandboxSettingsPageConnected(props: {
   readonly onSelectEnvironment: (environmentId: EnvironmentId) => void;
 }) {
   const m = useMessages();
+  const { isSignedIn, getToken } = useAuth();
   const { environmentId } = props;
 
   const healthResult = useAtomValue(sandboxEnvironment.health({ environmentId, input: {} }));
@@ -167,7 +151,6 @@ function SandboxSettingsPageConnected(props: {
   const sandboxes = listResult._tag === "Success" ? listResult.value : [];
 
   const permissions: SandboxSettingsPermissions = {
-    canCreate: useAtomValue(sandboxEnvironment.create.permissionAtom(environmentId)),
     canRename: useAtomValue(sandboxEnvironment.rename.permissionAtom(environmentId)),
     canStart: useAtomValue(sandboxEnvironment.start.permissionAtom(environmentId)),
     canStop: useAtomValue(sandboxEnvironment.stop.permissionAtom(environmentId)),
@@ -179,7 +162,6 @@ function SandboxSettingsPageConnected(props: {
   };
 
   const checkHealthCmd = useAtomCommand(sandboxEnvironment.checkHealth, { reportFailure: false });
-  const createCmd = useAtomCommand(sandboxEnvironment.create, { reportFailure: false });
   const renameCmd = useAtomCommand(sandboxEnvironment.rename, { reportFailure: false });
   const startCmd = useAtomCommand(sandboxEnvironment.start, { reportFailure: false });
   const stopCmd = useAtomCommand(sandboxEnvironment.stop, { reportFailure: false });
@@ -188,6 +170,15 @@ function SandboxSettingsPageConnected(props: {
   const deleteCmd = useAtomCommand(sandboxEnvironment.delete, { reportFailure: false });
   const resetCmd = useAtomCommand(sandboxEnvironment.resetWorkspaces, { reportFailure: false });
   const syncCmd = useAtomCommand(sandboxEnvironment.syncNow, { reportFailure: false });
+
+  const readRelayAccessToken = async (): Promise<string | undefined> => {
+    if (!isSignedIn) return undefined;
+    try {
+      return (await getToken(resolveRelayClerkTokenOptions())) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  };
 
   const runBoolean = async (
     errorTitle: string,
@@ -223,37 +214,43 @@ function SandboxSettingsPageConnected(props: {
         );
       }
     },
-    create: async (input) => {
-      const result = await createCmd({ environmentId, input });
-      if (result._tag === "Failure") {
-        if (isAtomCommandInterrupted(result)) return { _tag: "Failure", error: null };
-        const err = squashAtomCommandFailure(result);
-        return { _tag: "Failure", error: thrownErrorMessage(err, m) ?? "" };
-      }
-      return { _tag: "Success", value: result.value };
-    },
     rename: (sandboxId, name) =>
-      runBoolean(m("Could not rename sandbox"), () =>
+      runBoolean(m("Could not rename shared space"), () =>
         renameCmd({ environmentId, input: { sandboxId, name } }),
       ),
-    start: (sandboxId) =>
-      runBoolean(m("Could not start sandbox"), () =>
-        startCmd({ environmentId, input: { sandboxId } }),
-      ),
+    start: async (sandboxId) => {
+      const relayAccessToken = await readRelayAccessToken();
+      return runBoolean(m("Could not start shared space"), () =>
+        startCmd({
+          environmentId,
+          input: { sandboxId, ...(relayAccessToken ? { relayAccessToken } : {}) },
+        }),
+      );
+    },
     stop: (sandboxId) =>
-      runBoolean(m("Could not stop sandbox"), () =>
+      runBoolean(m("Could not stop shared space"), () =>
         stopCmd({ environmentId, input: { sandboxId } }),
       ),
-    restart: (sandboxId) =>
-      runBoolean(m("Could not restart sandbox"), () =>
-        restartCmd({ environmentId, input: { sandboxId } }),
-      ),
-    recreate: (sandboxId) =>
-      runBoolean(m("Could not recreate sandbox"), () =>
-        recreateCmd({ environmentId, input: { sandboxId } }),
-      ),
+    restart: async (sandboxId) => {
+      const relayAccessToken = await readRelayAccessToken();
+      return runBoolean(m("Could not restart shared space"), () =>
+        restartCmd({
+          environmentId,
+          input: { sandboxId, ...(relayAccessToken ? { relayAccessToken } : {}) },
+        }),
+      );
+    },
+    recreate: async (sandboxId) => {
+      const relayAccessToken = await readRelayAccessToken();
+      return runBoolean(m("Could not recreate shared space"), () =>
+        recreateCmd({
+          environmentId,
+          input: { sandboxId, ...(relayAccessToken ? { relayAccessToken } : {}) },
+        }),
+      );
+    },
     delete: (sandboxId) =>
-      runBoolean(m("Could not delete sandbox"), () =>
+      runBoolean(m("Could not delete shared space"), () =>
         deleteCmd({ environmentId, input: { sandboxId } }),
       ),
     resetWorkspaces: (sandboxId) =>
@@ -300,17 +297,10 @@ export function SandboxSettingsView(props: {
   };
 }) {
   const gt = useGT();
-  const createIdPrefix = useId();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { environmentId, health, sandboxes, permissions, actions } = props;
 
   const [rechecking, setRechecking] = useState(false);
-  const [createOpen, setCreateOpen] = useState(false);
-  const [createName, setCreateName] = useState("");
-  const [createCustomUrl, setCreateCustomUrl] = useState("");
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState<string | null>(null);
-
   const [renamingId, setRenamingId] = useState<SandboxId | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [busySandboxId, setBusySandboxId] = useState<SandboxId | null>(null);
@@ -321,9 +311,9 @@ export function SandboxSettingsView(props: {
     readonly sandbox: SandboxSummary;
   } | null>(null);
 
-  const [copiedSandboxId, setCopiedSandboxId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const { copyToClipboard, isCopied } = useCopyToClipboard<string>({
-    onCopy: (key) => setCopiedSandboxId(key),
+    onCopy: (key) => setCopiedKey(key),
   });
 
   const statusLabel = (status: SandboxStatus) => {
@@ -374,31 +364,10 @@ export function SandboxSettingsView(props: {
     setRechecking(false);
   };
 
-  const handleCreate = async () => {
-    if (!permissions.canCreate || creating) return;
-    setCreating(true);
-    setCreateError(null);
-    const name = createName.trim() || gt`Antigravity Sandbox`;
-    const customHttpsUrl = createCustomUrl.trim();
-    const result = await actions.create({
-      name,
-      ...(customHttpsUrl.length > 0 ? { customHttpsUrl } : {}),
-    });
-    setCreating(false);
-    if (result._tag === "Failure") {
-      if (result.error !== null) setCreateError(result.error || gt`Could not create sandbox.`);
-      return;
-    }
-    setCreateOpen(false);
-    setCreateName("");
-    setCreateCustomUrl("");
-    toastManager.add(stackedThreadToast({ type: "success", title: gt`Sandbox created` }));
-  };
-
   const handleSaveRename = async (sandboxId: SandboxId) => {
     const trimmed = renameDraft.trim();
     if (!permissions.canRename || trimmed.length === 0) return;
-    const ok = await runSandboxAction(sandboxId, gt`Sandbox renamed`, () =>
+    const ok = await runSandboxAction(sandboxId, gt`Shared space renamed`, () =>
       actions.rename(sandboxId, trimmed),
     );
     if (ok) setRenamingId(null);
@@ -409,7 +378,9 @@ export function SandboxSettingsView(props: {
     const { kind, sandbox } = confirmAction;
     setConfirmAction(null);
     if (kind === "delete") {
-      await runSandboxAction(sandbox.id, gt`Sandbox deleted`, () => actions.delete(sandbox.id));
+      await runSandboxAction(sandbox.id, gt`Shared space deleted`, () =>
+        actions.delete(sandbox.id),
+      );
       return;
     }
     await runSandboxAction(sandbox.id, gt`Workspaces reset`, () =>
@@ -433,7 +404,7 @@ export function SandboxSettingsView(props: {
                 <T>Docker or OrbStack unavailable</T>
               </span>
               <span className="text-muted-foreground text-xs">
-                {health.detail ?? gt`Start Docker or OrbStack and recheck to create sandboxes.`}
+                {health.detail ?? gt`Start Docker or OrbStack and recheck to use shared sessions.`}
               </span>
             </div>
           </div>
@@ -451,62 +422,42 @@ export function SandboxSettingsView(props: {
       ) : null}
 
       <SettingsSection
-        title={gt`Sandboxes`}
-        description={gt`Run isolated Antigravity containers on ${{ machine: props.environmentLabel }} and share scoped access links with collaborators.`}
+        title={gt`Shared sessions`}
+        description={gt`Manage isolated shared sessions on ${{ machine: props.environmentLabel }}. Right-click any thread and choose Share session to create a link.`}
         headerAction={
-          <div className="flex items-center gap-2">
-            {props.candidates.length > 1 ? (
-              <Select
-                value={environmentId}
-                onValueChange={(value) => {
-                  if (value) props.onSelectEnvironment(EnvironmentId.make(value));
-                }}
-                items={props.candidates.map((candidate) => ({
-                  value: candidate.environmentId,
-                  label: candidate.label,
-                }))}
-              >
-                <SelectTrigger size="sm" aria-label={gt`Host environment`}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup>
-                  {props.candidates.map((candidate) => (
-                    <SelectItem key={candidate.environmentId} value={candidate.environmentId}>
-                      {candidate.label}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            ) : null}
-            <Button
-              type="button"
-              size="sm"
-              disabled={!permissions.canCreate || dockerUnavailable}
-              onClick={() => {
-                setCreateError(null);
-                setCreateOpen(true);
+          props.candidates.length > 1 ? (
+            <Select
+              value={environmentId}
+              onValueChange={(value) => {
+                if (value) props.onSelectEnvironment(EnvironmentId.make(value));
               }}
+              items={props.candidates.map((candidate) => ({
+                value: candidate.environmentId,
+                label: candidate.label,
+              }))}
             >
-              <PlusIcon />
-              <T>Create Sandbox</T>
-            </Button>
-          </div>
+              <SelectTrigger size="sm" aria-label={gt`Host environment`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                {props.candidates.map((candidate) => (
+                  <SelectItem key={candidate.environmentId} value={candidate.environmentId}>
+                    {candidate.label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          ) : undefined
         }
       >
         {sandboxes.length === 0 ? (
-          <div className="flex flex-col items-center gap-3 rounded-xl border p-8 text-center">
-            <p className="text-muted-foreground text-sm">
-              <T>No sandboxes created yet.</T>
+          <div className="flex flex-col items-center gap-2 rounded-xl border p-8 text-center">
+            <p className="max-w-md text-muted-foreground text-sm">
+              <T>
+                No shared sessions yet. Right-click any thread in the sidebar and choose Share
+                session to create one.
+              </T>
             </p>
-            <Button
-              type="button"
-              size="sm"
-              disabled={!permissions.canCreate || dockerUnavailable}
-              onClick={() => setCreateOpen(true)}
-            >
-              <PlusIcon />
-              <T>Create Sandbox</T>
-            </Button>
           </div>
         ) : (
           <div className="flex flex-col gap-3">
@@ -524,7 +475,7 @@ export function SandboxSettingsView(props: {
                       {isRenaming ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <Input
-                            aria-label={gt`Sandbox name`}
+                            aria-label={gt`Shared space name`}
                             value={renameDraft}
                             onChange={(event) => setRenameDraft(event.currentTarget.value)}
                           />
@@ -615,7 +566,7 @@ export function SandboxSettingsView(props: {
                         variant="outline"
                         disabled={!permissions.canSync || isBusy}
                         onClick={() =>
-                          void runSandboxAction(sandbox.id, gt`Sandbox synced`, () =>
+                          void runSandboxAction(sandbox.id, gt`Shared space synced`, () =>
                             actions.syncNow(sandbox.id),
                           )
                         }
@@ -645,11 +596,7 @@ export function SandboxSettingsView(props: {
                               void copyToClipboard(sandbox.publicUrl ?? "", sandbox.id)
                             }
                           >
-                            {isCopied && copiedSandboxId === sandbox.id ? (
-                              <CheckIcon />
-                            ) : (
-                              <CopyIcon />
-                            )}
+                            {isCopied && copiedKey === sandbox.id ? <CheckIcon /> : <CopyIcon />}
                           </Button>
                         </>
                       ) : (
@@ -688,7 +635,7 @@ export function SandboxSettingsView(props: {
                         variant="outline"
                         disabled={!permissions.canRecreate || isBusy}
                         onClick={() =>
-                          void runSandboxAction(sandbox.id, gt`Sandbox recreated`, () =>
+                          void runSandboxAction(sandbox.id, gt`Shared space recreated`, () =>
                             actions.recreate(sandbox.id),
                           )
                         }
@@ -704,7 +651,7 @@ export function SandboxSettingsView(props: {
                           variant="outline"
                           disabled={!permissions.canStop || isBusy}
                           onClick={() =>
-                            void runSandboxAction(sandbox.id, gt`Sandbox stopped`, () =>
+                            void runSandboxAction(sandbox.id, gt`Shared space stopped`, () =>
                               actions.stop(sandbox.id),
                             )
                           }
@@ -718,7 +665,7 @@ export function SandboxSettingsView(props: {
                           variant="outline"
                           disabled={!permissions.canRestart || isBusy}
                           onClick={() =>
-                            void runSandboxAction(sandbox.id, gt`Sandbox restarted`, () =>
+                            void runSandboxAction(sandbox.id, gt`Shared space restarted`, () =>
                               actions.restart(sandbox.id),
                             )
                           }
@@ -734,7 +681,7 @@ export function SandboxSettingsView(props: {
                         variant="outline"
                         disabled={!permissions.canStart || isBusy}
                         onClick={() =>
-                          void runSandboxAction(sandbox.id, gt`Sandbox started`, () =>
+                          void runSandboxAction(sandbox.id, gt`Shared space started`, () =>
                             actions.start(sandbox.id),
                           )
                         }
@@ -771,57 +718,6 @@ export function SandboxSettingsView(props: {
           </div>
         )}
       </SettingsSection>
-
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogPopup className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              <T>Create Sandbox</T>
-            </DialogTitle>
-            <DialogDescription>
-              <T>Start a new isolated container synced with this host's Antigravity session.</T>
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor={`${createIdPrefix}-name`}>
-                  <T>Name</T>
-                </Label>
-                <Input
-                  id={`${createIdPrefix}-name`}
-                  value={createName}
-                  onChange={(event) => setCreateName(event.currentTarget.value)}
-                  placeholder={gt`Antigravity Sandbox`}
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor={`${createIdPrefix}-url`}>
-                  <T>Custom HTTPS URL (optional)</T>
-                </Label>
-                <Input
-                  id={`${createIdPrefix}-url`}
-                  dir="ltr"
-                  value={createCustomUrl}
-                  onChange={(event) => setCreateCustomUrl(event.currentTarget.value)}
-                  placeholder="https://sandbox.example.com"
-                />
-              </div>
-              {createError ? (
-                <p className="text-destructive-foreground text-xs">{createError}</p>
-              ) : null}
-            </div>
-          </DialogPanel>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
-              <T>Cancel</T>
-            </Button>
-            <Button type="button" disabled={creating} onClick={() => void handleCreate()}>
-              {creating ? gt`Creating…` : gt`Create Sandbox`}
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
 
       {collaboratorSandbox ? (
         props.collaboratorPreview ? (
@@ -873,13 +769,13 @@ export function SandboxSettingsView(props: {
             <AlertDialogDescription>
               {confirmAction?.kind === "delete" ? (
                 <T>
-                  This stops and removes the sandbox container, revokes collaborator sessions, and
-                  clears its sandbox state.
+                  This stops and removes the shared space, revokes collaborator sessions, and clears
+                  its state.
                 </T>
               ) : (
                 <T>
-                  This deletes all cloned project files inside the sandbox while keeping its pairing
-                  links intact.
+                  This deletes all workspace files inside this shared space while keeping its
+                  pairing links intact.
                 </T>
               )}
             </AlertDialogDescription>

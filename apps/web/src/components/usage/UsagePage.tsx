@@ -255,6 +255,7 @@ export function UsagePage() {
   const merged = shown?.merged ?? answeredUsage;
   const shownWindow = shown?.window ?? window;
   const shownHourly = shownWindow.resolution === "hour";
+  const chartReferenceTime = new Date(limitsNow).toISOString();
   const refreshingUsage = isRefreshing && !showingLimits;
   const showingKept = shown !== null && shown.window !== window;
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
@@ -621,6 +622,7 @@ export function UsagePage() {
                 merged={merged}
                 sharedLinks={sharedLinks}
                 shownWindow={shownWindow}
+                chartReferenceTime={chartReferenceTime}
                 windowPreset={windowPreset}
                 hour12={hour12}
                 days={days}
@@ -657,7 +659,7 @@ export function UsagePage() {
             hours,
             resolution: shownHourly ? "hour" : "day",
             timeZone: shownWindow.timeZone,
-            referenceTime: shownWindow.untilTime,
+            referenceTime: chartReferenceTime,
             hour12,
           }}
           onSetPrice={(model) => setPriceDialog({ model })}
@@ -681,6 +683,7 @@ function UsageOverview({
   merged,
   sharedLinks,
   shownWindow,
+  chartReferenceTime,
   windowPreset,
   hour12,
   days,
@@ -700,6 +703,7 @@ function UsageOverview({
   readonly merged: MergedUsage;
   readonly sharedLinks: readonly SharedLinkUsageTotals[];
   readonly shownWindow: UsageSummaryInput;
+  readonly chartReferenceTime: string;
   readonly windowPreset: UsageWindowPreset;
   readonly hour12: boolean;
   readonly days: readonly string[];
@@ -1066,7 +1070,7 @@ function UsageOverview({
             hours={hours}
             hourly={merged.hourly}
             metric={metric}
-            referenceTime={shownWindow.untilTime}
+            referenceTime={chartReferenceTime}
             resolution={shownHourly ? "hour" : "day"}
             timeZone={shownWindow.timeZone}
             hour12={hour12}

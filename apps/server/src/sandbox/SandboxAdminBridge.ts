@@ -11,9 +11,17 @@ import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "@t3tools/contracts/environment";
+import type {
+  RelayEnvironmentConfigRequest,
+  RelayLinkProofRequest,
+} from "@t3tools/contracts/relay";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
-import type { SandboxId } from "@t3tools/contracts/sandbox";
+import type {
+  SandboxId,
+  SandboxImportConversationInput,
+  SandboxImportConversationResult,
+} from "@t3tools/contracts/sandbox";
 import type { UsageSummary, UsageSummaryInput } from "@t3tools/contracts/usage";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -33,6 +41,7 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 
 const ADMIN_BRIDGE_TIMEOUT = Duration.seconds(15);
+const CLOUD_LINK_BRIDGE_TIMEOUT = Duration.seconds(60);
 const READINESS_DEFAULT_TIMEOUT_MS = 15_000;
 const READINESS_DEFAULT_POLL_INTERVAL_MS = 200;
 const READINESS_MAX_POLL_INTERVAL_MS = 1_000;
@@ -105,7 +114,7 @@ export interface CreateSandboxCollaboratorPairingInput {
   readonly label?: string;
   readonly scopes: ReadonlyArray<AuthGrantScope>;
   readonly modelPolicy: AuthModelPolicy;
-  readonly maxSessionExpiresAt: DateTime.Utc;
+  readonly maxSessionExpiresAt?: DateTime.Utc | null;
 }
 
 export interface WaitForSandboxReadyOptions {
@@ -154,6 +163,24 @@ export class SandboxAdminBridge extends Context.Service<
       endpoint: SandboxAdminEndpoint,
       input: UsageSummaryInput,
     ) => Effect.Effect<UsageSummary, SandboxAdminBridgeError>;
+    readonly getCloudLinkState: (
+      endpoint: SandboxAdminEndpoint,
+    ) => Effect.Effect<unknown, SandboxAdminBridgeError>;
+    readonly createCloudLinkProof: (
+      endpoint: SandboxAdminEndpoint,
+      payload: RelayLinkProofRequest,
+    ) => Effect.Effect<string, SandboxAdminBridgeError>;
+    readonly applyCloudRelayConfig: (
+      endpoint: SandboxAdminEndpoint,
+      payload: RelayEnvironmentConfigRequest,
+    ) => Effect.Effect<unknown, SandboxAdminBridgeError>;
+    readonly unlinkCloud: (
+      endpoint: SandboxAdminEndpoint,
+    ) => Effect.Effect<void, SandboxAdminBridgeError>;
+    readonly importConversation: (
+      endpoint: SandboxAdminEndpoint,
+      input: SandboxImportConversationInput,
+    ) => Effect.Effect<SandboxImportConversationResult, SandboxAdminBridgeError>;
   }
 >()("t3/sandbox/SandboxAdminBridge") {}
 
@@ -199,25 +226,16 @@ function isCollaboratorSession(session: AuthClientSession): boolean {
 const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
 
-  const postJson = Effect.fnUntraced(function* (
+  const getJson = Effect.fnUntraced(function* (
     operation: string,
     endpoint: SandboxAdminEndpoint,
     routePath: string,
-    body: unknown,
+    timeout: Duration.Input = ADMIN_BRIDGE_TIMEOUT,
   ) {
     yield* validateEndpoint(operation, endpoint);
     const url = `http://127.0.0.1:${endpoint.loopbackPort}${routePath}`;
-    const request = yield* HttpClientRequest.post(url).pipe(
+    const request = HttpClientRequest.get(url).pipe(
       HttpClientRequest.setHeader("authorization", `Bearer ${endpoint.adminToken}`),
-      HttpClientRequest.bodyJson(body),
-      Effect.mapError(
-        (error) =>
-          new SandboxAdminBridgeError({
-            sandboxId: endpoint.sandboxId,
-            operation,
-            detail: sanitizeBridgeErrorDetail(error),
-          }),
-      ),
     );
     return yield* Effect.scoped(
       httpClient.execute(request).pipe(
@@ -245,7 +263,71 @@ const make = Effect.gen(function* () {
         }),
       ),
     ).pipe(
-      Effect.timeout(ADMIN_BRIDGE_TIMEOUT),
+      Effect.timeout(timeout),
+      Effect.mapError((error) =>
+        isSandboxAdminBridgeError(error)
+          ? error
+          : new SandboxAdminBridgeError({
+              sandboxId: endpoint.sandboxId,
+              operation,
+              detail: sanitizeBridgeErrorDetail(error),
+            }),
+      ),
+    );
+  });
+
+  const postJson = Effect.fnUntraced(function* (
+    operation: string,
+    endpoint: SandboxAdminEndpoint,
+    routePath: string,
+    body?: unknown,
+    timeout: Duration.Input = ADMIN_BRIDGE_TIMEOUT,
+  ) {
+    yield* validateEndpoint(operation, endpoint);
+    const url = `http://127.0.0.1:${endpoint.loopbackPort}${routePath}`;
+    const baseRequest = HttpClientRequest.post(url).pipe(
+      HttpClientRequest.setHeader("authorization", `Bearer ${endpoint.adminToken}`),
+    );
+    const request =
+      body === undefined
+        ? baseRequest
+        : yield* HttpClientRequest.bodyJson(baseRequest, body).pipe(
+            Effect.mapError(
+              (error) =>
+                new SandboxAdminBridgeError({
+                  sandboxId: endpoint.sandboxId,
+                  operation,
+                  detail: sanitizeBridgeErrorDetail(error),
+                }),
+            ),
+          );
+    return yield* Effect.scoped(
+      httpClient.execute(request).pipe(
+        Effect.flatMap((response) => {
+          if (response.status < 200 || response.status >= 300) {
+            return Effect.fail(
+              new SandboxAdminBridgeError({
+                sandboxId: endpoint.sandboxId,
+                operation,
+                statusCode: response.status,
+              }),
+            );
+          }
+          return response.json.pipe(
+            Effect.mapError(
+              (error) =>
+                new SandboxAdminBridgeError({
+                  sandboxId: endpoint.sandboxId,
+                  operation,
+                  statusCode: response.status,
+                  detail: sanitizeBridgeErrorDetail(error),
+                }),
+            ),
+          );
+        }),
+      ),
+    ).pipe(
+      Effect.timeout(timeout),
       Effect.mapError((error) =>
         isSandboxAdminBridgeError(error)
           ? error
@@ -276,8 +358,10 @@ const make = Effect.gen(function* () {
             ),
             Layer.provide(RpcSerialization.layerJson),
           );
-          const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provide(protocolLayer));
-          return yield* use(client);
+          return yield* Effect.gen(function* () {
+            const client = yield* RpcClient.make(WsRpcGroup);
+            return yield* use(client);
+          }).pipe(Effect.provide(protocolLayer));
         }).pipe(
           Effect.scoped,
           Effect.timeout(ADMIN_BRIDGE_TIMEOUT),
@@ -399,7 +483,9 @@ const make = Effect.gen(function* () {
         ...(input.label !== undefined ? { label: input.label } : {}),
         scopes: [...input.scopes],
         modelPolicy: input.modelPolicy,
-        maxSessionExpiresAt: DateTime.formatIso(input.maxSessionExpiresAt),
+        ...(input.maxSessionExpiresAt
+          ? { maxSessionExpiresAt: DateTime.formatIso(input.maxSessionExpiresAt) }
+          : {}),
       },
     );
     return yield* decodePairingCredentialResult(json).pipe(
@@ -477,6 +563,61 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const getCloudLinkState = Effect.fn("SandboxAdminBridge.getCloudLinkState")(function* (
+    endpoint: SandboxAdminEndpoint,
+  ) {
+    return yield* getJson("getCloudLinkState", endpoint, "/api/connect/link-state");
+  });
+
+  const createCloudLinkProof = Effect.fn("SandboxAdminBridge.createCloudLinkProof")(function* (
+    endpoint: SandboxAdminEndpoint,
+    payload: RelayLinkProofRequest,
+  ) {
+    const json = yield* postJson(
+      "createCloudLinkProof",
+      endpoint,
+      "/api/connect/link-proof",
+      payload,
+      CLOUD_LINK_BRIDGE_TIMEOUT,
+    );
+    if (typeof json !== "string" || json.trim().length === 0) {
+      return yield* new SandboxAdminBridgeError({
+        sandboxId: endpoint.sandboxId,
+        operation: "createCloudLinkProof",
+        detail: "invalid response payload",
+      });
+    }
+    return json;
+  });
+
+  const applyCloudRelayConfig = Effect.fn("SandboxAdminBridge.applyCloudRelayConfig")(function* (
+    endpoint: SandboxAdminEndpoint,
+    payload: RelayEnvironmentConfigRequest,
+  ) {
+    return yield* postJson(
+      "applyCloudRelayConfig",
+      endpoint,
+      "/api/connect/relay-config",
+      payload,
+      CLOUD_LINK_BRIDGE_TIMEOUT,
+    );
+  });
+
+  const unlinkCloud = Effect.fn("SandboxAdminBridge.unlinkCloud")(function* (
+    endpoint: SandboxAdminEndpoint,
+  ) {
+    yield* postJson("unlinkCloud", endpoint, "/api/connect/unlink", {}, CLOUD_LINK_BRIDGE_TIMEOUT);
+  });
+
+  const importConversation = Effect.fn("SandboxAdminBridge.importConversation")(function* (
+    endpoint: SandboxAdminEndpoint,
+    input: SandboxImportConversationInput,
+  ) {
+    return yield* withRpcClient("importConversation", endpoint, (client) =>
+      client[WS_METHODS.sandboxImportConversation](input),
+    );
+  });
+
   return SandboxAdminBridge.of({
     waitForReady,
     setDisplayName,
@@ -487,6 +628,11 @@ const make = Effect.gen(function* () {
     updateCollaboratorModelPolicy,
     revokeCollaboratorSession,
     getUsageSummary,
+    getCloudLinkState,
+    createCloudLinkProof,
+    applyCloudRelayConfig,
+    unlinkCloud,
+    importConversation,
   });
 });
 

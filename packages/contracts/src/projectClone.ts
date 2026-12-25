@@ -2,23 +2,10 @@ import * as Schema from "effect/Schema";
 
 import { IsoDateTime, NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
-  ProjectGitConfigInput,
-  ProjectGitConfigStatus,
-  ProjectGitCredentialInput,
-  ProjectGitCredentialKind,
-} from "./git.ts";
-import {
   SourceControlCloneProtocol,
   SourceControlProviderKind,
   SourceControlRepositoryInfo,
 } from "./sourceControl.ts";
-
-export {
-  ProjectGitConfigInput,
-  ProjectGitConfigStatus,
-  ProjectGitCredentialInput,
-  ProjectGitCredentialKind,
-};
 
 export const PROJECT_CLONE_DETAIL_MAX_LENGTH = 200;
 export const PROJECT_CLONE_ERROR_MAX_LENGTH = 1000;
@@ -70,7 +57,6 @@ export const ProjectCloneStartInput = Schema.Struct({
   protocol: Schema.optional(SourceControlCloneProtocol),
   /** `/`-separated folder below the repository root that the project opens at once cloned. */
   subdirectory: Schema.optional(TrimmedNonEmptyString),
-  gitConfig: Schema.optionalKey(ProjectGitConfigInput),
 });
 export type ProjectCloneStartInput = typeof ProjectCloneStartInput.Type;
 

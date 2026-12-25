@@ -2,10 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
-import { AuthAccessWriteScope, AuthSourceControlWriteScope } from "./auth.ts";
+import { AuthAccessWriteScope } from "./auth.ts";
 import { CLIENT_GUARDED_RPC_SCOPES } from "./clientRpcPermissions.ts";
-import { ProjectGitConfigInput, ProjectGitConfigStatus, ProjectGitCredentialInput } from "./git.ts";
-import { ProjectCloneStartInput } from "./projectClone.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 import {
   SandboxCollaboratorGrantInput,
@@ -30,18 +28,12 @@ const decodeGrantResultExit = Schema.decodeExit(Schema.toCodecJson(SandboxCollab
 const decodePolicyUpdateExit = Schema.decodeExit(SandboxSessionPolicyUpdateInput);
 const decodeUsageSummary = Schema.decodeUnknownSync(UsageSummary);
 const decodeSharedLinkEntry = Schema.decodeSync(UsageSharedLinkEntry);
-const decodeGitCredentialExit = Schema.decodeExit(ProjectGitCredentialInput);
-const decodeGitConfigStatus = Schema.decodeSync(ProjectGitConfigStatus);
-const decodeGitConfigInput = Schema.decodeSync(ProjectGitConfigInput);
-const decodeProjectCloneStartExit = Schema.decodeExit(ProjectCloneStartInput);
 
 describe("sandbox and sharing contracts", () => {
-  it("validates SandboxCreateInput name and optional customHttpsUrl", () => {
+  it("validates SandboxCreateInput name and optional relayAccessToken", () => {
     expect(Exit.isSuccess(decodeCreateInputExit({ name: "  Alice Sandbox  " }))).toBe(true);
     expect(
-      Exit.isSuccess(
-        decodeCreateInputExit({ name: "Alice", customHttpsUrl: "https://sandbox.example.com/app" }),
-      ),
+      Exit.isSuccess(decodeCreateInputExit({ name: "Alice", relayAccessToken: "oidc-token-123" })),
     ).toBe(true);
 
     const trimmed = decodeCreateInput({ name: "  Alice  " });
@@ -49,17 +41,9 @@ describe("sandbox and sharing contracts", () => {
 
     expect(Exit.isFailure(decodeCreateInputExit({ name: "" }))).toBe(true);
     expect(Exit.isFailure(decodeCreateInputExit({ name: "   " }))).toBe(true);
-    expect(
-      Exit.isFailure(
-        decodeCreateInputExit({ name: "Alice", customHttpsUrl: "http://insecure.example.com" }),
-      ),
-    ).toBe(true);
-    expect(
-      Exit.isFailure(decodeCreateInputExit({ name: "Alice", customHttpsUrl: "https://" })),
-    ).toBe(true);
-    expect(
-      Exit.isFailure(decodeCreateInputExit({ name: "Alice", customHttpsUrl: "not-a-url" })),
-    ).toBe(true);
+    expect(Exit.isFailure(decodeCreateInputExit({ name: "Alice", relayAccessToken: "   " }))).toBe(
+      true,
+    );
   });
 
   it("decodes SandboxStatus, SandboxRecord, SandboxSummary, and collaborator inputs", () => {
@@ -203,75 +187,7 @@ describe("sandbox and sharing contracts", () => {
     expect(withSharedLinks.bySharedLink?.[0]?.status).toBe("active");
   });
 
-  it("validates per-project git credentials, status, and optional clone gitConfig", () => {
-    expect(
-      Exit.isSuccess(
-        decodeGitCredentialExit({
-          kind: "https-token",
-          username: "x-access-token",
-          token: "ghp_example",
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      Exit.isSuccess(
-        decodeGitCredentialExit({
-          kind: "ssh-key",
-          privateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      Exit.isFailure(
-        decodeGitCredentialExit({
-          kind: "https-token",
-          token: "   ",
-        }),
-      ),
-    ).toBe(true);
-
-    const status = decodeGitConfigStatus({
-      userName: "Alice",
-      userEmail: "alice@example.com",
-      credentialKind: "https-token",
-      hasStoredCredential: true,
-    });
-    expect(status.hasStoredCredential).toBe(true);
-
-    const configInput = decodeGitConfigInput({
-      userName: "Alice",
-      userEmail: "alice@example.com",
-      credential: null,
-    });
-    expect(configInput.credential).toBeNull();
-
-    const clearConfigInput = decodeGitConfigInput({
-      userName: null,
-      userEmail: null,
-      credential: null,
-    });
-    expect(clearConfigInput.userName).toBeNull();
-    expect(clearConfigInput.userEmail).toBeNull();
-
-    expect(
-      Exit.isSuccess(
-        decodeProjectCloneStartExit({
-          projectId: "proj-1",
-          title: "Repo",
-          createdAt: "2026-12-25T10:00:00.000Z",
-          remoteUrl: "https://github.com/org/repo.git",
-          destinationPath: "/workspaces/repo",
-          gitConfig: {
-            userName: "Alice",
-            userEmail: "alice@example.com",
-            credential: { kind: "https-token", token: "ghp_example" },
-          },
-        }),
-      ),
-    ).toBe(true);
-  });
-
-  it("guards sandbox, model policy, and project git config RPC mutations with the right scopes", () => {
+  it("guards sandbox and model policy RPC mutations with the right scopes", () => {
     const accessWriteMutations = [
       WS_METHODS.sandboxCreate,
       WS_METHODS.sandboxRename,
@@ -285,6 +201,7 @@ describe("sandbox and sharing contracts", () => {
       WS_METHODS.sandboxCreateCollaboratorGrant,
       WS_METHODS.sandboxUpdateCollaboratorModelPolicy,
       WS_METHODS.sandboxRevokeCollaboratorSession,
+      WS_METHODS.sandboxImportConversation,
       WS_METHODS.authSessionUpdateModelPolicy,
     ] as const;
 
@@ -293,11 +210,6 @@ describe("sandbox and sharing contracts", () => {
       expect(WsRpcGroup.requests.has(method)).toBe(true);
     }
 
-    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectGitConfigSet]).toBe(
-      AuthSourceControlWriteScope,
-    );
-    expect(WsRpcGroup.requests.has(WS_METHODS.projectGitConfigGet)).toBe(true);
-    expect(WsRpcGroup.requests.has(WS_METHODS.projectGitConfigSet)).toBe(true);
     expect(WsRpcGroup.requests.has(WS_METHODS.sandboxHealth)).toBe(true);
     expect(WsRpcGroup.requests.has(WS_METHODS.sandboxList)).toBe(true);
     expect(WsRpcGroup.requests.has(WS_METHODS.sandboxListCollaboratorSessions)).toBe(true);

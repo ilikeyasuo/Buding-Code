@@ -156,29 +156,23 @@ export function buildModelPolicyFromKeys(
   selectedKeys: ReadonlySet<string>,
   options: ReadonlyArray<SandboxModelOption>,
 ): AuthModelPolicy {
-  const byProvider = new Map<
-    string,
-    { providerKind: ProviderDriverKind; instanceId: ProviderInstanceId; models: string[] }
-  >();
+  // Omit host instanceId so collaborator allowlists match the sandbox's own provider instance.
+  const byProvider = new Map<ProviderDriverKind, Set<string>>();
   for (const option of options) {
     if (!selectedKeys.has(option.key)) continue;
-    const groupKey = `${option.providerKind}\u0000${option.instanceId}`;
-    let group = byProvider.get(groupKey);
-    if (!group) {
-      group = {
-        providerKind: option.providerKind,
-        instanceId: option.instanceId,
-        models: [],
-      };
-      byProvider.set(groupKey, group);
+    let models = byProvider.get(option.providerKind);
+    if (!models) {
+      models = new Set<string>();
+      byProvider.set(option.providerKind, models);
     }
-    group.models.push(option.slug);
+    models.add(option.slug);
   }
-  const allowedModels: AuthModelAllowlistEntry[] = [...byProvider.values()].map((entry) => ({
-    providerKind: entry.providerKind,
-    instanceId: entry.instanceId,
-    models: entry.models,
-  }));
+  const allowedModels: AuthModelAllowlistEntry[] = [...byProvider.entries()].map(
+    ([providerKind, models]) => ({
+      providerKind,
+      models: [...models],
+    }),
+  );
   return { allowedModels };
 }
 
@@ -221,11 +215,6 @@ export function createSandboxEnvironmentAtoms<R, E>(
   const listCollaboratorSessions = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:sandbox:list-collaborator-sessions",
     tag: WS_METHODS.sandboxListCollaboratorSessions,
-    staleTimeMs: 0,
-  });
-  const projectGitConfigGet = createEnvironmentRpcQueryAtomFamily(runtime, {
-    label: "environment-data:git:project-config-get",
-    tag: WS_METHODS.projectGitConfigGet,
     staleTimeMs: 0,
   });
 
@@ -341,26 +330,6 @@ export function createSandboxEnvironmentAtoms<R, E>(
       label: "environment-data:sandbox:revoke-collaborator-session",
       tag: WS_METHODS.sandboxRevokeCollaboratorSession,
       onSettled: refreshSessionsAndList,
-    }),
-    projectGitConfigGet,
-    getProjectGitConfig: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:git:project-config-get-command",
-      tag: WS_METHODS.projectGitConfigGet,
-    }),
-    projectGitConfigSet: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:git:project-config-set",
-      tag: WS_METHODS.projectGitConfigSet,
-      onSettled: ({ environmentId, input }, registry, exit) =>
-        Exit.isSuccess(exit)
-          ? Effect.sync(() => {
-              registry.refresh(
-                projectGitConfigGet({
-                  environmentId,
-                  input: { projectId: input.projectId, cwd: input.cwd },
-                }),
-              );
-            })
-          : Effect.void,
     }),
     authSessionUpdateModelPolicy: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:auth:session-update-model-policy",

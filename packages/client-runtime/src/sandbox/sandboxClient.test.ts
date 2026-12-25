@@ -235,7 +235,6 @@ describe("sandbox model policy helpers", () => {
       allowedModels: [
         {
           providerKind: ProviderDriverKind.make("antigravity"),
-          instanceId: ProviderInstanceId.make("ag-1"),
           models: ["gemini-2.5-pro"],
         },
       ],

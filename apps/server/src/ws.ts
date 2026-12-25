@@ -31,6 +31,7 @@ import {
   ClientOs,
   ClientSurface,
   ClientWebDeployment,
+  ProjectId,
   RpcClientId,
   ThreadId,
   type MessageId,
@@ -56,9 +57,10 @@ import {
 } from "@t3tools/contracts/environment";
 import { type FilesystemBrowseFailure, FilesystemBrowseError } from "@t3tools/contracts/filesystem";
 import {
-  SourceControlProviderKind,
-  SourceControlRepositoryError,
-} from "@t3tools/contracts/sourceControl";
+  SandboxError,
+  type SandboxCollaboratorGrantInput,
+  type SandboxImportConversationInput,
+} from "@t3tools/contracts/sandbox";
 import {
   GitCommandError,
   type GitActionProgressEvent,
@@ -192,6 +194,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
+import * as ThreadImportService from "./orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
@@ -322,7 +325,6 @@ import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
-import * as ProjectGitConfigService from "./git/ProjectGitConfigService.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import { assertCheckoutIdle } from "./git/sharedCheckoutGuard.ts";
 import { refreshPushedPullRequests } from "./git/refreshPushedPullRequests.ts";
@@ -1349,6 +1351,7 @@ const SANDBOX_WS_RPC_TAGS = [
   WS_METHODS.sandboxListCollaboratorSessions,
   WS_METHODS.sandboxUpdateCollaboratorModelPolicy,
   WS_METHODS.sandboxRevokeCollaboratorSession,
+  WS_METHODS.sandboxImportConversation,
 ] as const;
 export const SandboxWsRpcGroup = pickServerWsRpcGroup(SANDBOX_WS_RPC_TAGS);
 
@@ -2354,8 +2357,6 @@ export const refreshGitStatus = (
     .refreshStatus(cwd)
     .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid);
 
-const isGitCommandError = Schema.is(GitCommandError);
-
 const captureBeforeCheckout = (operation: string, cwd: string) =>
   Effect.context<Effect.Services<ReturnType<typeof assertCheckoutIdle>>>().pipe(
     Effect.map((services) => assertCheckoutIdle(operation, cwd).pipe(Effect.provide(services))),
@@ -3212,27 +3213,170 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
 export const layerSandboxWsRpc = SandboxWsRpcGroup.toLayer(
   Effect.gen(function* () {
     const sandboxManager = yield* SandboxManager.SandboxManager;
+    const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+    const threadImport = yield* ThreadImportService.ThreadImportService;
+    const projectService = yield* ProjectService.ProjectService;
+    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+    const hostEnvironment = yield* HostProcess.Environment;
+
+    const readHostConversationForShare = Effect.fn("WsRpc.readHostConversationForShare")(function* (
+      sourceThreadId: ThreadId,
+    ): Effect.fn.Return<SandboxManager.SandboxImportedConversationSource, SandboxError> {
+      const projection = yield* threadManagement.getThreadProjection(sourceThreadId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxError({
+              reason: "not_found",
+              detail: "Could not read thread to share.",
+              cause,
+            }),
+        ),
+      );
+      const records = yield* threadManagement
+        .getThreadRecords(sourceThreadId, ["messages"], {
+          messageRoles: ["user", "assistant"],
+          recentMessageLimit: 2_000,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new SandboxError({
+                reason: "storage_failed",
+                detail: "Could not read thread messages to share.",
+                cause,
+              }),
+          ),
+        );
+      const messages: Array<{
+        readonly role: "user" | "assistant";
+        readonly text: string;
+        readonly createdAt: string;
+      }> = [];
+      let bytes = 0;
+      for (const message of records.messages.toReversed()) {
+        if (messages.length >= 2_000) break;
+        if (
+          message.streaming ||
+          message.notification !== undefined ||
+          message.delegatedCompletion !== undefined ||
+          message.text.trim() === ""
+        ) {
+          continue;
+        }
+        const text = message.text.slice(0, 200_000);
+        const createdAt = DateTime.formatIso(message.createdAt);
+        const entry = {
+          role: message.role === "user" ? ("user" as const) : ("assistant" as const),
+          text,
+          createdAt,
+        };
+        bytes += Buffer.byteLength(text) + 64;
+        if (bytes > 4 * 1024 * 1024) break;
+        messages.push(entry);
+      }
+      messages.reverse();
+      const sourceEnvironmentId = yield* serverEnvironment.getEnvironmentId;
+      return {
+        sourceEnvironmentId,
+        sourceThreadId,
+        title: projection.thread.title.trim() || "Shared thread",
+        messages,
+      };
+    });
+
+    const handleCreateCollaboratorGrant = Effect.fn("WsRpc.sandboxCreateCollaboratorGrant")(
+      function* (input: SandboxCollaboratorGrantInput) {
+        const importedConversation = input.sourceThreadId
+          ? yield* readHostConversationForShare(input.sourceThreadId)
+          : undefined;
+        return yield* sandboxManager.createCollaboratorGrant(input, { importedConversation });
+      },
+    );
+
+    const handleImportConversation = Effect.fn("WsRpc.sandboxImportConversation")(function* (
+      input: SandboxImportConversationInput,
+    ) {
+      const workspacesRoot = hostEnvironment.T3_SANDBOX_WORKSPACES_ROOT?.trim() || "/workspaces";
+      const sharedWorkspaceRoot = `${workspacesRoot.replace(/\/+$/u, "")}/shared-sessions`;
+      const existingProject = yield* projectService
+        .getByWorkspaceRoot(sharedWorkspaceRoot)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      const projectId = Option.isSome(existingProject)
+        ? existingProject.value.id
+        : yield* projectService
+            .create({
+              commandId: CommandId.make(`sandbox-import-proj:${input.handoffId}`),
+              projectId: ProjectId.make(`project:shared-sessions`),
+              title: "Shared Sessions",
+              workspaceRoot: sharedWorkspaceRoot,
+              createWorkspaceRootIfMissing: true,
+            })
+            .pipe(
+              Effect.map((created) => created.id),
+              Effect.mapError(
+                (cause) =>
+                  new SandboxError({
+                    reason: "storage_failed",
+                    detail: "Could not prepare shared sessions workspace.",
+                    cause,
+                  }),
+              ),
+            );
+      const imported = yield* threadImport
+        .importThread({
+          source: {
+            environmentId: input.sourceEnvironmentId,
+            threadId: input.sourceThreadId,
+            handoffId: input.handoffId,
+          },
+          title: input.title,
+          modelSelection: input.modelSelection,
+          messages: input.messages,
+          projectId,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          linkOrigin: undefined,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new SandboxError({
+                reason: "storage_failed",
+                detail: cause.message,
+                cause,
+              }),
+          ),
+        );
+      return {
+        threadId: imported.threadId,
+        projectId,
+      };
+    });
+
     return SandboxWsRpcGroup.of({
       [WS_METHODS.sandboxHealth]: () => sandboxManager.health(),
       [WS_METHODS.sandboxList]: () => sandboxManager.list(),
       [WS_METHODS.sandboxCreate]: (input) => sandboxManager.create(input),
       [WS_METHODS.sandboxRename]: (input) => sandboxManager.rename(input),
-      [WS_METHODS.sandboxStart]: (input) => sandboxManager.start(input.sandboxId),
+      [WS_METHODS.sandboxStart]: (input) =>
+        sandboxManager.start(input.sandboxId, { relayAccessToken: input.relayAccessToken }),
       [WS_METHODS.sandboxStop]: (input) => sandboxManager.stop(input.sandboxId),
-      [WS_METHODS.sandboxRestart]: (input) => sandboxManager.restart(input.sandboxId),
-      [WS_METHODS.sandboxRecreate]: (input) => sandboxManager.recreate(input.sandboxId),
+      [WS_METHODS.sandboxRestart]: (input) =>
+        sandboxManager.restart(input.sandboxId, { relayAccessToken: input.relayAccessToken }),
+      [WS_METHODS.sandboxRecreate]: (input) =>
+        sandboxManager.recreate(input.sandboxId, { relayAccessToken: input.relayAccessToken }),
       [WS_METHODS.sandboxDelete]: (input) => sandboxManager.delete(input.sandboxId),
       [WS_METHODS.sandboxResetWorkspaces]: (input) =>
         sandboxManager.resetWorkspaces(input.sandboxId),
       [WS_METHODS.sandboxSyncNow]: (input) => sandboxManager.syncNow(input.sandboxId),
-      [WS_METHODS.sandboxCreateCollaboratorGrant]: (input) =>
-        sandboxManager.createCollaboratorGrant(input),
+      [WS_METHODS.sandboxCreateCollaboratorGrant]: handleCreateCollaboratorGrant,
       [WS_METHODS.sandboxListCollaboratorSessions]: (input) =>
         sandboxManager.listCollaboratorSessions(input.sandboxId),
       [WS_METHODS.sandboxUpdateCollaboratorModelPolicy]: (input) =>
         sandboxManager.updateCollaboratorModelPolicy(input),
       [WS_METHODS.sandboxRevokeCollaboratorSession]: (input) =>
         sandboxManager.revokeCollaboratorSession(input),
+      [WS_METHODS.sandboxImportConversation]: handleImportConversation,
     });
   }),
 );
@@ -4063,7 +4207,6 @@ const layerWsRpc = (
               const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
               const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
               const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
-              const projectGitConfig = yield* ProjectGitConfigService.ProjectGitConfigService;
               const review = yield* ReviewService.ReviewService;
               const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
               const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
@@ -6047,73 +6190,11 @@ const layerWsRpc = (
                                 }),
                           ),
                         ),
-                    ...(input.gitConfig?.credential
-                      ? {
-                          withCloneEnv: (projectId, run) =>
-                            projectGitConfig
-                              .withCloneGitEnv(projectId, input.gitConfig?.credential, run)
-                              .pipe(
-                                Effect.mapError((cause) =>
-                                  isGitCommandError(cause)
-                                    ? new SourceControlRepositoryError({
-                                        operation: "cloneRepository",
-                                        provider:
-                                          input.provider ??
-                                          SourceControlProviderKind.make("unknown"),
-                                        detail: "Failed to prepare Git credentials for cloning.",
-                                        cause,
-                                      })
-                                    : cause,
-                                ),
-                              ),
-                        }
-                      : {}),
                     onCloned: (clone) =>
-                      (input.gitConfig
-                        ? projectGitConfig
-                            .setConfig(clone.projectId, clone.workspaceRoot, input.gitConfig)
-                            .pipe(Effect.ignoreCause({ log: true }))
-                        : Effect.void
-                      ).pipe(
-                        Effect.andThen(
-                          projectService.finishClone(clone).pipe(
-                            Effect.flatMap((project) => refreshStatusForCwd(project.workspaceRoot)),
-                            Effect.ignoreCause({ log: true }),
-                          ),
-                        ),
+                      projectService.finishClone(clone).pipe(
+                        Effect.flatMap((project) => refreshStatusForCwd(project.workspaceRoot)),
+                        Effect.ignoreCause({ log: true }),
                       ),
-                  }),
-                [WS_METHODS.projectGitConfigGet]:
-                  /* Request instrumentation already owns the span; keep this helper in that context. */
-                  Effect.fnUntraced(function* (input) {
-                    const liveSession = yield* Ref.get(sessionRef);
-                    yield* assertSandboxFilesystemBrowseAllowed({
-                      input: { partialPath: input.cwd },
-                      scopes: liveSession.scopes,
-                      sandboxRoot: hostEnvironment.T3_SANDBOX_WORKSPACES_ROOT,
-                      homeDirectory: yield* HostProcess.HomeDirectory,
-                      path,
-                      fileSystem,
-                    });
-                    return yield* projectGitConfig.getConfig(input.cwd);
-                  }),
-                [WS_METHODS.projectGitConfigSet]:
-                  /* Request instrumentation already owns the span; keep this helper in that context. */
-                  Effect.fnUntraced(function* (input) {
-                    const liveSession = yield* Ref.get(sessionRef);
-                    yield* assertSandboxFilesystemBrowseAllowed({
-                      input: { partialPath: input.cwd },
-                      scopes: liveSession.scopes,
-                      sandboxRoot: hostEnvironment.T3_SANDBOX_WORKSPACES_ROOT,
-                      homeDirectory: yield* HostProcess.HomeDirectory,
-                      path,
-                      fileSystem,
-                    });
-                    return yield* projectGitConfig.setConfig(
-                      input.projectId,
-                      input.cwd,
-                      input.config,
-                    );
                   }),
                 [WS_METHODS.projectsEnsureScratch]: () =>
                   managedFolders.ensureScratchProject.pipe(

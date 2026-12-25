@@ -30,6 +30,7 @@ import { RemoteDesktopWorkspaceHost } from "../components/remoteDesktop/RemoteDe
 import { ChannelDialogHost } from "../components/channels/ChannelDialog";
 import { ThreadPopoutHost } from "../components/ThreadPopoutHost";
 import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
+import { ShareSessionDialogHost } from "../components/chat/ShareSessionDialog";
 import { ThreadWorkspaceDialogHost } from "../components/chat/ThreadWorkspaceDialog";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { WorktreeLayoutApprovalDialogHost } from "../components/WorktreeLayoutApprovalDialogHost";
@@ -292,6 +293,7 @@ function RootRouteBranch() {
       <RemoteDesktopWorkspaceHost />
       <ChannelDialogHost />
       <GuestShareDialogHost />
+      <ShareSessionDialogHost />
       <ThreadHandoffDialogHost />
       <ThreadWorkspaceDialogHost />
       <ProjectCloneToastCoordinator />

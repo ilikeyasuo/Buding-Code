@@ -215,51 +215,6 @@ export const VcsInitInput = Schema.Struct({
 });
 export type VcsInitInput = typeof VcsInitInput.Type;
 
-export const ProjectGitCredentialKind = Schema.Literals(["none", "https-token", "ssh-key"]);
-export type ProjectGitCredentialKind = typeof ProjectGitCredentialKind.Type;
-
-export const ProjectGitCredentialInput = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("https-token"),
-    username: Schema.optionalKey(TrimmedNonEmptyString),
-    token: TrimmedNonEmptyString,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("ssh-key"),
-    privateKey: TrimmedNonEmptyString,
-    passphrase: Schema.optionalKey(Schema.String),
-  }),
-]);
-export type ProjectGitCredentialInput = typeof ProjectGitCredentialInput.Type;
-
-export const ProjectGitConfigInput = Schema.Struct({
-  userName: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
-  userEmail: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
-  credential: Schema.optionalKey(Schema.NullOr(ProjectGitCredentialInput)),
-});
-export type ProjectGitConfigInput = typeof ProjectGitConfigInput.Type;
-
-export const ProjectGitConfigStatus = Schema.Struct({
-  userName: Schema.NullOr(TrimmedNonEmptyString),
-  userEmail: Schema.NullOr(TrimmedNonEmptyString),
-  credentialKind: ProjectGitCredentialKind,
-  hasStoredCredential: Schema.Boolean,
-});
-export type ProjectGitConfigStatus = typeof ProjectGitConfigStatus.Type;
-
-export const ProjectGitConfigGetInput = Schema.Struct({
-  projectId: ProjectId,
-  cwd: NonBlankString,
-});
-export type ProjectGitConfigGetInput = typeof ProjectGitConfigGetInput.Type;
-
-export const ProjectGitConfigSetInput = Schema.Struct({
-  projectId: ProjectId,
-  cwd: NonBlankString,
-  config: ProjectGitConfigInput,
-});
-export type ProjectGitConfigSetInput = typeof ProjectGitConfigSetInput.Type;
-
 const VcsStatusChangeRequest = Schema.Struct({
   number: PositiveInt,
   title: TrimmedNonEmptyStringSchema,

@@ -121,6 +121,8 @@ import {
   SandboxDockerHealth,
   SandboxError,
   SandboxIdInput,
+  SandboxImportConversationInput,
+  SandboxImportConversationResult,
   SandboxRenameInput,
   SandboxRevokeSessionInput,
   SandboxRevokeSessionResult,
@@ -185,9 +187,6 @@ import {
 } from "./worktreeSetup.ts";
 import {
   GitActionProgressEvent,
-  ProjectGitConfigGetInput,
-  ProjectGitConfigSetInput,
-  ProjectGitConfigStatus,
   VcsSwitchRefInput,
   VcsSwitchRefResult,
   GitCommandError,
@@ -1215,8 +1214,6 @@ export const WS_METHODS = {
   projectCloneCancel: "projectClone.cancel",
   projectCloneRetry: "projectClone.retry",
   subscribeProjectClones: "subscribeProjectClones",
-  projectGitConfigGet: "projectGitConfig.get",
-  projectGitConfigSet: "projectGitConfig.set",
   authSessionUpdateModelPolicy: "auth.sessionUpdateModelPolicy",
   sandboxHealth: "sandbox.health",
   sandboxList: "sandbox.list",
@@ -1233,6 +1230,7 @@ export const WS_METHODS = {
   sandboxListCollaboratorSessions: "sandbox.listCollaboratorSessions",
   sandboxUpdateCollaboratorModelPolicy: "sandbox.updateCollaboratorModelPolicy",
   sandboxRevokeCollaboratorSession: "sandbox.revokeCollaboratorSession",
+  sandboxImportConversation: "sandbox.importConversation",
 
   subscribeVcsStatus: "subscribeVcsStatus",
   subscribeVcsBranch: "subscribeVcsBranch",
@@ -2264,18 +2262,6 @@ const WsSubscribeProjectClonesRpc = Rpc.make(WS_METHODS.subscribeProjectClones, 
   stream: true,
 });
 
-const WsProjectGitConfigGetRpc = Rpc.make(WS_METHODS.projectGitConfigGet, {
-  payload: ProjectGitConfigGetInput,
-  success: ProjectGitConfigStatus,
-  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
-});
-
-const WsProjectGitConfigSetRpc = Rpc.make(WS_METHODS.projectGitConfigSet, {
-  payload: ProjectGitConfigSetInput,
-  success: ProjectGitConfigStatus,
-  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
-});
-
 const WsAuthSessionUpdateModelPolicyRpc = Rpc.make(WS_METHODS.authSessionUpdateModelPolicy, {
   payload: AuthSessionUpdateModelPolicyInput,
   success: AuthSessionUpdateModelPolicyResult,
@@ -2377,6 +2363,12 @@ const WsSandboxRevokeCollaboratorSessionRpc = Rpc.make(
     error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
   },
 );
+
+const WsSandboxImportConversationRpc = Rpc.make(WS_METHODS.sandboxImportConversation, {
+  payload: SandboxImportConversationInput,
+  success: SandboxImportConversationResult,
+  error: Schema.Union([SandboxError, EnvironmentAuthorizationError]),
+});
 
 const WsSourceControlPublishRepositoryRpc = Rpc.make(WS_METHODS.sourceControlPublishRepository, {
   payload: SourceControlPublishRepositoryInput,
@@ -4499,8 +4491,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectCloneCancelRpc,
   WsProjectCloneRetryRpc,
   WsSubscribeProjectClonesRpc,
-  WsProjectGitConfigGetRpc,
-  WsProjectGitConfigSetRpc,
   WsAuthSessionUpdateModelPolicyRpc,
   WsSandboxHealthRpc,
   WsSandboxListRpc,
@@ -4517,6 +4507,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSandboxListCollaboratorSessionsRpc,
   WsSandboxUpdateCollaboratorModelPolicyRpc,
   WsSandboxRevokeCollaboratorSessionRpc,
+  WsSandboxImportConversationRpc,
   WsProjectsListEntriesRpc,
   WsProjectsListIgnoredFilesRpc,
   WsProjectsReadFileRpc,

@@ -133,7 +133,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/connections": msg("Environments"),
   "/settings/device-management": msg("Device management"),
   "/settings/access": msg("Sharing & access"),
-  "/settings/sandboxes": msg("Sandboxes"),
+  "/settings/sandboxes": msg("Shared sessions"),
   "/settings/remote-control": msg("Remote control"),
   "/settings/channels": msg("External channels"),
   "/settings/secrets": msg("Secrets"),
@@ -1748,11 +1748,11 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "sandboxes",
-    title: msg("Sandboxes"),
+    title: msg("Shared sessions"),
     to: "/settings/sandboxes",
     searchTerms: [
       msg(
-        "docker orbstack container antigravity shared collaborator pairing link model allowlist sync disk reset",
+        "shared sessions share link collaborator pairing antigravity model allowlist sync disk reset docker orbstack container",
       ),
     ],
   },
