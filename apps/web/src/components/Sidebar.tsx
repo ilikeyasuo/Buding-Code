@@ -4388,7 +4388,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               }
                             }
                           }
-                          if (showMore || folder.canShowLess) {
+                          if (
+                            (!allShared || singleSharedEnvId !== undefined) &&
+                            (showMore || folder.canShowLess)
+                          ) {
                             targetList(
                               <li
                                 key={`project-folder-more:${folder.group.projectKey}`}
