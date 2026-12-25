@@ -442,6 +442,14 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           actual: descriptor.environmentId,
         });
       }
+      if (descriptor.capabilities.sharedSandbox === true) {
+        return yield* new ConnectionBlockedError({
+          reason: "configuration",
+          ...translatableDetail(
+            msg("Shared session spaces are joined using their pairing link, not T3 Connect."),
+          ),
+        });
+      }
       const bootstrapProof = yield* signer
         .createProof({
           method: "POST",
@@ -767,6 +775,14 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
             httpBaseUrl: endpoint.httpBaseUrl,
             connectionMethod: "direct",
           });
+    if (directDescriptor?.capabilities.sharedSandbox === true) {
+      return yield* new ConnectionBlockedError({
+        reason: "configuration",
+        ...translatableDetail(
+          msg("Shared session spaces are joined using their pairing link, not T3 Connect."),
+        ),
+      });
+    }
     const authorized = (
       token: TokenStore.RemoteDpopAccessToken,
       socketUrl: string,
@@ -787,6 +803,17 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       const socket = createDpopSocketUrl(issued.token, timeoutMs, endpoint).pipe(Effect.result);
       const known = issued.descriptor ?? directDescriptor;
       if (known !== undefined) {
+        if (known.capabilities.sharedSandbox === true) {
+          yield* removeRejectedToken(input.expectedEnvironmentId, issued.token.accessToken);
+          return Result.fail(
+            new ConnectionBlockedError({
+              reason: "configuration",
+              ...translatableDetail(
+                msg("Shared session spaces are joined using their pairing link, not T3 Connect."),
+              ),
+            }),
+          );
+        }
         return Result.map(yield* socket, (socketUrl) => authorized(issued.token, socketUrl, known));
       }
       const reading = yield* fetchDescriptor(issued.token.endpoint.httpBaseUrl, "relay").pipe(
@@ -805,6 +832,17 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           environmentMismatchError({
             expected: input.expectedEnvironmentId,
             actual: descriptor.environmentId,
+          }),
+        );
+      }
+      if (descriptor.capabilities.sharedSandbox === true) {
+        yield* removeRejectedToken(input.expectedEnvironmentId, issued.token.accessToken);
+        return Result.fail(
+          new ConnectionBlockedError({
+            reason: "configuration",
+            ...translatableDetail(
+              msg("Shared session spaces are joined using their pairing link, not T3 Connect."),
+            ),
           }),
         );
       }

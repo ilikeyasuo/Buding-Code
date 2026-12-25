@@ -214,6 +214,8 @@ describe("SandboxSettingsView", () => {
     let shouldFailRename = true;
     let triggerLoadProviders: (() => void) | null = null;
     const rename = vi.fn(async (_id: SandboxId, _name: string) => !shouldFailRename);
+    const updateModelPolicy = vi.fn(async () => true);
+    const revokeShareLink = vi.fn(async () => true);
     function RenameHarness() {
       const [sandboxes, setSandboxes] = useState<readonly SandboxSummary[]>([sampleSandbox]);
       const [providers, setProviders] = useState<readonly ServerProvider[]>([]);
@@ -246,35 +248,14 @@ describe("SandboxSettingsView", () => {
             sharedUsageByLink: new Map([["link-1", 42_500]]),
             permissions: { canCreateGrant: true, canUpdatePolicy: true, canRevoke: true },
             actions: {
-              createGrant,
-              updateModelPolicy: vi.fn(async () => true),
+              updateModelPolicy,
               revokeSession: vi.fn(async () => true),
+              revokeShareLink,
             },
           }}
         />
       );
     }
-    const createGrant = vi.fn(async () => ({
-      _tag: "Success" as const,
-      value: {
-        sandboxId,
-        pairingLinkId: "link-2",
-        credential: "tok-secret-123",
-        pairingUrl: "https://sbx-1.trycloudflare.com/pair#tok-secret-123",
-        label: "Reviewer",
-        expiresAt: DateTime.makeUnsafe("2026-12-26T10:00:00.000Z"),
-        maxSessionExpiresAt: DateTime.makeUnsafe("2026-12-26T10:00:00.000Z"),
-        scopes: ["orchestration:read" as const, "orchestration:operate" as const],
-        modelPolicy: {
-          allowedModels: [
-            {
-              providerKind: ProviderDriverKind.make("antigravity"),
-              models: ["gemini-2.5-pro"],
-            },
-          ],
-        },
-      },
-    }));
     await using _screen = await render(<RenameHarness />);
 
     await expect.element(page.getByText("Frontend Sandbox")).toBeVisible();
@@ -299,43 +280,34 @@ describe("SandboxSettingsView", () => {
 
     // Open collaborator dialog before providers finish loading, then load providers.
     await userEvent.click(page.getByRole("button", { name: /Collaborators/i }));
-    await expect.element(page.getByRole("dialog")).toBeVisible();
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog).toBeVisible();
     await act(() => triggerLoadProviders?.());
-    await expect.element(page.getByText("Gemini 2.5 Pro")).toBeVisible();
-    await expect.element(page.getByText("Gemini 2.5 Flash")).toBeVisible();
-    await expect.element(page.getByText("24 hours")).toBeVisible();
-    await expect.element(page.getByText(/42\.5k\s*tokens/i)).toBeVisible();
-
-    // Unchecking all models warns and disables submission.
-    await userEvent.click(page.getByRole("button", { name: "Clear all" }));
+    await expect.element(dialog.getByText(/42\.5k\s*tokens/i)).toBeVisible();
+    // No duplicate create-link form inside Collaborators dialog.
     await expect
-      .element(page.getByText(/Select at least one model to avoid denying all models/i))
-      .toBeVisible();
-    await expect.element(page.getByRole("button", { name: /Create pairing link/i })).toBeDisabled();
+      .element(dialog.getByRole("button", { name: /Create pairing link/i }))
+      .not.toBeInTheDocument();
 
-    // Active share link is visible for re-copying even after closing the creation dialog.
+    // Active share link is visible for re-copying and revoking.
     await expect
       .element(
-        page
-          .getByRole("dialog")
-          .getByText("https://sbx-1.buding-code.dingdingzi.top:18443/pair#token=SAVEDLINK99"),
+        dialog.getByText("https://sbx-1.buding-code.dingdingzi.top:18443/pair#token=SAVEDLINK99"),
       )
       .toBeVisible();
 
-    // Selecting all re-enables and creates a pairing link.
-    await userEvent.click(page.getByRole("button", { name: "Select all" }));
-    await page.getByRole("textbox", { name: /Label/i }).fill("Reviewer");
-    await userEvent.click(page.getByRole("button", { name: /Create pairing link/i }));
-    expect(createGrant).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sandboxId,
-        label: "Reviewer",
-        expiresInHours: 24,
-      }),
-    );
+    // Edit collaborator models: unchecking all models warns and disables Save models.
+    await userEvent.click(dialog.getByRole("button", { name: /Edit models/i }));
+    await expect.element(dialog.getByText("Gemini 2.5 Pro")).toBeVisible();
+    await userEvent.click(dialog.getByRole("button", { name: "Clear all" }));
     await expect
-      .element(page.getByText("https://sbx-1.trycloudflare.com/pair#tok-secret-123"))
+      .element(dialog.getByText(/Select at least one model to avoid denying all models/i))
       .toBeVisible();
+    await expect.element(dialog.getByRole("button", { name: /Save models/i })).toBeDisabled();
+
+    await userEvent.click(dialog.getByRole("button", { name: "Select all" }));
+    await userEvent.click(dialog.getByRole("button", { name: /Save models/i }));
+    expect(updateModelPolicy).toHaveBeenCalledOnce();
   });
 
   it("lets owners create a shared container and link directly from the Settings page without a source thread", async () => {

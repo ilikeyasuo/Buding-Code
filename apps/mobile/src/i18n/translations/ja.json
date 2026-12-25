@@ -7619,6 +7619,7 @@
   "eb1790e015a8b351": ["+", ["percent"], "% まもなくリセット"],
   "8e371011c030c973": [["duration"], "後に +", ["percent"], "%"],
   "76d971e4bb0bb02c": "T3 Connect のサインイン情報を読み込めませんでした。",
+  "560cf0265dfb45f1": "Shared session spaces are joined using their pairing link, not T3 Connect.",
   "55253b2649fa3c7a": "このデバイスの T3 Connect のサインイン情報を読み込めませんでした",
   "c2ab471c74abf17c": "このデバイスで T3 Code を再読み込みまたは再起動してください。",
   "9e2a4250338e7b0b": "それでも読み込めない場合は、設定で T3 Connect にもう一度サインインしてください。",

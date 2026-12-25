@@ -55,6 +55,7 @@ const REUSABLE_DEV_SESSION_PREFIX = "dev-auth-";
 const SANDBOX_ADMIN_SESSION_PREFIX = "sandbox-admin-";
 const SANDBOX_ADMIN_SUBJECT = "sandbox-admin";
 const COLLABORATOR_SUBJECT = "collaborator";
+const CLOUD_CONNECT_SUBJECT = "cloud-connect";
 const DESKTOP_BOOTSTRAP_SUBJECT = "desktop-bootstrap";
 
 const RevokeClientResponse = Schema.Struct({
@@ -224,17 +225,18 @@ function buildLoopbackWsUrl(loopbackPort: number): string {
   return url.toString();
 }
 
-function isCollaboratorSession(session: AuthClientSession): boolean {
+export function isCollaboratorSession(session: AuthClientSession): boolean {
   if (session.current) return false;
   if (session.subject === DESKTOP_BOOTSTRAP_SUBJECT) return false;
   if (session.subject === SANDBOX_ADMIN_SUBJECT) return false;
+  if (session.subject === CLOUD_CONNECT_SUBJECT) return false;
   if (session.sessionId.startsWith(REUSABLE_DEV_SESSION_PREFIX)) return false;
   if (session.sessionId.startsWith(SANDBOX_ADMIN_SESSION_PREFIX)) return false;
   if (session.modelPolicy !== undefined) return true;
   // Exclude unrestricted owner/T3 Connect admin sessions from collaborator listings.
+  const granted = session.permissions ?? session.scopes;
   const hasAdminScope =
-    session.scopes.includes(AuthSettingsWriteScope) ||
-    session.scopes.includes(AuthProvidersManageScope);
+    granted.includes(AuthSettingsWriteScope) || granted.includes(AuthProvidersManageScope);
   if (hasAdminScope) return false;
   return session.subject === COLLABORATOR_SUBJECT || session.pairingLinkId !== undefined;
 }

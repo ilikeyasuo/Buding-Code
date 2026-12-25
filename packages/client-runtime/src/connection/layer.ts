@@ -5,6 +5,8 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import { RelayConnectionRegistration } from "./catalog.ts";
 import { orchestrationProtocolCompatibilityError } from "./compatibility.ts";
 import { RelayConnectionTarget } from "./model.ts";
@@ -14,6 +16,7 @@ import * as ConnectionDriver from "./driver.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import * as ConnectionOnboarding from "./onboarding.ts";
 import { connectionRoutes, hasRelayRoute, isRelayLearnedRoute } from "./routes.ts";
+import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
 import * as PlatformConnectionSource from "../platform/source.ts";
 import * as RelayEnvironmentDiscovery from "../relay/discovery.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
@@ -128,8 +131,39 @@ const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscoveredEnviron
   function* () {
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
     const discovery = yield* RelayEnvironmentDiscovery.RelayEnvironmentDiscovery;
+    const httpClient = yield* HttpClient.HttpClient;
     let asked = false;
     const scope = yield* Effect.scope;
+    const sharedSandboxCache = new Map<string, boolean>();
+    const isSharedSandboxEnvironment = Effect.fnUntraced(function* (
+      environmentId: string,
+      httpBaseUrl: string,
+      availability: RelayEnvironmentDiscovery.RelayEnvironmentAvailability,
+      relayDescriptor: RelayEnvironmentStatusResponse["descriptor"],
+    ) {
+      if (relayDescriptor?.capabilities.sharedSandbox === true) {
+        sharedSandboxCache.set(environmentId, true);
+        return true;
+      }
+      const cached = sharedSandboxCache.get(environmentId);
+      if (cached !== undefined) return cached;
+      if (availability !== "online") return false;
+      // Older self-hosted Relay builds strip unknown capability fields from /status;
+      // probe /.well-known/t3/environment directly so hosted sandboxes are never auto-adopted.
+      const direct = yield* fetchRemoteEnvironmentDescriptor({
+        httpBaseUrl,
+        timeoutMs: 2_500,
+        hedge: false,
+      }).pipe(
+        Effect.option,
+        Effect.provideService(FetchHttpClient.RequestInit, { cache: "no-store" }),
+        Effect.provideService(HttpClient.HttpClient, httpClient),
+      );
+      if (Option.isNone(direct)) return false;
+      const isSandbox = direct.value.capabilities.sharedSandbox === true;
+      sharedSandboxCache.set(environmentId, isSandbox);
+      return isSandbox;
+    });
     yield* SubscriptionRef.changes(discovery.state).pipe(
       Stream.runForEach(
         Effect.fnUntraced(function* (current) {
@@ -148,7 +182,14 @@ const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscoveredEnviron
             // A machine saved over another route gets no T3 Connect route. An incompatible host
             // is saved when a later health check accepts it.
             const descriptor = Option.getOrUndefined(status)?.descriptor;
-            if (descriptor?.capabilities.sharedSandbox === true) {
+            if (
+              yield* isSharedSandboxEnvironment(
+                environmentId,
+                environment.endpoint.httpBaseUrl,
+                availability,
+                descriptor,
+              )
+            ) {
               // Hosted shared sandboxes are only joined explicitly via their pairing link;
               // never auto-adopt them onto the host owner's own sidebar or notification stream.
               const existing = saved.get(environmentId);
@@ -156,7 +197,7 @@ const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscoveredEnviron
                 const independentRoutes = connectionRoutes(existing).filter(
                   (route) => !isRelayLearnedRoute(route),
                 );
-                if (independentRoutes.length === 1) {
+                if (independentRoutes.length <= 1) {
                   yield* registry.remove(environmentId).pipe(Effect.ignore);
                 }
               }

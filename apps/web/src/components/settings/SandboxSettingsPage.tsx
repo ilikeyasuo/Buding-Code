@@ -845,6 +845,12 @@ export function SandboxSettingsView(props: {
             sharedUsageByLink={props.collaboratorPreview.sharedUsageByLink}
             permissions={props.collaboratorPreview.permissions}
             actions={props.collaboratorPreview.actions}
+            onCreateShareLink={() => {
+              const targetId = collaboratorSandbox.id;
+              setCollaboratorSandboxId(null);
+              setCreateShareSpaceId(targetId);
+              setCreateShareOpen(true);
+            }}
           />
         ) : (
           <SandboxCollaboratorDialog
@@ -856,6 +862,12 @@ export function SandboxSettingsView(props: {
             environmentId={environmentId}
             sandbox={collaboratorSandbox}
             providers={props.providers}
+            onCreateShareLink={() => {
+              const targetId = collaboratorSandbox.id;
+              setCollaboratorSandboxId(null);
+              setCreateShareSpaceId(targetId);
+              setCreateShareOpen(true);
+            }}
           />
         )
       ) : null}

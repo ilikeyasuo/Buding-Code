@@ -14,17 +14,13 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { AuthClientSession, AuthModelPolicy } from "@t3tools/contracts/auth";
 import type { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type {
-  SandboxCollaboratorGrantInput,
-  SandboxCollaboratorGrantResult,
-  SandboxSummary,
-} from "@t3tools/contracts/sandbox";
+import type { SandboxSummary } from "@t3tools/contracts/sandbox";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { formatTokens } from "@t3tools/shared/usageFormat";
 import * as DateTime from "effect/DateTime";
 import { CheckIcon, CopyIcon, Link2Icon, PencilIcon, Trash2Icon } from "lucide-react";
 import { T, Var, useGT, useMessages } from "gt-react";
-import { useId, useState } from "react";
+import { useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useUsage } from "../../state/usage";
@@ -41,18 +37,8 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
-import { Input } from "../ui/input";
-import { Label } from "../ui/label";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SandboxModelPicker } from "./SandboxModelPicker";
-
-const EXPIRY_OPTIONS = [
-  { value: "4", hours: 4 },
-  { value: "24", hours: 24 },
-  { value: "168", hours: 168 },
-  { value: "never", hours: null },
-] as const;
 
 function formatGrantExpiry(value: DateTime.Utc): string {
   return new Intl.DateTimeFormat(undefined, {
@@ -77,15 +63,10 @@ export interface SandboxCollaboratorDialogProps {
   readonly environmentId: EnvironmentId;
   readonly sandbox: SandboxSummary;
   readonly providers: ReadonlyArray<ServerProvider>;
+  readonly onCreateShareLink?: () => void;
 }
 
 export interface SandboxCollaboratorActions {
-  readonly createGrant: (
-    input: SandboxCollaboratorGrantInput,
-  ) => Promise<
-    | { readonly _tag: "Success"; readonly value: SandboxCollaboratorGrantResult }
-    | { readonly _tag: "Failure"; readonly error: string | null }
-  >;
   readonly updateModelPolicy: (input: {
     readonly sessionId: AuthSessionId;
     readonly modelPolicy: AuthModelPolicy | null;
@@ -95,7 +76,7 @@ export interface SandboxCollaboratorActions {
 }
 
 export interface SandboxCollaboratorPermissions {
-  readonly canCreateGrant: boolean;
+  readonly canCreateGrant?: boolean;
   readonly canUpdatePolicy: boolean;
   readonly canRevoke: boolean;
 }
@@ -137,9 +118,6 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
       .map((entry) => [entry.pairingLinkId, entry.totalTokens] as const),
   );
 
-  const createGrantCmd = useAtomCommand(sandboxEnvironment.createCollaboratorGrant, {
-    reportFailure: false,
-  });
   const updateModelPolicyCmd = useAtomCommand(sandboxEnvironment.updateCollaboratorModelPolicy, {
     reportFailure: false,
   });
@@ -151,15 +129,6 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
   });
 
   const actions: SandboxCollaboratorActions = {
-    createGrant: async (input) => {
-      const result = await createGrantCmd({ environmentId: props.environmentId, input });
-      if (result._tag === "Failure") {
-        if (isAtomCommandInterrupted(result)) return { _tag: "Failure", error: null };
-        const err = squashAtomCommandFailure(result);
-        return { _tag: "Failure", error: thrownErrorMessage(err, m) ?? "" };
-      }
-      return { _tag: "Success", value: result.value };
-    },
     updateModelPolicy: async ({ sessionId, modelPolicy }) => {
       const result = await updateModelPolicyCmd({
         environmentId: props.environmentId,
@@ -229,6 +198,7 @@ export function SandboxCollaboratorDialog(props: SandboxCollaboratorDialogProps)
       sharedUsageByLink={sharedUsageByLink}
       permissions={{ canCreateGrant, canUpdatePolicy, canRevoke }}
       actions={actions}
+      {...(props.onCreateShareLink ? { onCreateShareLink: props.onCreateShareLink } : {})}
     />
   );
 }
@@ -242,72 +212,22 @@ export function SandboxCollaboratorDialogView(props: {
   readonly sharedUsageByLink: ReadonlyMap<string, number>;
   readonly permissions: SandboxCollaboratorPermissions;
   readonly actions: SandboxCollaboratorActions;
+  readonly onCreateShareLink?: () => void;
 }) {
   const gt = useGT();
-  const idPrefix = useId();
   const modelOptions = deriveModelOptions(props.providers);
-  const { canCreateGrant, canUpdatePolicy, canRevoke } = props.permissions;
+  const { canCreateGrant = true, canUpdatePolicy, canRevoke } = props.permissions;
 
-  const [label, setLabel] = useState("");
-  const [expiryValue, setExpiryValue] = useState("24");
-  // Keep null until the user edits so late-loading provider models default to all selected.
-  const [selectedModelKeysOverride, setSelectedModelKeysOverride] = useState<Set<string> | null>(
-    null,
-  );
-  const selectedModelKeys =
-    selectedModelKeysOverride ?? new Set(modelOptions.map((option) => option.key));
-  const [creating, setCreating] = useState(false);
-  const [createdGrant, setCreatedGrant] = useState<SandboxCollaboratorGrantResult | null>(null);
   const [editingSessionId, setEditingSessionId] = useState<AuthSessionId | null>(null);
   const [editingKeys, setEditingKeys] = useState<Set<string>>(new Set());
   const [busySessionId, setBusySessionId] = useState<AuthSessionId | null>(null);
   const [busyShareLinkId, setBusyShareLinkId] = useState<string | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
   const activeShareLinks = props.sandbox.activeShareLinks ?? [];
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const { copyToClipboard, isCopied } = useCopyToClipboard<string>({
     onCopy: (key) => setCopiedKey(key),
   });
-
-  const expiryLabel = (value: string) =>
-    value === "4"
-      ? gt`4 hours`
-      : value === "168"
-        ? gt`7 days`
-        : value === "never"
-          ? gt`Never`
-          : gt`24 hours`;
-
-  const handleCreateGrant = async () => {
-    if (!canCreateGrant || creating || selectedModelKeys.size === 0) return;
-    setCreating(true);
-    setFormError(null);
-    const trimmedLabel = label.trim();
-    const matchedOption = EXPIRY_OPTIONS.find((option) => option.value === expiryValue);
-    const hours = matchedOption ? matchedOption.hours : 24;
-    const result = await props.actions.createGrant({
-      sandboxId: props.sandbox.id,
-      ...(trimmedLabel.length > 0 ? { label: trimmedLabel } : {}),
-      modelPolicy: buildModelPolicyFromKeys(selectedModelKeys, modelOptions),
-      expiresInHours: hours,
-    });
-    setCreating(false);
-    if (result._tag === "Failure") {
-      if (result.error !== null) {
-        setFormError(result.error || gt`Could not create pairing link.`);
-      }
-      return;
-    }
-    setCreatedGrant(result.value);
-    setLabel("");
-    toastManager.add(
-      stackedThreadToast({
-        type: "success",
-        title: gt`Pairing link created`,
-      }),
-    );
-  };
 
   const startEditingSession = (session: AuthClientSession) => {
     setEditingSessionId(session.sessionId);
@@ -371,129 +291,40 @@ export function SandboxCollaboratorDialogView(props: {
           </DialogTitle>
           <DialogDescription>
             <T>
-              Create pairing links with allowed models, edit active session access live, or revoke
+              Copy or revoke active share links, edit collaborator model access live, or revoke
               sessions.
             </T>
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <div className="flex flex-col gap-6">
-            <section className="flex flex-col gap-3 rounded-lg border p-4">
-              <h3 className="font-medium text-sm">
-                <T>New pairing link</T>
-              </h3>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor={`${idPrefix}-label`}>
-                    <T>Label</T>
-                  </Label>
-                  <Input
-                    id={`${idPrefix}-label`}
-                    value={label}
-                    onChange={(event) => setLabel(event.currentTarget.value)}
-                    placeholder={gt`Optional collaborator name`}
-                    disabled={!canCreateGrant || creating}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor={`${idPrefix}-expiry`}>
-                    <T>Expires after</T>
-                  </Label>
-                  <Select
-                    value={expiryValue}
-                    onValueChange={(value) => {
-                      if (value) setExpiryValue(value);
-                    }}
-                    items={EXPIRY_OPTIONS.map((option) => ({
-                      value: option.value,
-                      label: expiryLabel(option.value),
-                    }))}
-                  >
-                    <SelectTrigger id={`${idPrefix}-expiry`} aria-label={gt`Expires after`}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {EXPIRY_OPTIONS.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {expiryLabel(option.value)}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                </div>
+            <section className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-medium text-sm">
+                  <T>Active share links</T>
+                </h3>
+                <span className="text-muted-foreground text-xs">
+                  <T>Reusable until expired or revoked, copy anytime.</T>
+                </span>
               </div>
-
-              <SandboxModelPicker
-                options={modelOptions}
-                selectedKeys={selectedModelKeys}
-                onChange={(nextKeys) => setSelectedModelKeysOverride(nextKeys)}
-                disabled={!canCreateGrant || creating}
-                scopeKey="create"
-              />
-
-              {formError ? (
-                <p className="text-destructive-foreground text-xs">{formError}</p>
-              ) : null}
-
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  disabled={!canCreateGrant || creating || selectedModelKeys.size === 0}
-                  onClick={() => void handleCreateGrant()}
-                >
-                  <Link2Icon />
-                  {creating ? gt`Creating…` : gt`Create pairing link`}
-                </Button>
-              </div>
-
-              {createdGrant ? (
-                <div className="flex flex-col gap-2 rounded-md border bg-muted/30 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-medium text-xs">
-                      <T>Share this pairing link</T>
-                    </span>
-                    <span className="text-muted-foreground text-xs">
-                      {createdGrant.maxSessionExpiresAt === null ? (
-                        <T>Access never expires</T>
-                      ) : (
-                        <T>
-                          Access expires{" "}
-                          <Var>{formatGrantExpiry(createdGrant.maxSessionExpiresAt)}</Var>
-                        </T>
-                      )}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <code
-                      dir="ltr"
-                      className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded bg-background px-2 py-1 font-mono text-xs"
-                    >
-                      {createdGrant.pairingUrl}
-                    </code>
+              {activeShareLinks.length === 0 ? (
+                <div className="flex flex-col items-center gap-2 rounded-lg border p-4 text-center">
+                  <p className="text-muted-foreground text-sm">
+                    <T>No active share links yet.</T>
+                  </p>
+                  {props.onCreateShareLink && canCreateGrant ? (
                     <Button
                       type="button"
-                      size="sm"
+                      size="xs"
                       variant="outline"
-                      onClick={() => void copyToClipboard(createdGrant.pairingUrl, "grant-url")}
+                      onClick={() => props.onCreateShareLink?.()}
                     >
-                      {isCopied && copiedKey === "grant-url" ? <CheckIcon /> : <CopyIcon />}
-                      {isCopied && copiedKey === "grant-url" ? gt`Copied` : gt`Copy`}
+                      <Link2Icon />
+                      <T>New link</T>
                     </Button>
-                  </div>
+                  ) : null}
                 </div>
-              ) : null}
-            </section>
-
-            {activeShareLinks.length > 0 ? (
-              <section className="flex flex-col gap-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-medium text-sm">
-                    <T>Active share links</T>
-                  </h3>
-                  <span className="text-muted-foreground text-xs">
-                    <T>Reusable until expired or revoked, copy anytime.</T>
-                  </span>
-                </div>
+              ) : (
                 <div className="flex flex-col divide-y rounded-lg border">
                   {activeShareLinks.map((link) => {
                     const modelCount = countAllowedModels(link.modelPolicy);
@@ -563,8 +394,8 @@ export function SandboxCollaboratorDialogView(props: {
                     );
                   })}
                 </div>
-              </section>
-            ) : null}
+              )}
+            </section>
 
             <section className="flex flex-col gap-3">
               <h3 className="font-medium text-sm">

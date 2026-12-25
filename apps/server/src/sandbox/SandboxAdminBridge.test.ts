@@ -220,4 +220,39 @@ describe("SandboxAdminBridge", () => {
       expect(Exit.isFailure(exit)).toBe(true);
     }),
   );
+
+  it("isCollaboratorSession excludes cloud-connect and admin-permission owner sessions", () => {
+    const base = {
+      sessionId: "sess-1" as never,
+      scopes: ["orchestration:read", "orchestration:operate"] as never,
+      permissions: [
+        "orchestration:read",
+        "orchestration:operate",
+        "settings:write",
+        "providers:manage",
+      ] as never,
+      method: "dpop-access-token" as const,
+      client: { label: "T3 Connect", deviceType: "desktop" as const, os: "macOS" },
+      issuedAt: DateTime.makeUnsafe("2026-12-25T17:20:00.000Z"),
+      expiresAt: DateTime.makeUnsafe("2026-12-25T18:20:00.000Z"),
+      lastConnectedAt: DateTime.makeUnsafe("2026-12-25T17:20:00.000Z"),
+      connected: true,
+      current: false,
+      pairingLinkId: "link-connect",
+    };
+    expect(SandboxAdminBridge.isCollaboratorSession({ ...base, subject: "cloud-connect" })).toBe(
+      false,
+    );
+    expect(SandboxAdminBridge.isCollaboratorSession({ ...base, subject: "one-time-token" })).toBe(
+      false,
+    );
+    expect(
+      SandboxAdminBridge.isCollaboratorSession({
+        ...base,
+        subject: "one-time-token",
+        permissions: ["orchestration:read", "orchestration:operate"] as never,
+        modelPolicy: { allowedModels: [{ providerKind: "antigravity" as never, models: ["m1"] }] },
+      }),
+    ).toBe(true);
+  });
 });

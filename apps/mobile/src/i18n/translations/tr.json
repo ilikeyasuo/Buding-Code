@@ -6106,6 +6106,7 @@
   "fa218ed09d743bea": "Your cloud sign-in changed. Sign in again to authorize the environment.",
   "b333695edbedd54d": "Waiting for the T3 Connect sign-in to load.",
   "76d971e4bb0bb02c": "The T3 Connect sign-in did not load.",
+  "560cf0265dfb45f1": "Shared session spaces are joined using their pairing link, not T3 Connect.",
   "84d2e00915e85ac4": "Could not create the environment authorization proof.",
   "bb92b468263bf828": "Could not load the environment authorization key.",
   "10a08bee0ec77b65": "Timed out renewing the environment credential.",
