@@ -6,7 +6,12 @@ import {
   type AuthEnvironmentScope,
   type AuthModelPolicy,
 } from "@t3tools/contracts/auth";
-import type { AuthSessionId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  AuthSessionId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { FilesystemBrowseInput } from "@t3tools/contracts/filesystem";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
@@ -165,20 +170,43 @@ export const assertModelSelectionAllowed = (
     ? Effect.void
     : Effect.fail(modelPolicyDeniedError(selection));
 
+export const withSessionModelPolicy = <T extends { readonly modelPolicy?: AuthModelPolicy }>(
+  session: T,
+  modelPolicy: AuthModelPolicy | null,
+): T => {
+  const { modelPolicy: _previousPolicy, ...rest } = session;
+  return (modelPolicy === null ? rest : { ...rest, modelPolicy }) as T;
+};
+
 export const assertCommandModelPolicy = Effect.fn("modelPolicyGuard.assertCommandModelPolicy")(
-  function* (options: {
+  function* <E = never>(options: {
     readonly command: OrchestrationV2Command;
     readonly providers: ReadonlyArray<Pick<ServerProvider, "driver" | "instanceId">>;
     readonly policy: AuthModelPolicy | null;
     readonly getThreadModelSelection: (
       threadId: ThreadId,
-    ) => Effect.Effect<ModelSelection | undefined>;
+    ) => Effect.Effect<ModelSelection | undefined, E>;
     readonly getRunModelSelection: (
       threadId: ThreadId,
       runId: RunId,
-    ) => Effect.Effect<ModelSelection | undefined>;
-  }): Effect.fn.Return<void, EnvironmentAuthorizationError> {
-    const { command, providers, policy, getThreadModelSelection, getRunModelSelection } = options;
+    ) => Effect.Effect<ModelSelection | undefined, E>;
+    readonly getQueuedRunModelSelections: (
+      threadId: ThreadId,
+    ) => Effect.Effect<ReadonlyArray<ModelSelection>, E>;
+    readonly isMessageModeRuntimeRequest: (
+      threadId: ThreadId,
+      requestId: RuntimeRequestId,
+    ) => Effect.Effect<boolean, E>;
+  }): Effect.fn.Return<void, EnvironmentAuthorizationError | E> {
+    const {
+      command,
+      providers,
+      policy,
+      getThreadModelSelection,
+      getRunModelSelection,
+      getQueuedRunModelSelections,
+      isMessageModeRuntimeRequest,
+    } = options;
     if (policy === null) return;
     let selection: ModelSelection | undefined;
     switch (command.type) {
@@ -191,6 +219,17 @@ export const assertCommandModelPolicy = Effect.fn("modelPolicyGuard.assertComman
       case "message.dispatch":
         selection = command.modelSelection ?? (yield* getThreadModelSelection(command.threadId));
         break;
+      case "queue.resume": {
+        const queuedSelections = yield* getQueuedRunModelSelections(command.threadId);
+        for (const queuedSelection of queuedSelections) {
+          yield* assertModelSelectionAllowed(queuedSelection, providers, policy);
+        }
+        const threadSelection = yield* getThreadModelSelection(command.threadId);
+        if (threadSelection !== undefined) {
+          yield* assertModelSelectionAllowed(threadSelection, providers, policy);
+        }
+        return;
+      }
       case "queued-run.edit":
         selection =
           command.modelSelection ??
@@ -210,7 +249,13 @@ export const assertCommandModelPolicy = Effect.fn("modelPolicyGuard.assertComman
           (yield* getThreadModelSelection(command.threadId));
         break;
       case "runtime-request.respond":
-        selection = command.modelSelection;
+        if (command.modelSelection !== undefined) {
+          selection = command.modelSelection;
+        } else if (yield* isMessageModeRuntimeRequest(command.threadId, command.requestId)) {
+          selection = yield* getThreadModelSelection(command.threadId);
+        } else {
+          return;
+        }
         break;
       case "thread.fork":
         selection = yield* getThreadModelSelection(command.sourceThreadId);
@@ -228,23 +273,42 @@ export const assertCommandModelPolicy = Effect.fn("modelPolicyGuard.assertComman
   },
 );
 
-export const makePolicyFilteredProvidersStream = Effect.fn(
-  "modelPolicyGuard.makePolicyFilteredProvidersStream",
-)(function* <E, R>(options: {
-  readonly rawProviders: Stream.Stream<ReadonlyArray<ServerProvider>, E, R>;
-  readonly initialPolicy: AuthModelPolicy | null;
-  readonly sessionChanges: Stream.Stream<SessionCredentialChange>;
-  readonly sessionId: AuthSessionId;
-}): Effect.fn.Return<Stream.Stream<ReadonlyArray<ServerProvider>, E, R>, never, Scope.Scope> {
+export const subscribeSessionPolicyChanges = Effect.fn(
+  "modelPolicyGuard.subscribeSessionPolicyChanges",
+)(function* (
+  sessionChanges: Stream.Stream<SessionCredentialChange>,
+  sessionId: AuthSessionId,
+): Effect.fn.Return<Queue.Queue<AuthModelPolicy | null>, never, Scope.Scope> {
   const policyQueue = yield* Queue.unbounded<AuthModelPolicy | null>();
   yield* Effect.forkScoped(
-    Stream.runForEach(options.sessionChanges, (change) =>
-      change.type === "sessionPolicyUpdated" && change.sessionId === options.sessionId
+    Stream.runForEach(sessionChanges, (change) =>
+      change.type === "sessionPolicyUpdated" && change.sessionId === sessionId
         ? Queue.offer(policyQueue, change.modelPolicy)
         : Effect.void,
     ),
     { startImmediately: true },
   );
+  return policyQueue;
+});
+
+export const makePolicyFilteredProvidersStream = Effect.fn(
+  "modelPolicyGuard.makePolicyFilteredProvidersStream",
+)(function* <E, R>(
+  options: {
+    readonly rawProviders: Stream.Stream<ReadonlyArray<ServerProvider>, E, R>;
+    readonly initialPolicy: AuthModelPolicy | null;
+  } & (
+    | { readonly policyQueue: Queue.Queue<AuthModelPolicy | null> }
+    | {
+        readonly sessionChanges: Stream.Stream<SessionCredentialChange>;
+        readonly sessionId: AuthSessionId;
+      }
+  ),
+): Effect.fn.Return<Stream.Stream<ReadonlyArray<ServerProvider>, E, R>, never, Scope.Scope> {
+  const policyQueue =
+    "policyQueue" in options
+      ? options.policyQueue
+      : yield* subscribeSessionPolicyChanges(options.sessionChanges, options.sessionId);
   const policyStream = Stream.concat(
     Stream.succeed(options.initialPolicy),
     Stream.fromQueue(policyQueue),

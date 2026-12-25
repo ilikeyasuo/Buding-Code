@@ -11,6 +11,7 @@ import {
   NodeId,
   ProjectId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { IsoDateTime } from "@t3tools/contracts/baseSchemas";
@@ -46,6 +47,7 @@ import {
   isModelSelectionAllowed,
   makePolicyFilteredProvidersStream,
   resolveFallbackTextGenerationModel,
+  subscribeSessionPolicyChanges,
 } from "./modelPolicyGuard.ts";
 
 const makeModel = (
@@ -308,6 +310,8 @@ describe("Review Focus #3: revoked persisted thread model and text generation fa
           policy: narrowedPolicy,
           getThreadModelSelection: () => Effect.succeed(persistedSelection),
           getRunModelSelection: () => Effect.undefined,
+          getQueuedRunModelSelections: () => Effect.succeed([]),
+          isMessageModeRuntimeRequest: () => Effect.succeed(false),
         }).pipe(Effect.flip);
         expect(error._tag).toBe("EnvironmentAuthorizationError");
         expect(error.requiredPermission).toBe("providers:manage");
@@ -325,6 +329,8 @@ describe("Review Focus #3: revoked persisted thread model and text generation fa
           policy: narrowedPolicy,
           getThreadModelSelection: () => Effect.succeed(persistedSelection),
           getRunModelSelection: () => Effect.undefined,
+          getQueuedRunModelSelections: () => Effect.succeed([]),
+          isMessageModeRuntimeRequest: () => Effect.succeed(false),
         });
       }),
   );
@@ -389,10 +395,168 @@ describe("Review Focus #3: revoked persisted thread model and text generation fa
             policy,
             getThreadModelSelection: () => Effect.succeed(disallowed),
             getRunModelSelection: () => Effect.undefined,
+            getQueuedRunModelSelections: () => Effect.succeed([]),
+            isMessageModeRuntimeRequest: () => Effect.succeed(false),
           }).pipe(Effect.flip);
           expect(error._tag).toBe("EnvironmentAuthorizationError");
         }
       }),
+  );
+
+  it.effect(
+    "fails closed for queue.resume when any queued run or persisted thread model is disallowed",
+    () =>
+      Effect.gen(function* () {
+        const policy: AuthModelPolicy = {
+          allowedModels: [
+            {
+              providerKind: ProviderDriverKind.make("claudeAgent"),
+              instanceId: ProviderInstanceId.make("claude_default"),
+              models: ["claude-haiku-4-5"],
+            },
+          ],
+        };
+        const allowed: ModelSelection = {
+          instanceId: ProviderInstanceId.make("claude_default"),
+          model: "claude-haiku-4-5",
+        };
+        const disallowed: ModelSelection = {
+          instanceId: ProviderInstanceId.make("claude_default"),
+          model: "claude-opus-4-6",
+        };
+        const resumeCmd: OrchestrationV2Command = {
+          type: "queue.resume",
+          commandId: CommandId.make("cmd-resume"),
+          threadId: ThreadId.make("t-1"),
+        };
+
+        const queuedError = yield* assertCommandModelPolicy({
+          command: resumeCmd,
+          providers: allProviders,
+          policy,
+          getThreadModelSelection: () => Effect.succeed(allowed),
+          getRunModelSelection: () => Effect.undefined,
+          getQueuedRunModelSelections: () => Effect.succeed([allowed, disallowed]),
+          isMessageModeRuntimeRequest: () => Effect.succeed(false),
+        }).pipe(Effect.flip);
+        expect(queuedError._tag).toBe("EnvironmentAuthorizationError");
+
+        const threadError = yield* assertCommandModelPolicy({
+          command: resumeCmd,
+          providers: allProviders,
+          policy,
+          getThreadModelSelection: () => Effect.succeed(disallowed),
+          getRunModelSelection: () => Effect.undefined,
+          getQueuedRunModelSelections: () => Effect.succeed([]),
+          isMessageModeRuntimeRequest: () => Effect.succeed(false),
+        }).pipe(Effect.flip);
+        expect(threadError._tag).toBe("EnvironmentAuthorizationError");
+
+        yield* assertCommandModelPolicy({
+          command: resumeCmd,
+          providers: allProviders,
+          policy,
+          getThreadModelSelection: () => Effect.succeed(allowed),
+          getRunModelSelection: () => Effect.undefined,
+          getQueuedRunModelSelections: () => Effect.succeed([allowed]),
+          isMessageModeRuntimeRequest: () => Effect.succeed(false),
+        });
+      }),
+  );
+
+  it.effect(
+    "checks persisted thread model for message-mode runtime-request.respond when modelSelection is omitted",
+    () =>
+      Effect.gen(function* () {
+        const policy: AuthModelPolicy = {
+          allowedModels: [
+            {
+              providerKind: ProviderDriverKind.make("claudeAgent"),
+              instanceId: ProviderInstanceId.make("claude_default"),
+              models: ["claude-haiku-4-5"],
+            },
+          ],
+        };
+        const disallowed: ModelSelection = {
+          instanceId: ProviderInstanceId.make("claude_default"),
+          model: "claude-opus-4-6",
+        };
+        const respondCmd: OrchestrationV2Command = {
+          type: "runtime-request.respond",
+          commandId: CommandId.make("cmd-respond"),
+          threadId: ThreadId.make("t-1"),
+          requestId: RuntimeRequestId.make("req-1"),
+        };
+
+        const error = yield* assertCommandModelPolicy({
+          command: respondCmd,
+          providers: allProviders,
+          policy,
+          getThreadModelSelection: () => Effect.succeed(disallowed),
+          getRunModelSelection: () => Effect.undefined,
+          getQueuedRunModelSelections: () => Effect.succeed([]),
+          isMessageModeRuntimeRequest: () => Effect.succeed(true),
+        }).pipe(Effect.flip);
+        expect(error._tag).toBe("EnvironmentAuthorizationError");
+
+        // Non-message-mode answers do not start a turn with the thread model.
+        yield* assertCommandModelPolicy({
+          command: respondCmd,
+          providers: allProviders,
+          policy,
+          getThreadModelSelection: () => Effect.succeed(disallowed),
+          getRunModelSelection: () => Effect.undefined,
+          getQueuedRunModelSelections: () => Effect.succeed([]),
+          isMessageModeRuntimeRequest: () => Effect.succeed(false),
+        });
+
+        // Explicit disallowed override is rejected regardless of request capability.
+        const overrideError = yield* assertCommandModelPolicy({
+          command: { ...respondCmd, modelSelection: disallowed },
+          providers: allProviders,
+          policy,
+          getThreadModelSelection: () => Effect.succeed(disallowed),
+          getRunModelSelection: () => Effect.undefined,
+          getQueuedRunModelSelections: () => Effect.succeed([]),
+          isMessageModeRuntimeRequest: () => Effect.succeed(false),
+        }).pipe(Effect.flip);
+        expect(overrideError._tag).toBe("EnvironmentAuthorizationError");
+      }),
+  );
+
+  it.effect("propagates lookup read errors instead of failing open", () =>
+    Effect.gen(function* () {
+      const policy: AuthModelPolicy = {
+        allowedModels: [
+          {
+            providerKind: ProviderDriverKind.make("claudeAgent"),
+            instanceId: ProviderInstanceId.make("claude_default"),
+            models: ["claude-haiku-4-5"],
+          },
+        ],
+      };
+      const dbFailure = { _tag: "DbReadFailure" as const };
+      const err = yield* assertCommandModelPolicy({
+        command: {
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd-db-err"),
+          threadId: ThreadId.make("t-1"),
+          messageId: MessageId.make("m-1"),
+          text: "Hi",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        },
+        providers: allProviders,
+        policy,
+        getThreadModelSelection: () => Effect.fail(dbFailure),
+        getRunModelSelection: () => Effect.undefined,
+        getQueuedRunModelSelections: () => Effect.succeed([]),
+        isMessageModeRuntimeRequest: () => Effect.succeed(false),
+      }).pipe(Effect.flip);
+      expect(err).toEqual(dbFailure);
+    }),
   );
 
   it.effect(
@@ -559,6 +723,53 @@ describe("makePolicyFilteredProvidersStream", () => {
       ]);
       expect(emitted[1]?.[0]?.models.map((m) => m.slug)).toEqual(["claude-haiku-4-5"]);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "buffers policy updates published between subscribeSessionPolicyChanges and stream creation",
+    () =>
+      Effect.gen(function* () {
+        const targetSessionId = AuthSessionId.make("sess-toctou");
+        const changes = yield* PubSub.unbounded<SessionCredentialChange>();
+        const initialPolicy: AuthModelPolicy = {
+          allowedModels: [
+            {
+              providerKind: ProviderDriverKind.make("claudeAgent"),
+              instanceId: ProviderInstanceId.make("claude_default"),
+              models: ["claude-sonnet-4-5", "claude-haiku-4-5"],
+            },
+          ],
+        };
+        const policyQueue = yield* subscribeSessionPolicyChanges(
+          Stream.fromPubSub(changes),
+          targetSessionId,
+        );
+        // Simulate a narrowing event landing before the initial snapshot finishes loading.
+        yield* PubSub.publish(changes, {
+          type: "sessionPolicyUpdated",
+          sessionId: targetSessionId,
+          modelPolicy: {
+            allowedModels: [
+              {
+                providerKind: ProviderDriverKind.make("claudeAgent"),
+                instanceId: ProviderInstanceId.make("claude_default"),
+                models: ["claude-haiku-4-5"],
+              },
+            ],
+          },
+        });
+        const stream = yield* makePolicyFilteredProvidersStream({
+          rawProviders: Stream.succeed([claudeProvider]),
+          initialPolicy,
+          policyQueue,
+        });
+        const emitted = yield* stream.pipe(Stream.take(2), Stream.runCollect);
+        expect(emitted[0]?.[0]?.models.map((m) => m.slug)).toEqual([
+          "claude-sonnet-4-5",
+          "claude-haiku-4-5",
+        ]);
+        expect(emitted[1]?.[0]?.models.map((m) => m.slug)).toEqual(["claude-haiku-4-5"]);
+      }).pipe(Effect.scoped),
   );
 });
 
