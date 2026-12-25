@@ -555,7 +555,7 @@ const make = Effect.gen(function* () {
     pairingLinkId: string,
   ) {
     const json = yield* postJson("revokePairingLink", endpoint, "/api/auth/pairing-links/revoke", {
-      pairingLinkId,
+      id: pairingLinkId,
     });
     const decoded = yield* decodeRevokeClientResponse(json).pipe(
       Effect.mapError(

@@ -18,7 +18,8 @@ COPY . .
 RUN --mount=type=cache,id=bud-sandbox-pnpm,target=/root/.local/share/pnpm/store \
   pnpm install --frozen-lockfile --filter "t3..." --filter "@t3tools/web..."
 
-RUN pnpm --filter @t3tools/web build \
+RUN --mount=type=cache,id=bud-sandbox-pnpm,target=/root/.local/share/pnpm/store \
+  pnpm --filter @t3tools/web build \
   && pnpm --filter t3 build:bundle \
   && rm -rf apps/server/dist/client \
   && cp -r apps/web/dist apps/server/dist/client \
