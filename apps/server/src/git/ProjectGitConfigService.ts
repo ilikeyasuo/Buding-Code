@@ -15,7 +15,9 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "../config.ts";
+import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 
 const CREDS_DIR_NAME = "project-git-creds";
 const HTTPS_TOKEN_FILE = "https-token";
@@ -76,6 +78,10 @@ function buildHttpsAskpassScript(): string {
   return `#!/bin/sh
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case "$1" in
+  *"'https://"*|https://*) ;;
+  *) exit 1 ;;
+esac
+case "$1" in
   *Username*|*username*)
     if [ -f "$DIR/${HTTPS_USERNAME_FILE}" ]; then
       cat "$DIR/${HTTPS_USERNAME_FILE}"
@@ -135,6 +141,7 @@ export class ProjectGitConfigService extends Context.Service<
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const hostPlatform = yield* HostProcess.Platform;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -181,6 +188,7 @@ const make = Effect.gen(function* () {
           cwd,
           env: {
             ...process.env,
+            ...unsetInheritedRepositoryEnv(process.env, hostPlatform),
             GIT_TERMINAL_PROMPT: "0",
           },
           stdout: "pipe",

@@ -777,3 +777,52 @@ it.effect("cloneRepository merges explicit env and skips ambient protocol fallba
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect("cloneRepository selects HTTPS URL when protocol is https with explicit env", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const temporaryDirectory = yield* fs.makeTempDirectoryScoped({
+      prefix: "t3-source-control-clone-https-env-",
+    });
+    const destinationPath = path.join(temporaryDirectory, "t3code");
+    const calls: Array<{
+      readonly args: ReadonlyArray<string>;
+      readonly env: NodeJS.ProcessEnv | undefined;
+    }> = [];
+    yield* Effect.gen(function* () {
+      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+      const result = yield* service.cloneRepository(
+        {
+          provider: SourceControlProviderKind.make("github"),
+          repository: "octocat/t3code",
+          destinationPath,
+          protocol: "https",
+        },
+        { env: { GIT_ASKPASS: "/tmp/askpass.sh" } },
+      );
+      assert.strictEqual(result.remoteUrl, CLONE_URLS.url);
+      assert.strictEqual(calls.length, 1);
+      assert.deepStrictEqual(calls[0]?.args, [
+        "clone",
+        "--progress",
+        "--",
+        CLONE_URLS.url,
+        "t3code",
+      ]);
+      assert.strictEqual(calls[0]?.env?.GIT_ASKPASS, "/tmp/askpass.sh");
+    }).pipe(
+      Effect.provide(
+        layer({
+          git: {
+            execute: (input) =>
+              Effect.sync(() => {
+                calls.push({ args: input.args, env: input.env });
+                return processOutput();
+              }),
+          },
+        }),
+      ),
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

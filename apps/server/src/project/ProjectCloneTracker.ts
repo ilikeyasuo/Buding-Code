@@ -100,6 +100,15 @@ interface TrackedClone {
   };
 }
 
+const resolveCloneProtocol = (input: ProjectCloneStartInput): SourceControlCloneProtocol => {
+  if (input.protocol !== undefined && input.protocol !== "auto") {
+    return input.protocol;
+  }
+  if (input.gitConfig?.credential?.kind === "https-token") return "https";
+  if (input.gitConfig?.credential?.kind === "ssh-key") return "ssh";
+  return input.protocol ?? "auto";
+};
+
 /** @public */
 export const make = Effect.gen(function* () {
   const repositories = yield* SourceControlRepositoryService.SourceControlRepositoryService;
@@ -301,7 +310,8 @@ export const make = Effect.gen(function* () {
 
   const start: ProjectCloneTracker["Service"]["start"] = Effect.fn("ProjectCloneTracker.start")(
     function* (input, hooks) {
-      const prepared = yield* repositories.prepareClone(input);
+      const protocol = resolveCloneProtocol(input);
+      const prepared = yield* repositories.prepareClone({ ...input, protocol });
       const startedAt = yield* nowIso;
       const snapshot: ProjectCloneSnapshot = {
         projectId: input.projectId,
@@ -339,7 +349,7 @@ export const make = Effect.gen(function* () {
             cloneUrl: prepared.cloneUrl,
             destinationPath: prepared.destinationPath,
             repository: prepared.repository,
-            protocol: input.protocol ?? "auto",
+            protocol,
             subdirectory: input.subdirectory ?? null,
           },
         });

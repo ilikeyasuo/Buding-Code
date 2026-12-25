@@ -392,4 +392,85 @@ describe("ProjectCloneTracker", () => {
       expect(seenEnvs).toEqual([{ GIT_ASKPASS: "/tmp/askpass.sh" }]);
     }).pipe(Effect.provide(harness.layer));
   });
+
+  it.effect(
+    "defaults omitted and auto clone protocol from gitConfig credential kind while preserving explicit protocol",
+    () => {
+      const preparedProtocols: Array<SourceControlCloneProtocol | undefined> = [];
+      const clonedProtocols: Array<SourceControlCloneProtocol | undefined> = [];
+      const harness = makeHarness({
+        prepare: (input) => {
+          preparedProtocols.push(input.protocol);
+          return Effect.succeed({
+            destinationPath: input.destinationPath,
+            remoteUrl:
+              input.protocol === "https"
+                ? "https://github.com/octocat/t3code"
+                : "git@github.com:octocat/t3code.git",
+            cloneUrl:
+              input.protocol === "https"
+                ? "https://github.com/octocat/t3code"
+                : "git@github.com:octocat/t3code.git",
+            repository: null,
+          });
+        },
+        clone: (input) => {
+          clonedProtocols.push(input.protocol);
+          return Effect.succeed({
+            cwd: input.destinationPath,
+            remoteUrl: input.remoteUrl ?? "",
+            repository: null,
+          });
+        },
+      });
+      return Effect.gen(function* () {
+        const tracker = yield* ProjectCloneTracker.ProjectCloneTracker;
+        const cases: ReadonlyArray<{
+          readonly id: string;
+          readonly protocol?: SourceControlCloneProtocol;
+          readonly credential:
+            | { readonly kind: "https-token"; readonly token: string }
+            | { readonly kind: "ssh-key"; readonly privateKey: string };
+        }> = [
+          {
+            id: "project-https-omitted",
+            credential: { kind: "https-token", token: "tok" },
+          },
+          {
+            id: "project-https-auto",
+            protocol: "auto",
+            credential: { kind: "https-token", token: "tok" },
+          },
+          {
+            id: "project-ssh-omitted",
+            credential: { kind: "ssh-key", privateKey: "key" },
+          },
+          {
+            id: "project-explicit-ssh",
+            protocol: "ssh",
+            credential: { kind: "https-token", token: "tok" },
+          },
+        ];
+        for (const entry of cases) {
+          const id = ProjectId.make(entry.id);
+          yield* tracker.start(
+            {
+              projectId: id,
+              title: entry.id,
+              createdAt: "2026-01-01T00:00:00.000Z",
+              provider: SourceControlProviderKind.make("github"),
+              repository: "octocat/t3code",
+              destinationPath: `/workspace/${entry.id}`,
+              ...(entry.protocol !== undefined ? { protocol: entry.protocol } : {}),
+              gitConfig: { credential: entry.credential },
+            },
+            harness.hooks,
+          );
+          expect((yield* awaitPhase(tracker, id, "done")).phase).toBe("done");
+        }
+        expect(preparedProtocols).toEqual(["https", "https", "ssh", "ssh"]);
+        expect(clonedProtocols).toEqual(["https", "https", "ssh", "ssh"]);
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
 });

@@ -66,12 +66,14 @@ const readMode = (filePath: string) =>
     return info.mode & 0o777;
   });
 
-const swapHomeEnv = (next: string | undefined): string | undefined => {
-  const previous = process.env.HOME;
-  if (next === undefined) delete process.env.HOME;
-  else process.env.HOME = next;
+const swapEnvVar = (key: string, next: string | undefined): string | undefined => {
+  const previous = process.env[key];
+  if (next === undefined) delete process.env[key];
+  else process.env[key] = next;
   return previous;
 };
+
+const swapHomeEnv = (next: string | undefined): string | undefined => swapEnvVar("HOME", next);
 
 const parseFirstQuotedCommand = (value: string): string => {
   const trimmed = value.startsWith("!") ? value.slice(1).trim() : value.trim();
@@ -344,6 +346,28 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ProjectGitConfig
               ]);
               assert.strictEqual(userRes.stdout.trim(), "oauth2");
               assert.strictEqual(passRes.stdout.trim(), token);
+
+              const httpUser = yield* runCommand("/bin/sh", [
+                askpassPath,
+                "Username for 'http://example.com': ",
+              ]);
+              const httpPass = yield* runCommand("/bin/sh", [
+                askpassPath,
+                "Password for 'http://example.com': ",
+              ]);
+              const spoofedPass = yield* runCommand("/bin/sh", [
+                askpassPath,
+                "Password for 'http://evil.example/https://gitlab.com': ",
+              ]);
+              const nonUrlPass = yield* runCommand("/bin/sh", [askpassPath, "Password: "]);
+              assert.strictEqual(httpUser.stdout, "");
+              assert.notStrictEqual(httpUser.exitCode, 0);
+              assert.strictEqual(httpPass.stdout, "");
+              assert.notStrictEqual(httpPass.exitCode, 0);
+              assert.strictEqual(spoofedPass.stdout, "");
+              assert.notStrictEqual(spoofedPass.exitCode, 0);
+              assert.strictEqual(nonUrlPass.stdout, "");
+              assert.notStrictEqual(nonUrlPass.exitCode, 0);
             }),
         );
         assert.isFalse(yield* fs.exists(askpassPath));
@@ -365,6 +389,45 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ProjectGitConfig
         assert.isTrue(Exit.isFailure(exit));
         assert.isFalse(yield* fs.exists(sshWrapperPath));
       }).pipe(Effect.scoped, Effect.provide(makeTestLayer(process.cwd()))),
+  );
+
+  it.effect("ignores inherited GIT_DIR when reading and writing local config", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const repoDir = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-git-target-" }),
+      );
+      const otherRepoDir = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-git-other-" }),
+      );
+      yield* initRepo(repoDir);
+      yield* initRepo(otherRepoDir);
+
+      const previousGitDir = swapEnvVar("GIT_DIR", path.join(otherRepoDir, ".git"));
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => void swapEnvVar("GIT_DIR", previousGitDir)),
+      );
+
+      const service = yield* ProjectGitConfigService.ProjectGitConfigService;
+      const projectId = ProjectId.make("project-git-dir-isolated");
+      const updated = yield* service.setConfig(projectId, repoDir, {
+        userName: "Target Repo Bot",
+        userEmail: "target@example.com",
+      });
+      assert.deepStrictEqual(updated, {
+        userName: "Target Repo Bot",
+        userEmail: "target@example.com",
+        credentialKind: "none",
+        hasStoredCredential: false,
+      });
+      assert.deepStrictEqual(yield* service.getConfig(otherRepoDir), {
+        userName: null,
+        userEmail: null,
+        credentialKind: "none",
+        hasStoredCredential: false,
+      });
+    }).pipe(Effect.scoped, Effect.provide(makeTestLayer(process.cwd()))),
   );
 
   it.effect("rejects path traversal in projectId", () =>
