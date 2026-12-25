@@ -54,12 +54,13 @@ import {
   type Msg,
 } from "gt-react-native";
 import { use, useRef, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { ScrollView as RNScrollView, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ProviderIcon } from "../../components/ProviderIcon";
+import { Chip } from "../../components/ui/Chip";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -357,13 +358,13 @@ function UsageScreen(props: {
                 {showingLimits ? (
                   <View className="flex-1" />
                 ) : (
-                  <SegmentedControl
-                    options={windowOptions}
-                    selected={windowPreset}
-                    onSelect={selectWindow}
-                    size="compact"
-                    className="flex-1"
-                  />
+                  <View className="min-w-0 flex-1">
+                    <WindowPresetStrip
+                      options={windowOptions}
+                      selected={windowPreset}
+                      onSelect={selectWindow}
+                    />
+                  </View>
                 )}
                 <SegmentedControl
                   options={viewOptions}
@@ -399,11 +400,10 @@ function UsageScreen(props: {
               ) : (
                 <>
                   {wide ? null : (
-                    <SegmentedControl
+                    <WindowPresetStrip
                       options={windowOptions}
                       selected={windowPreset}
                       onSelect={selectWindow}
-                      size="compact"
                     />
                   )}
                   {hiddenProviders.has("codex") ? null : (
@@ -1009,6 +1009,34 @@ function MetricCell(props: {
         <Text className="text-xs text-foreground-tertiary">{props.detail}</Text>
       ) : null}
     </View>
+  );
+}
+
+function WindowPresetStrip(props: {
+  readonly options: readonly {
+    readonly value: UsageWindowPreset;
+    readonly label: string;
+    readonly accessibilityLabel: string;
+  }[];
+  readonly selected: UsageWindowPreset;
+  readonly onSelect: (preset: UsageWindowPreset) => void;
+}) {
+  return (
+    <RNScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerClassName="flex-row items-center gap-2"
+    >
+      {props.options.map((option) => (
+        <Chip
+          key={option.value}
+          label={option.label}
+          accessibilityLabel={option.accessibilityLabel}
+          selected={option.value === props.selected}
+          onPress={() => props.onSelect(option.value)}
+        />
+      ))}
+    </RNScrollView>
   );
 }
 

@@ -100,6 +100,7 @@ function mergeStatus(
   incomingStatus: UsageSharedLinkStatus,
   incomingLastActiveAt: string | null,
 ): UsageSharedLinkStatus {
+  if (currentStatus === "revoked" || incomingStatus === "revoked") return "revoked";
   const currentMs = parseTimestamp(currentLastActiveAt);
   const incomingMs = parseTimestamp(incomingLastActiveAt);
   if (!Number.isNaN(currentMs) && !Number.isNaN(incomingMs) && currentMs !== incomingMs) {

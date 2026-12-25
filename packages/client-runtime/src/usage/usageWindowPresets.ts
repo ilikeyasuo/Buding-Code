@@ -105,6 +105,13 @@ function zonedStartOfDayMs(day: string, timeZone: string): number {
   const targetAsUtc = Date.parse(`${day}T00:00:00.000Z`);
   const firstGuess = targetAsUtc - zoneOffsetMs(targetAsUtc, timeZone);
   const secondGuess = targetAsUtc - zoneOffsetMs(firstGuess, timeZone);
+  // Zones that spring forward at 00:00 (e.g. America/Havana) push secondGuess to the previous day.
+  if (
+    formatDayInZone(secondGuess, timeZone) !== day &&
+    formatDayInZone(firstGuess, timeZone) === day
+  ) {
+    return firstGuess;
+  }
   // If DST fell back across midnight, keep the earlier 00:00 occurrence.
   const earlier = secondGuess - HOUR_MS;
   if (
@@ -147,9 +154,10 @@ export function windowPresetDays(preset: UsageWindowPreset): number {
 
 export function decodeUsageWindowPreset(raw: unknown): UsageWindowPreset {
   if (typeof raw !== "object" || raw === null) return DEFAULT_USAGE_WINDOW_PRESET;
-  const record = raw as { readonly windowPreset?: unknown; readonly windowDays?: unknown };
-  if (isUsageWindowPreset(record.windowPreset)) return record.windowPreset;
-  if (isLegacyUsageWindowDays(record.windowDays)) return windowDaysToPreset(record.windowDays);
+  if ("windowPreset" in raw && isUsageWindowPreset(raw.windowPreset)) return raw.windowPreset;
+  if ("windowDays" in raw && isLegacyUsageWindowDays(raw.windowDays)) {
+    return windowDaysToPreset(raw.windowDays);
+  }
   return DEFAULT_USAGE_WINDOW_PRESET;
 }
 

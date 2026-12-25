@@ -160,6 +160,37 @@ describe("usageWindowPresets", () => {
     },
   );
 
+  it("keeps start of day on the local date when DST springs forward at midnight (America/Havana)", () => {
+    const now = new Date("2026-03-08T15:00:00.000Z"); // 2026-03-08 11:00:00 CDT (-04)
+    const today = resolveUsageWindow("today", now, "America/Havana");
+    expect(today).toEqual({
+      sinceDay: UsageDay.make("2026-03-08"),
+      untilDay: UsageDay.make("2026-03-08"),
+      sinceTime: "2026-03-08T05:00:00.000Z", // 2026-03-08 01:00:00 CDT (first valid instant)
+      untilTime: now.toISOString(),
+      resolution: "hour",
+      timeZone: "America/Havana",
+    });
+    expect(localParts(today.sinceTime!, "America/Havana")).toEqual({
+      day: "2026-03-08",
+      time: "01:00:00.000",
+    });
+
+    const yesterday = resolveUsageWindow("yesterday", now, "America/Havana");
+    expect(yesterday).toEqual({
+      sinceDay: UsageDay.make("2026-03-07"),
+      untilDay: UsageDay.make("2026-03-07"),
+      sinceTime: "2026-03-07T05:00:00.000Z",
+      untilTime: "2026-03-08T04:59:59.999Z",
+      resolution: "hour",
+      timeZone: "America/Havana",
+    });
+    expect(localParts(yesterday.untilTime!, "America/Havana")).toEqual({
+      day: "2026-03-07",
+      time: "23:59:59.999",
+    });
+  });
+
   it("resolves 24h, 7d, 30d, and 90d in the given timezone", () => {
     const now = new Date("2026-05-10T03:15:42.500Z"); // 2026-05-10 in Asia/Shanghai
     const past24h = resolveUsageWindow("24h", now, "Asia/Shanghai");
@@ -322,5 +353,34 @@ describe("mergeSharedLinkUsage", () => {
     expect(filtered[0]?.costUsd).toBe(0.4);
     expect(filtered[0]?.turns).toBe(2);
     expect(filtered[0]?.models.map((model) => model.provider)).toEqual(["antigravity"]);
+  });
+
+  it("keeps revoked status terminal even when an active copy has a newer timestamp", () => {
+    const revokedOlder: UsageSharedLinkEntry = {
+      pairingLinkId: "link-clock-skew",
+      label: "Skewed link",
+      status: "revoked",
+      totals: {
+        uncachedInputTokens: 100,
+        cachedInputTokens: 0,
+        cacheCreationTokens: 0,
+        outputTokens: 50,
+        reasoningTokens: 0,
+      },
+      costUsd: 0.1,
+      turns: 1,
+      models: [],
+      lastActiveAt: "2026-05-10T09:00:00.000Z",
+    };
+    const activeNewer: UsageSharedLinkEntry = {
+      ...revokedOlder,
+      status: "active",
+      lastActiveAt: "2026-05-10T10:00:00.000Z",
+    };
+    const merged = mergeSharedLinkUsage([
+      { environmentId: EnvironmentId.make("env-a"), summary: makeSummary([revokedOlder]) },
+      { environmentId: EnvironmentId.make("env-b"), summary: makeSummary([activeNewer]) },
+    ]);
+    expect(merged[0]?.status).toBe("revoked");
   });
 });

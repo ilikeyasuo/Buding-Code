@@ -409,9 +409,19 @@ export function UsagePage() {
         (presentation.serverConfig?.providers ?? []).some(usesChatGptSharing),
     );
 
+  const windowStartLabel =
+    shownHourly && shownWindow.sinceTime !== undefined
+      ? formatDateTimeShort(shownWindow.sinceTime, shownWindow.timeZone, hour12, locale)
+      : null;
+  const windowEndLabel =
+    shownHourly && shownWindow.untilTime !== undefined
+      ? formatDateTimeShort(shownWindow.untilTime, shownWindow.timeZone, hour12, locale)
+      : null;
   const windowLabel =
-    shownHourly && shownWindow.sinceTime !== undefined && shownWindow.untilTime !== undefined
-      ? gt`${{ start: formatDateTimeShort(shownWindow.sinceTime, shownWindow.timeZone, hour12, locale) }} to ${{ end: formatDateTimeShort(shownWindow.untilTime, shownWindow.timeZone, hour12, locale) }}`
+    windowStartLabel !== null && windowEndLabel !== null
+      ? windowStartLabel === windowEndLabel
+        ? windowStartLabel
+        : gt`${{ start: windowStartLabel }} to ${{ end: windowEndLabel }}`
       : gt`${{ start: formatDayShort(shownWindow.sinceDay, locale) }} to ${{ end: formatDayShort(shownWindow.untilDay, locale) }}`;
   const windowOptionLabel = WINDOW_PRESET_OPTIONS.find(
     (option) => option.preset === windowPreset,

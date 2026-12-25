@@ -208,23 +208,24 @@ function buildChart(
   const columns = buildPeriodColumns(periods, byPeriod, metric);
   // Labels show whole tokens or whole cents, so finer steps would repeat a label.
   const scale = chartScale(columns, loadingProviders, metric === "tokens" ? 1 : 0.01);
+  const singlePeriod = periods.length === 1;
   const stepX = periods.length < 2 ? 0 : VIEW_WIDTH / (periods.length - 1);
   const paths = providers.map((provider) => {
     const slot = PROVIDER_ORDER.indexOf(provider);
-    const line = curvePath(
-      smoothCurve(
-        columns.map((column, periodIndex) => ({
-          x: periodIndex * stepX,
-          y: valueToY(column.bands[slot]?.value ?? 0, scale.max),
-        })),
-      ),
-    );
+    const points = columns.map((column, periodIndex) => ({
+      x: singlePeriod ? VIEW_WIDTH / 2 : periodIndex * stepX,
+      y: valueToY(column.bands[slot]?.value ?? 0, scale.max),
+    }));
+    const line = curvePath(smoothCurve(points));
+    const singleValue = singlePeriod ? (columns[0]?.bands[slot]?.value ?? 0) : 0;
+    const singleY = singlePeriod && singleValue > 0 ? (points[0]?.y ?? VIEW_HEIGHT) : null;
     return {
       provider,
       loading: loadingProviders.has(provider),
       total: columns.reduce((sum, column) => sum + (column.bands[slot]?.value ?? 0), 0),
       line,
       area: areaPath(line),
+      singleY,
     };
   });
 
@@ -391,8 +392,8 @@ function UsageChartPlot({
         {children}
         {hoverIndex === null ? null : (
           <line
-            x1={hoverIndex * stepX}
-            x2={hoverIndex * stepX}
+            x1={periods.length === 1 ? VIEW_WIDTH / 2 : hoverIndex * stepX}
+            x2={periods.length === 1 ? VIEW_WIDTH / 2 : hoverIndex * stepX}
             y1={PLOT_TOP}
             y2={VIEW_HEIGHT}
             stroke="currentColor"
@@ -503,44 +504,81 @@ export function UsageProviderChart({
             );
           })}
 
-          {paths.map(({ provider, loading, area }) => (
-            <path
-              key={provider}
-              d={area}
-              className={seriesClassName(loading)}
-              fill={PROVIDER_PRESENTATION[provider].color}
-              fillOpacity={0.12}
-            />
-          ))}
-          {paths.map(({ provider, loading, line }) => (
-            <path
-              key={provider}
-              d={line}
-              className={seriesClassName(loading)}
-              fill="none"
-              stroke={PROVIDER_PRESENTATION[provider].color}
-              strokeWidth={2}
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
+          {paths.map(({ provider, loading, area, singleY }) =>
+            singleY !== null ? (
+              <rect
+                key={provider}
+                x={VIEW_WIDTH / 2 - 48}
+                y={singleY}
+                width={96}
+                height={VIEW_HEIGHT - singleY}
+                rx={4}
+                className={seriesClassName(loading)}
+                fill={PROVIDER_PRESENTATION[provider].color}
+                fillOpacity={0.16}
+              />
+            ) : (
+              <path
+                key={provider}
+                d={area}
+                className={seriesClassName(loading)}
+                fill={PROVIDER_PRESENTATION[provider].color}
+                fillOpacity={0.12}
+              />
+            ),
+          )}
+          {paths.map(({ provider, loading, line, singleY }) =>
+            singleY !== null ? (
+              <line
+                key={provider}
+                x1={VIEW_WIDTH / 2 - 48}
+                x2={VIEW_WIDTH / 2 + 48}
+                y1={singleY}
+                y2={singleY}
+                className={seriesClassName(loading)}
+                stroke={PROVIDER_PRESENTATION[provider].color}
+                strokeWidth={2}
+                vectorEffect="non-scaling-stroke"
+              />
+            ) : (
+              <path
+                key={provider}
+                d={line}
+                className={seriesClassName(loading)}
+                fill="none"
+                stroke={PROVIDER_PRESENTATION[provider].color}
+                strokeWidth={2}
+                vectorEffect="non-scaling-stroke"
+              />
+            ),
+          )}
         </UsageChartPlot>
       </div>
 
       <div
         aria-hidden
-        className="flex justify-between pl-16 text-3xs text-muted-foreground uppercase"
+        className={cn(
+          "flex pl-16 text-3xs text-muted-foreground uppercase",
+          periods.length === 1 ? "justify-center" : "justify-between",
+        )}
       >
-        <span>{periods[0] === undefined ? "" : formatPeriod(periods[0])}</span>
-        <span>
-          {periods[Math.floor(periods.length / 2)] === undefined
-            ? ""
-            : formatPeriod(periods[Math.floor(periods.length / 2)] ?? "")}
-        </span>
-        <span>
-          {periods[periods.length - 1] === undefined
-            ? ""
-            : formatPeriod(periods[periods.length - 1] ?? "")}
-        </span>
+        {periods.length === 1 ? (
+          <span>{periods[0] === undefined ? "" : formatPeriod(periods[0])}</span>
+        ) : (
+          <>
+            <span>{periods[0] === undefined ? "" : formatPeriod(periods[0])}</span>
+            <span>
+              {periods[Math.floor(periods.length / 2)] === undefined
+                ? ""
+                : formatPeriod(periods[Math.floor(periods.length / 2)] ?? "")}
+            </span>
+            <span>
+              {periods[periods.length - 1] === undefined
+                ? ""
+                : formatPeriod(periods[periods.length - 1] ?? "")}
+            </span>
+          </>
+        )}
       </div>
 
       {/* The plot and its axes are hover-only; this carries the same figures for screen readers.
