@@ -23,13 +23,13 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     SSH_CONNECTION="127.0.0.1 0 127.0.0.1 0" \
     MISE_DATA_DIR=/var/lib/t3-sandbox/toolchains \
     T3_SANDBOX_WORKSPACES_ROOT=/workspaces \
-    PATH="/opt/t3-sandbox/cli-cache/antigravity/current:/var/lib/t3-sandbox/toolchains/shims:${PATH}"
+    PATH="/opt/t3-cli/antigravity/current:/var/lib/t3-sandbox/toolchains/shims:${PATH}"
 
 RUN mkdir -p \
     /workspaces \
     /var/lib/t3-sandbox/userdata \
     /var/lib/t3-sandbox/toolchains \
-    /opt/t3-sandbox/cli-cache
+    /opt/t3-cli
 
 WORKDIR /workspaces
 

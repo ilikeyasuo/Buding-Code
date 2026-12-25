@@ -81,13 +81,16 @@ export interface CachedAntigravityBinary {
   readonly arch: "x64" | "arm64";
   readonly executablePath: string;
   readonly currentLinkPath: string;
-  readonly cacheRootDir: string;
+  readonly cliCacheMountDir: string;
+  readonly antigravityCacheDir: string;
   readonly reused: boolean;
 }
 
 export class SandboxCliCache extends Context.Service<
   SandboxCliCache,
   {
+    readonly cliCacheMountDir: string;
+    readonly antigravityCacheDir: string;
     readonly ensureAntigravityLinuxBinary: (
       input: EnsureAntigravityLinuxBinaryInput,
     ) => Effect.Effect<CachedAntigravityBinary, SandboxCliCacheError>;
@@ -104,23 +107,30 @@ const make = Effect.gen(function* () {
   const environment = yield* HostProcess.Environment;
   const gate = yield* Semaphore.make(1);
 
-  const cacheRootDir = path.join(config.stateDir, "sandboxes", "cli-cache", "antigravity");
-  const currentLinkPath = path.join(cacheRootDir, "current");
+  const cliCacheMountDir = path.join(config.stateDir, "sandboxes", "cli-cache");
+  const antigravityCacheDir = path.join(cliCacheMountDir, "antigravity");
+  const currentLinkPath = path.join(antigravityCacheDir, "current");
   const tarCommand = cliArchiveTarCommand(platform, environment);
 
   const isCachedVersionUsable = Effect.fnUntraced(function* (
     versionDir: string,
+    version: string,
     arch: "x64" | "arm64",
     executableName: string,
   ) {
     const executablePath = path.join(versionDir, executableName);
     const stat = yield* fs.stat(executablePath).pipe(Effect.orElseSucceed(() => null));
-    if (stat === null || stat.type !== "File") return false;
+    if (stat === null || stat.type !== "File" || (stat.mode & 0o111) === 0) return false;
     const recordPath = path.join(versionDir, INSTALL_RECORD_NAME);
     const recordText = yield* fs.readFileString(recordPath).pipe(Effect.orElseSucceed(() => null));
-    if (recordText === null) return true;
+    if (recordText === null) return false;
     const decoded = decodeInstallRecord(recordText);
-    return Option.isSome(decoded) && decoded.value.arch === arch;
+    return (
+      Option.isSome(decoded) &&
+      decoded.value.version === version &&
+      decoded.value.arch === arch &&
+      decoded.value.executableName === executableName
+    );
   });
 
   const swapCurrentSymlink = Effect.fnUntraced(function* (version: string, arch: "x64" | "arm64") {
@@ -128,8 +138,8 @@ const make = Effect.gen(function* () {
       .readLink(currentLinkPath)
       .pipe(Effect.orElseSucceed(() => null));
     if (existingTarget === version) return;
-    const tempLinkPath = path.join(cacheRootDir, `.current.${NodeCrypto.randomUUID()}.tmp`);
-    // Relative target keeps `current` valid both on the host and inside the read-only container mount.
+    const tempLinkPath = path.join(antigravityCacheDir, `.current.${NodeCrypto.randomUUID()}.tmp`);
+    // Relative target keeps `current` valid both on the host and inside the read-only /opt/t3-cli mount.
     yield* fs.symlink(version, tempLinkPath).pipe(
       Effect.andThen(fs.rename(tempLinkPath, currentLinkPath)),
       Effect.onError(() => fs.remove(tempLinkPath).pipe(Effect.ignore)),
@@ -160,7 +170,7 @@ const make = Effect.gen(function* () {
       }
 
       yield* fs
-        .makeDirectory(cacheRootDir, { recursive: true })
+        .makeDirectory(antigravityCacheDir, { recursive: true })
         .pipe(
           Effect.mapError(
             (cause) => new SandboxCliCacheError({ stage: "activate", arch: input.arch, cause }),
@@ -168,15 +178,18 @@ const make = Effect.gen(function* () {
         );
 
       if (input.targetVersion !== undefined) {
-        const versionDir = path.join(cacheRootDir, input.targetVersion);
-        if (yield* isCachedVersionUsable(versionDir, input.arch, "antigravity")) {
+        const versionDir = path.join(antigravityCacheDir, input.targetVersion);
+        if (
+          yield* isCachedVersionUsable(versionDir, input.targetVersion, input.arch, "antigravity")
+        ) {
           yield* swapCurrentSymlink(input.targetVersion, input.arch);
           return {
             version: input.targetVersion,
             arch: input.arch,
             executablePath: path.join(versionDir, "antigravity"),
             currentLinkPath,
-            cacheRootDir,
+            cliCacheMountDir,
+            antigravityCacheDir,
             reused: true,
           };
         }
@@ -213,22 +226,25 @@ const make = Effect.gen(function* () {
         });
       }
 
-      const versionDir = path.join(cacheRootDir, asset.version);
+      const versionDir = path.join(antigravityCacheDir, asset.version);
       const executablePath = path.join(versionDir, asset.executable.name);
-      if (yield* isCachedVersionUsable(versionDir, input.arch, asset.executable.name)) {
+      if (
+        yield* isCachedVersionUsable(versionDir, asset.version, input.arch, asset.executable.name)
+      ) {
         yield* swapCurrentSymlink(asset.version, input.arch);
         return {
           version: asset.version,
           arch: input.arch,
           executablePath,
           currentLinkPath,
-          cacheRootDir,
+          cliCacheMountDir,
+          antigravityCacheDir,
           reused: true,
         };
       }
 
       const stagingDir = path.join(
-        cacheRootDir,
+        antigravityCacheDir,
         `.staging-${asset.version}-${NodeCrypto.randomUUID()}`,
       );
       let stagingMoved = false;
@@ -379,6 +395,18 @@ const make = Effect.gen(function* () {
               ),
             );
 
+            // Explicit chmod guards against restrictive process umasks stripping execute bits.
+            yield* fs.chmod(stagedExecutablePath, 0o755).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new SandboxCliCacheError({
+                    stage: "extract",
+                    arch: input.arch,
+                    version: asset.version,
+                    cause,
+                  }),
+              ),
+            );
             yield* fs.remove(archivePath).pipe(
               Effect.mapError(
                 (cause) =>
@@ -413,22 +441,61 @@ const make = Effect.gen(function* () {
                 ),
               );
 
-            yield* fs.rename(stagingDir, versionDir).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  stagingMoved = true;
-                }),
-              ),
-              Effect.mapError(
-                (cause) =>
-                  new SandboxCliCacheError({
-                    stage: "activate",
-                    arch: input.arch,
-                    version: asset.version,
-                    cause,
+            const hasExisting = yield* fs
+              .exists(versionDir)
+              .pipe(Effect.orElseSucceed(() => false));
+            if (hasExisting) {
+              const backupDir = path.join(
+                antigravityCacheDir,
+                `.backup-${asset.version}-${NodeCrypto.randomUUID()}`,
+              );
+              yield* fs.rename(versionDir, backupDir).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new SandboxCliCacheError({
+                      stage: "activate",
+                      arch: input.arch,
+                      version: asset.version,
+                      cause,
+                    }),
+                ),
+              );
+              yield* fs.rename(stagingDir, versionDir).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    stagingMoved = true;
                   }),
-              ),
-            );
+                ),
+                Effect.onError(() => fs.rename(backupDir, versionDir).pipe(Effect.ignore)),
+                Effect.andThen(fs.remove(backupDir, { recursive: true }).pipe(Effect.ignore)),
+                Effect.mapError(
+                  (cause) =>
+                    new SandboxCliCacheError({
+                      stage: "activate",
+                      arch: input.arch,
+                      version: asset.version,
+                      cause,
+                    }),
+                ),
+              );
+            } else {
+              yield* fs.rename(stagingDir, versionDir).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    stagingMoved = true;
+                  }),
+                ),
+                Effect.mapError(
+                  (cause) =>
+                    new SandboxCliCacheError({
+                      stage: "activate",
+                      arch: input.arch,
+                      version: asset.version,
+                      cause,
+                    }),
+                ),
+              );
+            }
             yield* swapCurrentSymlink(asset.version, input.arch);
           }),
         () =>
@@ -442,7 +509,8 @@ const make = Effect.gen(function* () {
         arch: input.arch,
         executablePath,
         currentLinkPath,
-        cacheRootDir,
+        cliCacheMountDir,
+        antigravityCacheDir,
         reused: false,
       };
     },
@@ -450,6 +518,8 @@ const make = Effect.gen(function* () {
   );
 
   return SandboxCliCache.of({
+    cliCacheMountDir,
+    antigravityCacheDir,
     ensureAntigravityLinuxBinary,
   });
 });

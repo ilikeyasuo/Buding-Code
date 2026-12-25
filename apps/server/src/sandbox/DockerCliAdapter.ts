@@ -18,7 +18,7 @@ export const SANDBOX_CONTAINER_PATHS = {
   userdata: "/var/lib/t3-sandbox/userdata",
   workspaces: "/workspaces",
   toolchains: "/var/lib/t3-sandbox/toolchains",
-  cliCache: "/opt/t3-sandbox/cli-cache",
+  cliCache: "/opt/t3-cli",
 } as const;
 
 const REQUIRED_CONTAINER_ENV: ReadonlyArray<readonly [string, string]> = [
@@ -184,11 +184,11 @@ function isDisallowedEnvKey(key: string): boolean {
 
 function resolveProxyEnv(hostEnv: NodeJS.ProcessEnv): ReadonlyArray<readonly [string, string]> {
   const entries: Array<readonly [string, string]> = [];
-  const httpProxy = (hostEnv["HTTP_PROXY"] ?? hostEnv["http_proxy"])?.trim();
+  const httpProxy = hostEnv["HTTP_PROXY"]?.trim() || hostEnv["http_proxy"]?.trim();
   if (httpProxy && isHttpProxyUrl(httpProxy)) {
     entries.push(["HTTP_PROXY", httpProxy]);
   }
-  const httpsProxy = (hostEnv["HTTPS_PROXY"] ?? hostEnv["https_proxy"])?.trim();
+  const httpsProxy = hostEnv["HTTPS_PROXY"]?.trim() || hostEnv["https_proxy"]?.trim();
   if (httpsProxy && isHttpProxyUrl(httpsProxy)) {
     entries.push(["HTTPS_PROXY", httpsProxy]);
   }
@@ -201,11 +201,9 @@ function isSameOrInside(path: Path.Path, candidate: string, root: string): boole
 }
 
 function isInsideSandboxesSubtree(path: Path.Path, candidate: string, root: string): boolean {
-  const relative = path.relative(root, candidate);
   const sandboxesRoot = path.join(root, "sandboxes");
-  return (
-    relative !== "" && !relative.startsWith("..") && isSameOrInside(path, candidate, sandboxesRoot)
-  );
+  const relative = path.relative(sandboxesRoot, candidate);
+  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
 function extractSandboxLabel(labels: string): string | null {
@@ -226,8 +224,22 @@ const make = Effect.gen(function* () {
   const hostEnv = yield* HostProcess.Environment;
   const homeDir = yield* HostProcess.HomeDirectory;
 
-  const resolveForCheck = (target: string) =>
-    fs.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)));
+  const resolveForCheck = Effect.fnUntraced(function* (target: string) {
+    let cursor = path.resolve(target);
+    const missing: Array<string> = [];
+    while (true) {
+      const resolved = yield* fs.realPath(cursor).pipe(Effect.option);
+      if (Option.isSome(resolved)) {
+        return missing.length === 0 ? resolved.value : path.join(resolved.value, ...missing);
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return path.resolve(target);
+      }
+      missing.unshift(path.basename(cursor));
+      cursor = parent;
+    }
+  });
 
   const assertSafeMountPath = Effect.fnUntraced(function* (mountName: string, rawPath: string) {
     const trimmed = rawPath.trim();
@@ -444,8 +456,12 @@ const make = Effect.gen(function* () {
     ];
     if (spec.env) {
       for (const [key, value] of Object.entries(spec.env)) {
+        const upperKey = key.toUpperCase();
         if (isDisallowedEnvKey(key)) continue;
-        if ((key === "HTTP_PROXY" || key === "HTTPS_PROXY") && !isHttpProxyUrl(value.trim())) {
+        if (
+          (upperKey === "HTTP_PROXY" || upperKey === "HTTPS_PROXY") &&
+          !isHttpProxyUrl(value.trim())
+        ) {
           continue;
         }
         envEntries.push([key, value]);

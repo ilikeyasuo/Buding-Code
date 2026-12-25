@@ -103,16 +103,20 @@ describe("SandboxCliCache", () => {
         const { cache, stateDir } = yield* makeCacheHarness({ httpClient });
         const result = yield* cache.ensureAntigravityLinuxBinary({ arch: "arm64" });
 
-        const expectedRoot = path.join(stateDir, "sandboxes", "cli-cache", "antigravity");
-        const expectedExecutable = path.join(expectedRoot, "1.5.5", "antigravity");
-        const expectedCurrent = path.join(expectedRoot, "current");
+        const expectedMountDir = path.join(stateDir, "sandboxes", "cli-cache");
+        const expectedAntigravityDir = path.join(expectedMountDir, "antigravity");
+        const expectedExecutable = path.join(expectedAntigravityDir, "1.5.5", "antigravity");
+        const expectedCurrent = path.join(expectedAntigravityDir, "current");
 
+        expect(cache.cliCacheMountDir).toBe(expectedMountDir);
+        expect(cache.antigravityCacheDir).toBe(expectedAntigravityDir);
         expect(result).toEqual({
           version: "1.5.5",
           arch: "arm64",
           executablePath: expectedExecutable,
           currentLinkPath: expectedCurrent,
-          cacheRootDir: expectedRoot,
+          cliCacheMountDir: expectedMountDir,
+          antigravityCacheDir: expectedAntigravityDir,
           reused: false,
         });
         expect(requestedUrls).toEqual([
@@ -120,6 +124,7 @@ describe("SandboxCliCache", () => {
           manifest.url,
         ]);
         expect(yield* fs.readFileString(expectedExecutable)).toBe(expectedBinary);
+        expect(((yield* fs.stat(expectedExecutable)).mode & 0o111) !== 0).toBe(true);
         expect(yield* fs.readLink(expectedCurrent)).toBe("1.5.5");
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
@@ -216,7 +221,74 @@ describe("SandboxCliCache", () => {
         expect(third.reused).toBe(true);
         expect(downloadCount).toBe(1);
         expect(manifestCount).toBe(2);
-        expect(yield* fs.readLink(path.join(first.cacheRootDir, "current"))).toBe("1.5.5");
+        expect(yield* fs.readLink(path.join(first.antigravityCacheDir, "current"))).toBe("1.5.5");
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "replaces incomplete version dir missing .install-complete.json and handles arch switch atomically",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const digest = yield* sha512Hex(cliTarball);
+        const manifestX64 = manifestFor({ version: "1.5.5", arch: "x64", sha512: digest });
+        const manifestArm64 = manifestFor({ version: "1.5.5", arch: "arm64", sha512: digest });
+        let downloadCount = 0;
+
+        const httpClient = HttpClient.make((request) => {
+          if (request.url === `${ANTIGRAVITY_CLI_MANIFEST_BASE}/linux_amd64.json`) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify(manifestX64), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              ),
+            );
+          }
+          if (request.url === `${ANTIGRAVITY_CLI_MANIFEST_BASE}/linux_arm64.json`) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify(manifestArm64), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              ),
+            );
+          }
+          downloadCount += 1;
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, new Response(cliTarball, { status: 200 })),
+          );
+        });
+
+        const { cache, stateDir } = yield* makeCacheHarness({ httpClient });
+        const versionDir = path.join(stateDir, "sandboxes", "cli-cache", "antigravity", "1.5.5");
+        yield* fs.makeDirectory(versionDir, { recursive: true });
+        yield* fs.writeFileString(path.join(versionDir, "antigravity"), "stale", { mode: 0o755 });
+
+        const repaired = yield* cache.ensureAntigravityLinuxBinary({
+          arch: "x64",
+          targetVersion: "1.5.5",
+        });
+        expect(repaired.reused).toBe(false);
+        expect(yield* fs.readFileString(repaired.executablePath)).toBe(expectedBinary);
+
+        const switched = yield* cache.ensureAntigravityLinuxBinary({
+          arch: "arm64",
+          targetVersion: "1.5.5",
+        });
+        expect(switched.reused).toBe(false);
+        expect(switched.arch).toBe("arm64");
+        expect(downloadCount).toBe(2);
+        expect(yield* fs.readFileString(switched.executablePath)).toBe(expectedBinary);
+        expect(((yield* fs.stat(switched.executablePath)).mode & 0o111) !== 0).toBe(true);
+        const entries = yield* fs.readDirectory(switched.antigravityCacheDir);
+        expect(entries.some((entry) => entry.startsWith(".backup-"))).toBe(false);
+        expect(yield* fs.readLink(switched.currentLinkPath)).toBe("1.5.5");
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

@@ -132,7 +132,7 @@ describe("SandboxTunnelManager", () => {
           [];
         const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
         const stderrText = [
-          "2026-12-25T10:00:00Z INF Thank you for trying Cloudflare Tunnel.",
+          "2026-12-25T10:00:00Z INF Checking https://api.trycloudflare.com and https://www.trycloudflare.com",
           "2026-12-25T10:00:01Z INF |  https://foo-bar.trycloudflare.com  |",
           "",
         ].join("\n");
@@ -186,10 +186,10 @@ describe("SandboxTunnelManager", () => {
         expect(capturedArgs).toEqual([
           ["tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:43123"],
         ]);
-        expect(yield* manager.getTunnel("sb-1")).toEqual(tunnel);
+        expect(yield* manager.getTunnel("  sb-1  ")).toEqual(tunnel);
 
         const stopFiber = yield* manager
-          .stopTunnel("sb-1")
+          .stopTunnel("  sb-1  ")
           .pipe(Effect.forkChild({ startImmediately: true }));
         yield* TestClock.adjust(Duration.seconds(10));
         yield* Fiber.join(stopFiber);
@@ -282,6 +282,87 @@ describe("SandboxTunnelManager", () => {
           ).toBe("startup-timeout");
         }
         expect(yield* manager.getTunnel("sb-timeout")).toBeNull();
+      }),
+  );
+
+  it.effect(
+    "does not block other sandboxes or stopTunnel while another tunnel is starting up",
+    () =>
+      Effect.gen(function* () {
+        const sb1Spawned = yield* Deferred.make<void>();
+        const sb1Exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+        const sb2Exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+        let sb1Killed = false;
+
+        const spawner = ChildProcessSpawner.make((command) => {
+          const urlArg =
+            command._tag === "StandardCommand"
+              ? command.args
+                  .map((arg) => (Redacted.isRedacted(arg) ? Redacted.value(arg) : arg))
+                  .at(-1)
+              : undefined;
+          const isSb1 = urlArg === "http://127.0.0.1:43201";
+          const exit = isSb1 ? sb1Exit : sb2Exit;
+          const stderrText = isSb1
+            ? "INF waiting for quick tunnel\n"
+            : "INF | https://second-sandbox.trycloudflare.com |\n";
+          return (isSb1 ? Deferred.succeed(sb1Spawned, undefined) : Effect.void).pipe(
+            Effect.as(
+              ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(isSb1 ? 901 : 902),
+                exitCode: Deferred.await(exit),
+                exitStatus: Deferred.await(exit).pipe(
+                  Effect.map((code) => ({ _tag: "Exited" as const, code })),
+                ),
+                isRunning: Deferred.isDone(exit).pipe(Effect.map((done) => !done)),
+                kill: () =>
+                  Effect.sync(() => {
+                    if (isSb1) sb1Killed = true;
+                  }).pipe(
+                    Effect.andThen(Deferred.succeed(exit, ChildProcessSpawner.ExitCode(143))),
+                    Effect.asVoid,
+                  ),
+                unref: Effect.succeed(Effect.void),
+                stdin: Sink.drain,
+                stdout: Stream.empty,
+                stderr: Stream.make(new TextEncoder().encode(stderrText)),
+                all: Stream.make(new TextEncoder().encode(stderrText)),
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+              }),
+            ),
+          );
+        });
+
+        const manager = yield* makeManager({ spawner });
+        const sb1Fiber = yield* manager
+          .startQuickTunnel({ sandboxId: "sb-1", loopbackPort: 43201 })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(sb1Spawned);
+
+        const sb2Tunnel = yield* manager.startQuickTunnel({
+          sandboxId: "sb-2",
+          loopbackPort: 43202,
+        });
+        expect(sb2Tunnel.url).toBe("https://second-sandbox.trycloudflare.com");
+
+        yield* manager.stopTunnel("sb-1");
+        const sb1Result = yield* Fiber.join(sb1Fiber).pipe(Effect.exit);
+        expect(sb1Killed).toBe(true);
+        expect(Exit.isFailure(sb1Result)).toBe(true);
+        if (Exit.isFailure(sb1Result)) {
+          const failure = sb1Result.cause.reasons.find((r) => r._tag === "Fail");
+          expect(
+            failure?._tag === "Fail" &&
+              (failure.error as SandboxTunnelManager.SandboxTunnelError).reason,
+          ).toBe("cancelled");
+        }
+
+        // Unexpected exit of sb-2 clears getTunnel cleanly.
+        yield* Deferred.succeed(sb2Exit, ChildProcessSpawner.ExitCode(1));
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        expect(yield* manager.getTunnel("sb-2")).toBeNull();
       }),
   );
 });

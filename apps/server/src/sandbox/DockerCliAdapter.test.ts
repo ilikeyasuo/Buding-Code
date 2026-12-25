@@ -3,6 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
@@ -93,7 +94,7 @@ const baseMounts = {
   userdataDir: "/Users/tester/.t3/userdata/sandboxes/sb-1/userdata",
   workspacesDir: "/Users/tester/.t3/userdata/sandboxes/sb-1/workspaces",
   toolchainsDir: "/Users/tester/.t3/userdata/sandboxes/sb-1/toolchains",
-  cliCacheDir: "/Users/tester/.t3/userdata/sandboxes/cli-cache/antigravity",
+  cliCacheDir: "/Users/tester/.t3/userdata/sandboxes/cli-cache",
 } as const;
 
 describe("DockerCliAdapter", () => {
@@ -146,7 +147,7 @@ describe("DockerCliAdapter", () => {
           `type=bind,source=${baseMounts.userdataDir},target=/var/lib/t3-sandbox/userdata`,
           `type=bind,source=${baseMounts.workspacesDir},target=/workspaces`,
           `type=bind,source=${baseMounts.toolchainsDir},target=/var/lib/t3-sandbox/toolchains`,
-          `type=bind,source=${baseMounts.cliCacheDir},target=/opt/t3-sandbox/cli-cache,readonly`,
+          `type=bind,source=${baseMounts.cliCacheDir},target=/opt/t3-cli,readonly`,
         ]);
 
         const envArgs = args.flatMap((arg, index) => (arg === "-e" ? [args[index + 1]!] : []));
@@ -163,30 +164,39 @@ describe("DockerCliAdapter", () => {
       }),
   );
 
-  it.effect("drops host HTTP_PROXY / HTTPS_PROXY values that use SOCKS schemes", () =>
-    Effect.gen(function* () {
-      const { adapter, commands } = yield* makeAdapter({
-        env: {
-          HTTP_PROXY: "socks5://127.0.0.1:1080",
-          HTTPS_PROXY: "socks5h://127.0.0.1:1081",
-        },
-        onCommand: () => makeHandle({ stdout: "container-id\n" }),
-      });
+  it.effect(
+    "drops SOCKS proxies case-insensitively and does not let empty HTTP_PROXY mask http_proxy",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, commands } = yield* makeAdapter({
+          env: {
+            HTTP_PROXY: "",
+            http_proxy: "http://127.0.0.1:7890",
+            HTTPS_PROXY: "socks5h://127.0.0.1:1081",
+          },
+          onCommand: () => makeHandle({ stdout: "container-id\n" }),
+        });
 
-      yield* adapter.createAndStartContainer({
-        sandboxId: "sb-2",
-        containerName: "t3-sandbox-sb-2",
-        loopbackPort: 43124,
-        mounts: baseMounts,
-      });
+        yield* adapter.createAndStartContainer({
+          sandboxId: "sb-2",
+          containerName: "t3-sandbox-sb-2",
+          loopbackPort: 43124,
+          mounts: baseMounts,
+          env: {
+            http_proxy: "socks5://127.0.0.1:1080",
+            https_proxy: "socks5h://127.0.0.1:1082",
+          },
+        });
 
-      const envArgs = commands[0]!.args.flatMap((arg, index, all) =>
-        arg === "-e" ? [all[index + 1]!] : [],
-      );
-      expect(envArgs.some((entry) => entry.startsWith("HTTP_PROXY="))).toBe(false);
-      expect(envArgs.some((entry) => entry.startsWith("HTTPS_PROXY="))).toBe(false);
-      expect(envArgs.some((entry) => /socks|all_proxy/iu.test(entry))).toBe(false);
-    }),
+        const envArgs = commands[0]!.args.flatMap((arg, index, all) =>
+          arg === "-e" ? [all[index + 1]!] : [],
+        );
+        expect(envArgs).toContain("HTTP_PROXY=http://127.0.0.1:7890");
+        expect(envArgs.some((entry) => entry.startsWith("HTTPS_PROXY="))).toBe(false);
+        expect(envArgs.some((entry) => entry.startsWith("http_proxy="))).toBe(false);
+        expect(envArgs.some((entry) => entry.startsWith("https_proxy="))).toBe(false);
+        expect(envArgs.some((entry) => /socks|all_proxy/iu.test(entry))).toBe(false);
+      }),
   );
 
   it.effect.each([
@@ -196,6 +206,7 @@ describe("DockerCliAdapter", () => {
     { label: "~/.gemini", workspacesDir: "/Users/tester/.gemini" },
     { label: "~/.gemini subdirectory", workspacesDir: "/Users/tester/.gemini/antigravity" },
     { label: "~/.t3/userdata root", userdataDir: "/Users/tester/.t3/userdata" },
+    { label: "~/.t3/userdata/sandboxes root", userdataDir: "/Users/tester/.t3/userdata/sandboxes" },
     { label: "~/.t3/userdata/secrets", userdataDir: "/Users/tester/.t3/userdata/secrets" },
     { label: "~/.bud/userdata root", userdataDir: "/Users/tester/.bud/userdata" },
     { label: "home directory ancestor", workspacesDir: "/Users/tester" },
@@ -219,6 +230,43 @@ describe("DockerCliAdapter", () => {
       expect(Exit.isFailure(exit)).toBe(true);
       expect(commands).toHaveLength(0);
     }),
+  );
+
+  it.effect("rejects non-existent leaf path beneath a symlinked parent targeting ~/.ssh", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempRoot = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-docker-symlink-check-" }),
+      );
+      const fakeHome = path.join(tempRoot, "home");
+      const fakeSsh = path.join(fakeHome, ".ssh");
+      const symlinkToSsh = path.join(tempRoot, "alias-ssh");
+      yield* fs.makeDirectory(fakeSsh, { recursive: true });
+      yield* fs.symlink(fakeSsh, symlinkToSsh);
+
+      const { adapter, commands } = yield* makeAdapter({
+        homeDir: fakeHome,
+        onCommand: () => makeHandle({ stdout: "should-not-run\n" }),
+      });
+      const safeRoot = path.join(tempRoot, "safe");
+      const exit = yield* adapter
+        .createAndStartContainer({
+          sandboxId: "sb-symlink",
+          containerName: "t3-sandbox-sb-symlink",
+          loopbackPort: 43126,
+          mounts: {
+            userdataDir: path.join(safeRoot, "userdata"),
+            workspacesDir: path.join(symlinkToSsh, "does-not-exist-yet"),
+            toolchainsDir: path.join(safeRoot, "toolchains"),
+            cliCacheDir: path.join(safeRoot, "cli-cache"),
+          },
+        })
+        .pipe(Effect.exit);
+
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(commands).toHaveLength(0);
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("rejects invalid loopback ports", () =>
