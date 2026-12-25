@@ -27,4 +27,10 @@ export default Effect.gen(function* () {
     CREATE INDEX IF NOT EXISTS idx_shared_link_token_usage_recorded_link
     ON shared_link_token_usage(recorded_at, pairing_link_id)
   `;
+
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS shared_link_token_usage_turn_id_idx
+    ON shared_link_token_usage(turn_id)
+    WHERE turn_id IS NOT NULL
+  `;
 });

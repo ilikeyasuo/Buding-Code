@@ -480,7 +480,7 @@ export const readSandboxSharedLinkUsage = Effect.fn("usageSharedLinkAttribution.
     );
 
     if (source.status === "running" && source.readLive !== undefined) {
-      return source.readLive().pipe(Effect.catchCause(() => fallback));
+      return source.readLive().pipe(Effect.catch(() => fallback));
     }
     return fallback;
   };

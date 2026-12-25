@@ -8,7 +8,9 @@ import { assert, describe, it } from "@effect/vitest";
 import { SandboxError, SandboxId } from "@t3tools/contracts/sandbox";
 import { UsageDay } from "@t3tools/contracts/usage";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -528,6 +530,78 @@ describe("SharedLinkTokenUsage and usageSharedLinkAttribution", () => {
         });
         assert.strictEqual(hourlyBounds.sinceIso, "2026-08-02T09:00:00.000Z");
         assert.strictEqual(hourlyBounds.untilIso, "2026-08-02T10:59:59.999Z");
+
+        // Interrupted readLive propagates interruption instead of falling back to SQLite.
+        const interruptedExit = yield* Effect.exit(
+          readSandboxSharedLinkUsage({
+            sandboxes: [
+              {
+                sandboxId: SandboxId.make("sb-interrupted"),
+                sandboxName: "Interrupted Sandbox",
+                status: "running",
+                dbPath: stoppedSandboxDb,
+                readLive: () => Effect.interrupt,
+              },
+            ],
+            sinceIso: "2026-08-02T00:00:00.000Z",
+            untilIso: "2026-08-02T23:59:59.999Z",
+            nowIso: "2026-08-02T12:00:00.000Z",
+          }),
+        );
+        assert.isTrue(Exit.isFailure(interruptedExit));
+        if (Exit.isFailure(interruptedExit)) {
+          assert.isTrue(Cause.hasInterruptsOnly(interruptedExit.cause));
+        }
       }).pipe(Effect.scoped),
+  );
+
+  it.effect("uses partial index for turn_id parent inheritance when id differs from turn_id", () =>
+    Effect.gen(function* () {
+      const repo = yield* SharedLinkTokenUsage.SharedLinkTokenUsageRepository;
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* repo.recordTurnUsage({
+        id: "row-parent-1",
+        pairingLinkId: "link-indexed",
+        turnId: "logical-turn-1",
+        provider: "antigravity",
+        model: "gemini-2.5-pro",
+        uncachedInputTokens: 100,
+        cachedInputTokens: 0,
+        outputTokens: 50,
+        recordedAt: "2026-08-02T09:00:00.000Z",
+      });
+      const inherited = yield* repo.recordTurnUsage({
+        id: "row-child-1",
+        parentTurnId: "logical-turn-1",
+        provider: "antigravity",
+        model: "gemini-2.5-flash",
+        uncachedInputTokens: 20,
+        cachedInputTokens: 0,
+        outputTokens: 10,
+        recordedAt: "2026-08-02T09:05:00.000Z",
+      });
+      assert.isTrue(inherited);
+
+      const entries = yield* repo.queryWindowSummary({
+        sinceIso: "2026-08-02T00:00:00.000Z",
+        untilIso: "2026-08-02T23:59:59.999Z",
+        nowIso: "2026-08-02T12:00:00.000Z",
+      });
+      assert.strictEqual(entries.length, 1);
+      assert.strictEqual(entries[0]?.pairingLinkId, "link-indexed");
+      assert.strictEqual(entries[0]?.turns, 2);
+
+      const planRows = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN
+        SELECT pairing_link_id AS "pairingLinkId"
+        FROM shared_link_token_usage
+        WHERE turn_id = 'logical-turn-1'
+        ORDER BY recorded_at DESC
+        LIMIT 1
+      `;
+      const plan = planRows.map((row) => row.detail).join("\n");
+      assert.include(plan, "shared_link_token_usage_turn_id_idx");
+    }).pipe(Effect.provide(repoLayer)),
   );
 });

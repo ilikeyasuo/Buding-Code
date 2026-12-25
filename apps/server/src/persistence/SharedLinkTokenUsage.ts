@@ -131,22 +131,39 @@ export const make = Effect.gen(function* () {
     });
 
     if (effectiveLinkId === null && input.parentTurnId) {
-      const parentRows = yield* sql<{ readonly pairingLinkId: string }>`
+      const parentById = yield* sql<{ readonly pairingLinkId: string }>`
         SELECT pairing_link_id AS "pairingLinkId"
         FROM shared_link_token_usage
-        WHERE id = ${input.parentTurnId} OR turn_id = ${input.parentTurnId}
-        ORDER BY recorded_at DESC
-        LIMIT 1
+        WHERE id = ${input.parentTurnId}
       `.pipe(
         Effect.mapError(
           (cause) =>
             new PersistenceSqlError({
-              operation: "SharedLinkTokenUsageRepository.recordTurnUsage:lookupParent",
+              operation: "SharedLinkTokenUsageRepository.recordTurnUsage:lookupParentById",
               cause,
             }),
         ),
       );
-      effectiveLinkId = parentRows[0]?.pairingLinkId ?? null;
+      effectiveLinkId = parentById[0]?.pairingLinkId ?? null;
+
+      if (effectiveLinkId === null) {
+        const parentByTurnId = yield* sql<{ readonly pairingLinkId: string }>`
+          SELECT pairing_link_id AS "pairingLinkId"
+          FROM shared_link_token_usage
+          WHERE turn_id = ${input.parentTurnId}
+          ORDER BY recorded_at DESC
+          LIMIT 1
+        `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new PersistenceSqlError({
+                operation: "SharedLinkTokenUsageRepository.recordTurnUsage:lookupParentByTurnId",
+                cause,
+              }),
+          ),
+        );
+        effectiveLinkId = parentByTurnId[0]?.pairingLinkId ?? null;
+      }
     }
 
     if (effectiveLinkId === null) {
