@@ -46,11 +46,12 @@ const decodePairingCredentialResult = Schema.decodeUnknownEffect(
 );
 const decodeRevokeClientResponse = Schema.decodeUnknownEffect(RevokeClientResponse);
 
-const SAFE_BRIDGE_ERROR_TAGS = new Set([
-  "TimeoutException",
-  "HttpClientError",
-  "RpcClientError",
-  "SocketError",
+const SAFE_BRIDGE_SOCKET_ERROR_TAGS = new Set([
+  "SocketReadError",
+  "SocketWriteError",
+  "SocketOpenError",
+  "SocketUpgradeError",
+  "SocketCloseError",
 ]);
 
 // Omit raw HTTP/WS error objects from tagged errors so Authorization headers never serialize into logs or RPC responses.
@@ -58,10 +59,10 @@ function sanitizeBridgeErrorDetail(error: unknown): string {
   if (Schema.isSchemaError(error)) return "invalid response payload";
   if (typeof error === "object" && error !== null && "_tag" in error) {
     const tag = error._tag;
-    if (typeof tag === "string" && SAFE_BRIDGE_ERROR_TAGS.has(tag)) {
-      if (tag === "TimeoutException") return "request timed out";
-      if (tag === "HttpClientError") return "http transport error";
-      if (tag === "RpcClientError") return "rpc transport error";
+    if (tag === "TimeoutError") return "request timed out";
+    if (tag === "HttpClientError") return "http transport error";
+    if (tag === "RpcClientError") return "rpc transport error";
+    if (typeof tag === "string" && SAFE_BRIDGE_SOCKET_ERROR_TAGS.has(tag)) {
       return "socket transport error";
     }
   }

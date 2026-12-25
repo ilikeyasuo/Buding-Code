@@ -1472,8 +1472,8 @@ const make = Effect.gen(function* () {
             authSyncedAt: null,
             updatedAt: timestamp,
           };
-          yield* repository.update(updated).pipe(Effect.ignore);
-          if (status === "running") {
+          const saved = yield* repository.update(updated).pipe(Effect.orElseSucceed(() => false));
+          if (saved && status === "running") {
             targets.push(updated);
           }
         }
@@ -1531,8 +1531,8 @@ const make = Effect.gen(function* () {
             cliSyncedAt: timestamp,
             updatedAt: timestamp,
           };
-          yield* repository.update(updated).pipe(Effect.ignore);
-          if (status === "running") {
+          const saved = yield* repository.update(updated).pipe(Effect.orElseSucceed(() => false));
+          if (saved && status === "running") {
             targets.push(updated);
           }
         }
@@ -1592,22 +1592,6 @@ const make = Effect.gen(function* () {
       .ensureAntigravityLinuxBinary({ arch: resolveLinuxArch(hostArch) })
       .pipe(Effect.orElseSucceed(() => null));
 
-    const hostAuthState = yield* authSyncLock.withPermits(1)(
-      Effect.gen(function* () {
-        const diskHasToken = yield* fs
-          .exists(defaultHostTokenPath)
-          .pipe(Effect.orElseSucceed(() => false));
-        const hasExplicitSignedOut = yield* Ref.get(explicitSignedOutRef);
-        // Never let startup disk observation override an explicit in-process SignedOut event.
-        if (!hasExplicitSignedOut) {
-          yield* Ref.set(hostSignedOutRef, !diskHasToken);
-        }
-        return {
-          signedIn: !(yield* Ref.get(hostSignedOutRef)) && diskHasToken,
-        };
-      }),
-    );
-
     for (const sandboxId of candidateIds) {
       const maybeCurrent = yield* repository
         .getById(sandboxId)
@@ -1643,7 +1627,15 @@ const make = Effect.gen(function* () {
             .pipe(Effect.orElseSucceed(() => Option.none()));
           if (Option.isNone(maybeLatest)) return null;
           const latest = maybeLatest.value;
-          const shouldCopy = hostAuthState.signedIn && !(yield* Ref.get(hostSignedOutRef));
+          const diskHasToken = yield* fs
+            .exists(defaultHostTokenPath)
+            .pipe(Effect.orElseSucceed(() => false));
+          const hasExplicitSignedOut = yield* Ref.get(explicitSignedOutRef);
+          // Re-check live refs and disk inside the lock so a concurrent SignedIn is never overwritten.
+          if (!hasExplicitSignedOut) {
+            yield* Ref.set(hostSignedOutRef, !diskHasToken);
+          }
+          const shouldCopy = !(yield* Ref.get(hostSignedOutRef)) && diskHasToken;
           let authSyncStatus = latest.authSyncStatus;
           let authSyncedAt = latest.authSyncedAt;
           if (shouldCopy) {

@@ -21,6 +21,7 @@ import {
   EnvironmentAuthorizationError,
   type AuthAccessStreamEvent,
   type AuthEnvironmentScope,
+  type AuthModelPolicy,
 } from "@t3tools/contracts/auth";
 import {
   CommandId,
@@ -395,6 +396,8 @@ import {
   assertSandboxFilesystemBrowseAllowed,
   filterProvidersForModelPolicy,
   makePolicyFilteredProvidersStream,
+  subscribeSessionPolicyChanges,
+  withSessionModelPolicy,
 } from "./auth/modelPolicyGuard.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
 import { isDirectRouteRequest, isTailscalePeerRequest } from "./auth/utils.ts";
@@ -2458,6 +2461,7 @@ export const layerServerConfigWsRpc = (options: {
         readonly catalogsPerCwd?: ReadonlySet<string>;
         readonly catalogDigests?: boolean;
         readonly directEndpoints?: Effect.Effect<ReadonlyArray<ServerDirectEndpoint>>;
+        readonly modelPolicy?: AuthModelPolicy | null;
       }) {
         const {
           keybindingsConfig,
@@ -2487,7 +2491,10 @@ export const layerServerConfigWsRpc = (options: {
           },
           { concurrency: "unbounded" },
         );
-        const currentModelPolicy = (yield* Ref.get(currentSessionRef)).modelPolicy ?? null;
+        const currentModelPolicy =
+          loadOptions.modelPolicy !== undefined
+            ? loadOptions.modelPolicy
+            : ((yield* Ref.get(currentSessionRef)).modelPolicy ?? null);
         const commandProviders = filterProvidersForModelPolicy(
           loadOptions.usageLimitsCommand
             ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
@@ -2807,7 +2814,12 @@ export const layerServerConfigWsRpc = (options: {
                     )
                   : Effect.succeed(new Set<string>());
               const catalogDigests = input.providerCatalogDigests === true;
-              // Buffer changes through discovery and the initial snapshot's send.
+              // Subscribe before reading sessionRef/snapshot so a concurrent policy update cannot be missed.
+              const policyQueue = yield* subscribeSessionPolicyChanges(
+                sessions.streamChanges,
+                currentSession.sessionId,
+              );
+              const initialPolicy = (yield* Ref.get(currentSessionRef)).modelPolicy ?? null;
               const keybindingsChanges = omitKeybindings
                 ? Stream.empty
                 : yield* keybindings.subscribeChanges;
@@ -2830,6 +2842,7 @@ export const layerServerConfigWsRpc = (options: {
                 catalogsPerCwd: yield* currentCatalogsPerCwd,
                 catalogDigests,
                 directEndpoints: directDiscovery.initial,
+                modelPolicy: initialPolicy,
               });
               const keybindingsUpdates = keybindingsChanges.pipe(
                 Stream.map((event) => ({
@@ -2841,7 +2854,6 @@ export const layerServerConfigWsRpc = (options: {
                   },
                 })),
               );
-              const initialPolicy = (yield* Ref.get(currentSessionRef)).modelPolicy ?? null;
               const rawProviderStatuses = Stream.zipLatestWith(
                 // Seed the changes-only stream so early source refreshes pair with current providers.
                 Stream.concat(
@@ -2867,8 +2879,7 @@ export const layerServerConfigWsRpc = (options: {
               const providerStatuses = (yield* makePolicyFilteredProvidersStream({
                 rawProviders: rawProviderStatuses,
                 initialPolicy,
-                sessionChanges: sessions.streamChanges,
-                sessionId: currentSession.sessionId,
+                policyQueue,
               })).pipe(
                 // Stripped before the de-dupe below, so snapshot-only changes send nothing.
                 Stream.mapEffect((commandProviders) =>
@@ -3456,6 +3467,20 @@ export const layerOrchestrationDispatchWsRpc = (options: {
               Ref.get(currentSessionRef).pipe(
                 Effect.flatMap((liveSession) => {
                   const policy = liveSession.modelPolicy ?? null;
+                  const isProjectionStoreThreadNotFound = Schema.is(
+                    ProjectionStoreThreadNotFoundError,
+                  );
+                  const isThreadNotFound = (error: unknown) =>
+                    error !== null &&
+                    typeof error === "object" &&
+                    "_tag" in error &&
+                    error._tag === "OrchestratorProjectionError" &&
+                    "cause" in error &&
+                    isProjectionStoreThreadNotFound(error.cause);
+                  const recoverThreadNotFound =
+                    <B>(fallback: B) =>
+                    <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A | B, E> =>
+                      effect.pipe(Effect.catchIf(isThreadNotFound, () => Effect.succeed(fallback)));
                   const enforcePolicy =
                     policy === null
                       ? Effect.void
@@ -3468,7 +3493,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                               getThreadModelSelection: (threadId) =>
                                 threadManagement.getThreadRecords(threadId, []).pipe(
                                   Effect.map((projection) => projection.thread.modelSelection),
-                                  Effect.orElseSucceed(() => undefined),
+                                  recoverThreadNotFound(undefined),
                                 ),
                               getRunModelSelection: (threadId, runId) =>
                                 threadManagement
@@ -3479,7 +3504,32 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                                         projection.runs.find((candidate) => candidate.id === runId)
                                           ?.modelSelection,
                                     ),
-                                    Effect.orElseSucceed(() => undefined),
+                                    recoverThreadNotFound(undefined),
+                                  ),
+                              getQueuedRunModelSelections: (threadId) =>
+                                threadManagement
+                                  .getThreadRecords(threadId, ["runs"], {
+                                    runStatuses: ["queued"],
+                                  })
+                                  .pipe(
+                                    Effect.map((projection) =>
+                                      projection.runs.map((run) => run.modelSelection),
+                                    ),
+                                    recoverThreadNotFound([] as const),
+                                  ),
+                              isMessageModeRuntimeRequest: (threadId, requestId) =>
+                                threadManagement
+                                  .getThreadRecords(threadId, ["runtimeRequests"], {
+                                    runtimeRequestStatuses: ["pending"],
+                                  })
+                                  .pipe(
+                                    Effect.map(
+                                      (projection) =>
+                                        projection.runtimeRequests.find(
+                                          (request) => request.id === requestId,
+                                        )?.responseCapability.type === "message",
+                                    ),
+                                    recoverThreadNotFound(false),
                                   ),
                             }),
                           ),
@@ -6667,16 +6717,32 @@ export const makeWsRoute = <E, R>(
         middleware,
       };
       const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
+        // Subscribe before re-reading so a policy update racing with handshake cannot be lost.
+        const policyQueue = yield* subscribeSessionPolicyChanges(
+          sessions.streamChanges,
+          session.sessionId,
+        );
+        const activeSessions = yield* sessions.listActive().pipe(
+          Effect.catchTags({
+            ActiveSessionsListError: (error) => failEnvironmentInternal("internal_error", error),
+          }),
+        );
+        const currentActiveSession = activeSessions.find(
+          (candidate) => candidate.sessionId === session.sessionId,
+        );
+        if (currentActiveSession !== undefined) {
+          yield* Ref.update(sessionRef, (previous) =>
+            withSessionModelPolicy(previous, currentActiveSession.modelPolicy ?? null),
+          );
+        }
+        for (const modelPolicy of yield* Queue.clear(policyQueue)) {
+          yield* Ref.update(sessionRef, (previous) =>
+            withSessionModelPolicy(previous, modelPolicy),
+          );
+        }
         yield* Effect.forkScoped(
-          Stream.runForEach(sessions.streamChanges, (change) =>
-            change.type === "sessionPolicyUpdated" && change.sessionId === session.sessionId
-              ? Ref.update(sessionRef, (previous) => {
-                  const { modelPolicy: _previousPolicy, ...rest } = previous;
-                  return change.modelPolicy === null
-                    ? rest
-                    : { ...rest, modelPolicy: change.modelPolicy };
-                })
-              : Effect.void,
+          Stream.runForEach(Stream.fromQueue(policyQueue), (modelPolicy) =>
+            Ref.update(sessionRef, (previous) => withSessionModelPolicy(previous, modelPolicy)),
           ),
           { startImmediately: true },
         );
