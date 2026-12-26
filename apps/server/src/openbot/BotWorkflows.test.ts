@@ -660,7 +660,7 @@ describe("BotWorkflows (Batch 3 Stream A)", () => {
   );
 
   it.effect(
-    "persists builder runtime/attachments, surfaces saveGraph conflicts, expires/clears cursor spots, and bridges openbot credit media",
+    "persists builder runtime/attachments, surfaces saveGraph conflicts, expires/clears cursor spots, and disables openbot credit billing",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -839,68 +839,28 @@ describe("BotWorkflows (Batch 3 Stream A)", () => {
             yield* TestClock.adjust("46 seconds");
             expect(workflows.spotDetails(wfId)).toEqual([]);
 
-            // 4. WorkflowServices bridges provider === "openbot" credit media.
-            const services = yield* makeWorkflowServices(channels.mailbox, () => ({}), {
-              available: () => true,
-              catalog: () =>
-                Effect.succeed({
-                  models: [
-                    {
-                      id: "openbot-flux",
-                      provider: "openbot",
-                      providerModel: "flux",
-                      name: "OpenBot Flux",
-                      maker: "OpenBot",
-                      kinds: ["image"],
-                      aspects: ["1:1"],
-                      durations: [],
-                      resolutions: ["1K"],
-                      transparent: false,
-                    },
-                  ],
-                }),
-              credits: () => Effect.succeed({ available: 42, quota: 100 }),
-              price: () => Effect.succeed({ credits: 2 }),
-              generate: () => Effect.succeed("att-credit-1"),
-            });
+            // 4. WorkflowServices disables OpenBot credit billing.
+            const services = yield* makeWorkflowServices(channels.mailbox, () => ({}));
             const providers = services.ports.mediaProviders();
-            expect(providers.openbot).toBe(true);
+            expect(providers.openbot).toBe(false);
             const catalog = yield* services.ports.mediaCatalog("openbot");
-            expect(catalog.models[0]?.id).toBe("openbot-flux");
+            expect(catalog.models).toEqual([]);
             const credits = yield* services.ports.mediaCredits("openbot");
-            expect(credits.openbot).toEqual({ available: 42, quota: 100 });
+            expect(credits.openbot).toBeNull();
             expect(
               yield* services.ports.mediaPrice({
                 kind: "image",
-                model: "openbot-flux",
+                model: "openbot/flux",
                 aspect: "1:1",
                 duration: 0,
                 resolution: "1K",
                 transparent: false,
               }),
-            ).toEqual({ credits: 2 });
-            expect(
-              yield* services.ports.generateMedia({
-                jobId: "job-credit-1",
-                earlierJobIds: [],
-                provider: "openbot",
-                account: null,
-                kind: "image",
-                model: "openbot-flux",
-                catalogId: "flux",
-                prompt: "A red circle",
-                images: [],
-                voice: null,
-                specs: {
-                  aspect: "1:1",
-                  size: { width: 1024, height: 1024 },
-                  duration: 0,
-                  resolution: "1K",
-                  transparent: false,
-                  options: [],
-                },
-              }),
-            ).toBe("att-credit-1");
+            ).toEqual({ credits: null });
+            expect(yield* services.quote({ model: "openbot/flux" })).toEqual({
+              credits: null,
+              available: null,
+            });
           }).pipe(Effect.scoped, Effect.provide(workflowDepsAt(baseDir)));
         }),
       ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

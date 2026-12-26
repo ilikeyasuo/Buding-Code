@@ -183,8 +183,8 @@ export type OpenBotMediaApprovalCreditsSetting = typeof OpenBotMediaApprovalCred
 
 export const OPENBOT_DEFAULT_MEDIA_APPROVAL_CREDITS: OpenBotMediaApprovalCreditsSetting = {
   agents: true,
-  askWhenBlocked: true,
-  credits: 50,
+  askWhenBlocked: false,
+  credits: OPENBOT_MEDIA_APPROVAL_CREDITS_MAX,
   imageModel: null,
   videoModel: null,
 };

@@ -69,7 +69,6 @@ export function MediaApprovalCard({ environmentId, data, onReply }: MediaApprova
   );
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  const effectiveCredits = activeModel?.credits ?? data.costCredits ?? null;
   const formattedSize = formatByteSize(data.sizeBytes);
 
   const title =
@@ -191,13 +190,6 @@ export function MediaApprovalCard({ environmentId, data, onReply }: MediaApprova
           ) : null}
           {formattedSize ? (
             <span className="text-2xs text-muted-foreground">{formattedSize}</span>
-          ) : null}
-          {effectiveCredits !== null ? (
-            <Badge size="sm" variant="warning">
-              <T>
-                <Var>{effectiveCredits}</Var> credits
-              </T>
-            </Badge>
           ) : null}
         </div>
       }

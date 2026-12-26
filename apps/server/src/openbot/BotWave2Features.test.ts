@@ -291,26 +291,22 @@ describe("BotGoogleApps", () => {
         expect(deniedWrite.allowed).toBe(false);
         expect(deniedWrite.refusalMessage).toContain("write permission");
 
-        // Enforce monthly limit & return stopCard metadata
+        // Monthly Google Apps calls are unlimited (OpenBot credit billing disabled); setLimit stays unlimited.
         yield* gapp.action({ _tag: "setLimit", limitCredits: 0 });
         yield* gapp.action({ _tag: "setDailyLimit", dailyLimit: 10_000 });
-        const exceeded = yield* gapp.take({
+        const unlimited = yield* gapp.take({
           app: "gmail",
-          calls: GOOGLE_APPS_FREE_CALLS + 1,
+          calls: 10_000,
         });
-        expect(exceeded.allowed).toBe(false);
-        expect(exceeded.stopCard).not.toBeNull();
-        expect(exceeded.stopCard?.stop).toBe("limit");
-        expect(exceeded.stopCard?.app).toBe("gmail");
-
-        // Raising limit clears stopped state
-        const raised = yield* gapp.action({ _tag: "setLimit", limitCredits: 100 });
-        expect(raised.snapshot.usage.stopped).toBeNull();
+        expect(unlimited.allowed).toBe(true);
+        expect(unlimited.stopCard).toBeNull();
+        expect(gapp.usage().limitCredits).toBeNull();
+        expect(gapp.usage().paidCredits).toBe(0);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
-    "exempts docs/sheets/slides from monthly 5k cap, uses Pacific 500 daily rollover, refunds 429 & recomputes paidCredits, refreshes expired gmail tokens, merges connectToken apps, and enforces Gmail draft preview + TOCTOU",
+    "keeps gmail/calendar/drive monthly calls unlimited, uses Pacific 500 daily rollover for docs/sheets/slides, refunds 429, refreshes expired gmail tokens, merges connectToken apps, and enforces Gmail draft preview + TOCTOU",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -470,10 +466,9 @@ describe("BotGoogleApps", () => {
         expect(tokens).toHaveLength(1);
         expect(tokens[0]?.token).toBe("ya29.refreshed-token");
 
-        // HTTP 429 refunds quota AND recomputes paidCredits!
+        // HTTP 429 refunds call count and keeps paidCredits at 0.
         yield* gapp.action({ _tag: "resetUsage" });
-        yield* gapp.action({ _tag: "setLimit", limitCredits: 100 });
-        yield* gapp.take({ app: "gmail", calls: GOOGLE_APPS_FREE_CALLS });
+        yield* gapp.take({ app: "gmail", calls: 5_000 });
         apiBehavior = "429";
         const rateLimited = yield* gapp.googleApiRequest({
           app: "gmail",
@@ -481,7 +476,7 @@ describe("BotGoogleApps", () => {
           calls: 10,
         });
         expect(rateLimited.ok).toBe(false);
-        expect(gapp.usage().calls.gmail).toBe(GOOGLE_APPS_FREE_CALLS);
+        expect(gapp.usage().calls.gmail).toBe(5_000);
         expect(gapp.usage().paidCredits).toBe(0);
 
         // 403 insufficient_scope surfaces insufficientScope: true.

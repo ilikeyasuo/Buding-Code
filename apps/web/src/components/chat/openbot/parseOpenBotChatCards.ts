@@ -20,7 +20,7 @@ import {
   COMPARISON_YES_MARK,
   type OpenBotComparisonTableCardData,
 } from "./ComparisonTable";
-import type { OpenBotCreditsHoldCardData } from "./CreditsHoldCard";
+import type { OpenBotCreditsHoldCardData } from "@t3tools/shared/openbotChatCards";
 import type { OpenBotFeedbackSentCardData } from "./FeedbackSentCard";
 import type { OpenBotHealthRequestCardData } from "./HealthRequestCard";
 import type { OpenBotInlineMediaCardData } from "./InlineMediaCards";

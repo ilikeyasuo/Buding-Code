@@ -9,9 +9,6 @@ import {
   type WorkflowMediaModel,
   workflowCatalogMediaModel,
   workflowCatalogSource,
-  workflowMediaKind,
-  workflowMediaModel,
-  workflowMediaSpecs,
 } from "@t3tools/openbot-vendor/workflow";
 import type { McpMediaDependencies, McpMediaSignIn } from "@t3tools/openbot-vendor/workflow-media";
 import * as Effect from "effect/Effect";
@@ -62,27 +59,9 @@ function accounts(servers: McpServers, oauth: OAuth) {
   return result;
 }
 
-export interface WorkflowCreditMediaBridge {
-  readonly available: () => boolean;
-  readonly catalog?: () => Effect.Effect<
-    Effect.Success<ReturnType<NonNullable<WorkflowsDependencies["mediaCatalog"]>>>
-  >;
-  readonly credits?: () => Effect.Effect<{
-    readonly available: number | null;
-    readonly quota?: number | null;
-  } | null>;
-  readonly price?: (
-    request: Parameters<NonNullable<WorkflowsDependencies["mediaPrice"]>>[0],
-  ) => Effect.Effect<{ readonly credits: number | null }>;
-  readonly generate?: (
-    request: Parameters<NonNullable<WorkflowsDependencies["generateMedia"]>>[0],
-  ) => Effect.Effect<string, { readonly message: string }>;
-}
-
 export const makeWorkflowServices = Effect.fn("OpenBot.workflowServices")(function* (
   mailbox: MailboxStore,
   servers: () => McpServers,
-  creditMedia?: WorkflowCreditMediaBridge,
 ) {
   const oauth = yield* McpClientOAuth;
   const native = yield* makeWorkflowMedia(mailbox);
@@ -104,37 +83,22 @@ export const makeWorkflowServices = Effect.fn("OpenBot.workflowServices")(functi
       accounts,
       sunra: accounts.some((a) => a.provider == "sunra"),
       higgsfield: accounts.some((a) => a.provider == "higgsfield"),
-      openbot: creditMedia?.available() === true,
+      openbot: false,
     };
   };
   const mediaCatalog: NonNullable<WorkflowsDependencies["mediaCatalog"]> = Effect.fn(
     "OpenBot.mediaCatalog",
   )(function* (only) {
-    if (only == "openbot") {
-      if (!creditMedia?.available() || !creditMedia.catalog) return { models: [] };
-      return yield* creditMedia.catalog().pipe(Effect.orElseSucceed(() => ({ models: [] })));
-    }
-    const external = current().length
+    if (only == "openbot") return { models: [] };
+    return current().length
       ? yield* load.pipe(Effect.flatMap(({ cache }) => cache.catalog(only)))
       : { models: [] };
-    if (only || !creditMedia?.available() || !creditMedia.catalog) return external;
-    const credit = yield* creditMedia.catalog().pipe(Effect.orElseSucceed(() => ({ models: [] })));
-    return {
-      models: [...external.models, ...credit.models],
-      ...("unavailable" in credit && credit.unavailable ? { unavailable: credit.unavailable } : {}),
-    };
   });
   const mediaPrice: NonNullable<WorkflowsDependencies["mediaPrice"]> = Effect.fn(
     "OpenBot.mediaPrice",
   )(function* (request) {
     const source = workflowCatalogSource(request.model);
-    if (!source) return { credits: null };
-    if (source === "openbot") {
-      if (!creditMedia?.available() || !creditMedia.price) return { credits: null };
-      return yield* creditMedia
-        .price(request)
-        .pipe(Effect.orElseSucceed(() => ({ credits: null })));
-    }
+    if (!source || source === "openbot") return { credits: null };
     const { cache } = yield* load;
     return yield* cache.price(request);
   });
@@ -148,20 +112,12 @@ export const makeWorkflowServices = Effect.fn("OpenBot.workflowServices")(functi
   const mediaCredits: NonNullable<WorkflowsDependencies["mediaCredits"]> = Effect.fn(
     "OpenBot.mediaCredits",
   )(function* (only) {
-    const openbotBalance =
-      (!only || only === "openbot") && creditMedia?.available() && creditMedia.credits
-        ? yield* creditMedia.credits().pipe(Effect.orElseSucceed(() => null))
-        : null;
-    const openbotCredit =
-      openbotBalance && openbotBalance.available !== null
-        ? { available: openbotBalance.available, quota: openbotBalance.quota ?? null }
-        : null;
     if (only === "openbot") {
       return {
         accounts: null,
         sunra: null,
         higgsfield: null,
-        openbot: openbotCredit,
+        openbot: null,
       };
     }
     const visible = only
@@ -186,7 +142,7 @@ export const makeWorkflowServices = Effect.fn("OpenBot.workflowServices")(functi
       accounts: only ? null : accounts,
       sunra: accounts.find((a) => a.provider == "sunra")?.credits ?? null,
       higgsfield: accounts.find((a) => a.provider == "higgsfield")?.credits ?? null,
-      openbot: openbotCredit,
+      openbot: null,
     };
   });
 
@@ -196,10 +152,9 @@ export const makeWorkflowServices = Effect.fn("OpenBot.workflowServices")(functi
     const { provider, account, model, kind, catalogId } = request;
     if (provider == "codex" || provider == "grok") return yield* native.generateMedia(request);
     if (provider == "openbot") {
-      if (creditMedia?.available() && creditMedia.generate) {
-        return yield* creditMedia.generate(request);
-      }
-      return yield* Effect.fail({ message: "OpenBot credits require an OpenBot account." });
+      return yield* Effect.fail({
+        message: "OpenBot credit billing is disabled; choose a local or connected media provider.",
+      });
     }
     const auth = signIn(provider, account);
     if (!auth)
@@ -233,42 +188,7 @@ export const makeWorkflowServices = Effect.fn("OpenBot.workflowServices")(functi
     }
     return [...choices.values()];
   });
-  const quote = Effect.fn("OpenBot.workflowQuote")(function* (fields: WorkflowFields) {
-    const none = { credits: null, available: null };
-    if (typeof fields.model != "string") return none;
-    const provider = workflowCatalogSource(fields.model);
-    if (!provider) return none;
-    if (provider === "openbot") {
-      if (!creditMedia?.available()) return none;
-      const model = workflowMediaModel(fields, yield* models("openbot"));
-      if (!model) return none;
-      const kind = workflowMediaKind(fields);
-      const specs = workflowMediaSpecs(fields, kind, model);
-      const [price, credits] = yield* Effect.all(
-        [
-          mediaPrice({ ...specs, model: model.id, kind }),
-          creditMedia.credits
-            ? creditMedia.credits().pipe(Effect.orElseSucceed(() => null))
-            : Effect.succeed(null),
-        ],
-        { concurrency: 2 },
-      );
-      return { credits: price.credits, available: credits?.available ?? null };
-    }
-    const account = current().find(
-      (a) => a.provider == provider && (!fields.account || a.id == fields.account),
-    );
-    if (!account) return none;
-    const model = workflowMediaModel(fields, yield* models(provider));
-    if (!model) return none;
-    const kind = workflowMediaKind(fields);
-    const specs = workflowMediaSpecs(fields, kind, model);
-    const [price, credits] = yield* Effect.all(
-      [mediaPrice({ ...specs, model: model.id, kind }), balance(account)],
-      { concurrency: 2 },
-    );
-    return { credits: price.credits, available: credits?.available ?? null };
-  });
+  const quote = (_fields: WorkflowFields) => Effect.succeed({ credits: null, available: null });
   return {
     ports: {
       mediaProviders,

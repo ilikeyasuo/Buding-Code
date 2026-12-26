@@ -1,5 +1,9 @@
 const { withSettingsGradle } = require("expo/config-plugins");
-const { mergeContents } = require("@expo/config-plugins/build/utils/generateCode");
+const { mergeContents } = require(
+  require.resolve("@expo/config-plugins/build/utils/generateCode", {
+    paths: [require.resolve("expo/config-plugins")],
+  }),
+);
 
 const WEAR_MODULE = [
   "include ':wear'",

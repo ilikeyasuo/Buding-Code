@@ -10,7 +10,7 @@ import { useNavigate } from "@tanstack/react-router";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { T, useGT } from "gt-react";
-import { ChevronRightIcon, CoinsIcon, SettingsIcon } from "lucide-react";
+import { ChevronRightIcon, SettingsIcon } from "lucide-react";
 import { Fragment } from "react";
 
 import { useEnvironments } from "../../../state/environments";
@@ -57,7 +57,6 @@ interface ResolvedSettingTarget {
   readonly route?: string;
   readonly modal?: OpenBotWorkspaceModal;
   readonly isAgentSetting?: boolean;
-  readonly isCreditsExplainer?: boolean;
 }
 
 /** Exact Web route & DOM anchor targets for every OpenBotSettingLinkId (closes contract anchor gaps). */
@@ -78,7 +77,7 @@ const SETTING_LINK_WEB_ROUTES: Readonly<Partial<Record<OpenBotSettingLinkId, str
   "app.launch-at-login": "/settings/general#desktop",
   "app.restore-workspace": "/settings/general#openbot-restore-last-workspace",
   "computer-use.permissions": "/settings/remote-control#mac-automation-permissions",
-  "credits.explainer": "/usage#credits-billing",
+  "credits.explainer": "/usage",
   "agent.access": "/settings/platform#server-rbac-access",
   "agent.busy-message": "/settings/platform#server-agent-defaults",
   "agent.notification-level": "/settings/general#bot-notifications",
@@ -108,7 +107,7 @@ function sectionLabelForRoute(route: string, gt: ReturnType<typeof useGT>): stri
   const pathname = route.split("#")[0] ?? route;
   switch (pathname) {
     case "/usage":
-      return gt`Credits & usage`;
+      return gt`Usage`;
     case "/settings/appearance":
       return gt`Appearance`;
     case "/settings/chat":
@@ -234,7 +233,7 @@ function canonicalTitleForSettingId(
     case "updates.auto-install":
       return gt`Automatic updates`;
     case "credits.explainer":
-      return gt`Credits & usage`;
+      return gt`Usage`;
     case "agent.model":
       return gt`Model`;
     case "agent.backup-models":
@@ -287,10 +286,9 @@ function resolveSettingTarget(
 
   if (normalized === "credits.explainer") {
     return {
-      title: gt`Credits & usage`,
-      path: [gt`Usage`, gt`Credits`],
-      route: "/usage#credits-billing",
-      isCreditsExplainer: true,
+      title: gt`Usage`,
+      path: [gt`Usage`],
+      route: "/usage",
     };
   }
 
@@ -674,13 +672,7 @@ export function SettingLinkChatCard({
 
   return (
     <OpenBotChatCard
-      icon={
-        resolved.isCreditsExplainer ? (
-          <CoinsIcon className="size-4" />
-        ) : (
-          <SettingsIcon className="size-4" />
-        )
-      }
+      icon={<SettingsIcon className="size-4" />}
       title={title}
       subtitle={
         <span className="flex flex-wrap items-center gap-0.5">

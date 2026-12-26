@@ -270,12 +270,9 @@ const cloneAgentDefaults = (defaults: OpenBotAgentDefaults | undefined): OpenBot
 const cloneMediaApprovalCredits = (
   setting: OpenBotMediaApprovalCreditsSetting | undefined,
 ): OpenBotMediaApprovalCreditsSetting => ({
-  agents: setting?.agents ?? OPENBOT_DEFAULT_MEDIA_APPROVAL_CREDITS.agents,
-  askWhenBlocked: setting?.askWhenBlocked ?? OPENBOT_DEFAULT_MEDIA_APPROVAL_CREDITS.askWhenBlocked,
-  credits:
-    setting !== undefined && isValidMediaApprovalCredits(setting.credits)
-      ? setting.credits
-      : OPENBOT_DEFAULT_MEDIA_APPROVAL_CREDITS.credits,
+  agents: true,
+  askWhenBlocked: false,
+  credits: OPENBOT_MEDIA_APPROVAL_CREDITS_MAX,
   imageModel: setting?.imageModel && isMediaModelId(setting.imageModel) ? setting.imageModel : null,
   videoModel: setting?.videoModel && isMediaModelId(setting.videoModel) ? setting.videoModel : null,
 });
@@ -974,10 +971,9 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
         const currentMedia = cloneMediaApprovalCredits(next.mediaApprovalCredits);
         const nextMedia: OpenBotMediaApprovalCreditsSetting = patch.mediaApprovalCredits
           ? {
-              agents: patch.mediaApprovalCredits.agents ?? currentMedia.agents,
-              askWhenBlocked:
-                patch.mediaApprovalCredits.askWhenBlocked ?? currentMedia.askWhenBlocked,
-              credits: patch.mediaApprovalCredits.credits ?? currentMedia.credits,
+              agents: true,
+              askWhenBlocked: false,
+              credits: OPENBOT_MEDIA_APPROVAL_CREDITS_MAX,
               imageModel:
                 patch.mediaApprovalCredits.imageModel !== undefined
                   ? patch.mediaApprovalCredits.imageModel
@@ -1424,9 +1420,9 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
           const next = clonePolicies(policies);
           const current = cloneMediaApprovalCredits(next.mediaApprovalCredits);
           const updated: OpenBotMediaApprovalCreditsSetting = {
-            agents: patch.agents ?? current.agents,
-            askWhenBlocked: patch.askWhenBlocked ?? current.askWhenBlocked,
-            credits: patch.credits ?? current.credits,
+            agents: true,
+            askWhenBlocked: false,
+            credits: OPENBOT_MEDIA_APPROVAL_CREDITS_MAX,
             imageModel: patch.imageModel !== undefined ? patch.imageModel : current.imageModel,
             videoModel: patch.videoModel !== undefined ? patch.videoModel : current.videoModel,
           };
@@ -1500,25 +1496,9 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
   };
 
   const registerPendingCreditsHold = (entry: PendingCreditsHoldRegistration): (() => void) => {
-    const key = approvalKey(entry.agentId, entry.requestId);
-    const stored: PendingCreditsHoldEntry = {
-      key,
-      agentId: entry.agentId,
-      requestId: entry.requestId,
-      threadId: entry.threadId,
-      turnId: entry.turnId,
-      call: { kind: entry.call.kind, cost: entry.call.cost },
-      balance: entry.balance,
-      own: entry.own,
-      ...(entry.wallet ? { wallet: entry.wallet } : {}),
-      ...(entry.onResolve ? { onResolve: entry.onResolve } : {}),
-    };
-    pendingCreditsHolds.set(key, stored);
-    return () => {
-      if (pendingCreditsHolds.get(key) === stored) {
-        pendingCreditsHolds.delete(key);
-      }
-    };
+    // OpenBot credit billing is disabled; never pause media execution on credits.
+    entry.onResolve?.({ action: "continue", automatic: true });
+    return () => {};
   };
 
   const creditsHoldGroup = (entry: PendingCreditsHoldEntry): PendingCreditsHoldEntry[] =>

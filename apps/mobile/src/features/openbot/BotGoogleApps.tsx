@@ -80,7 +80,6 @@ export function BotGoogleAppsPanel({
   const [tokenRefresh, setTokenRefresh] = useState("");
 
   const [dailyLimitDraft, setDailyLimitDraft] = useState("");
-  const [creditLimitDraft, setCreditLimitDraft] = useState("");
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
 
   if (AsyncResult.isFailure(snapshotResult)) {
@@ -229,18 +228,13 @@ export function BotGoogleAppsPanel({
           </Text>
           <Text className="text-xs text-foreground-muted">
             {m(
-              msg`Month (${{ month: usage.month }}): ${{ total: totalMonthlyCalls }} calls (${{ free: usage.freeCalls }} free · ${{ paid: usage.paidCredits }} credits)`,
+              msg`Month (${{ month: usage.month }}): ${{ total: totalMonthlyCalls }} calls (Unlimited)`,
             )}
           </Text>
           <Text className="text-xs text-foreground-muted">
             {m(
               msg`Gmail ${{ gmail: usage.calls.gmail }} · Calendar ${{ calendar: usage.calls.calendar }} · Drive ${{ drive: usage.calls.drive }} · Docs ${{ docs: usage.calls.docs }} · Sheets ${{ sheets: usage.calls.sheets }} · Slides ${{ slides: usage.calls.slides }}`,
             )}
-          </Text>
-          <Text className="text-xs text-foreground-muted">
-            {usage.limitCredits === null
-              ? m(msg("Monthly credit limit: Unlimited"))
-              : m(msg`Monthly credit limit: ${{ limit: usage.limitCredits }}`)}
           </Text>
 
           {canManage ? (
@@ -264,32 +258,6 @@ export function BotGoogleAppsPanel({
                     if (dailyLimit === null) return;
                     void exec({ _tag: "setDailyLimit", dailyLimit }).then((ok) => {
                       if (ok) setDailyLimitDraft("");
-                    });
-                  }}
-                />
-              </View>
-              <View className="flex-row items-center gap-2">
-                <TextInput
-                  value={creditLimitDraft}
-                  onChangeText={setCreditLimitDraft}
-                  keyboardType="number-pad"
-                  editable={!busy}
-                  placeholder={m(msg("Monthly credit limit (blank = unlimited)"))}
-                  className="min-h-10 flex-1 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-xs text-foreground"
-                />
-                <Button
-                  size="compact"
-                  tone="secondary"
-                  disabled={busy}
-                  label={m(msg("Set cap"))}
-                  onPress={() => {
-                    const limitCredits =
-                      creditLimitDraft.trim().length === 0
-                        ? null
-                        : parseIntInRange(creditLimitDraft, 0, 100_000);
-                    if (creditLimitDraft.trim().length > 0 && limitCredits === null) return;
-                    void exec({ _tag: "setLimit", limitCredits }).then((ok) => {
-                      if (ok) setCreditLimitDraft("");
                     });
                   }}
                 />

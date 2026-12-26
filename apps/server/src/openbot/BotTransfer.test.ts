@@ -1673,7 +1673,7 @@ describe("OpenBot Full Instance Transfer", () => {
           expect(dstState.policies.timezone).toBe("Europe/Berlin");
           expect(dstState.policies.notificationDefaults.mode).toBe("mentions");
           expect(dstState.policies.browsingMemoryEnabled).toBe(false);
-          expect(dstState.googleLimit).toBe(42);
+          expect(dstState.googleLimit).toBeNull();
           expect(dstState.curSettings.idleCompaction).toBe("beforeCacheExpires");
           expect(dstState.curSettings.backgroundCompactionEnabled).toBe(true);
           expect(dstState.curSettings.promptSuggestionsEnabled).toBe(true);

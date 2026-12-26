@@ -10,7 +10,6 @@ import {
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ChevronDownIcon,
-  CoinsIcon,
   FilmIcon,
   ImageIcon,
   Maximize2Icon,
@@ -42,7 +41,6 @@ export interface WorkflowMediaTake {
 }
 
 type WorkflowModelsResult = Extract<OpenBotWorkflowResult, { _tag: "models" }>;
-type WorkflowQuoteResult = Extract<OpenBotWorkflowResult, { _tag: "quote" }>;
 
 const DEFAULT_ASPECTS = ["1:1", "16:9", "9:16", "4:3", "3:4", "4:5", "5:4", "21:9"] as const;
 const DEFAULT_VIDEO_DURATIONS = [4, 5, 8, 10] as const;
@@ -265,11 +263,6 @@ export function WorkflowMediaComposer({
   });
   const [localModels, setLocalModels] = useState<WorkflowModelsResult | undefined>(undefined);
   const [loadingModels, setLoadingModels] = useState(false);
-  const [quote, setQuote] = useState<{
-    readonly fieldsKey: string;
-    readonly result: WorkflowQuoteResult;
-  } | null>(null);
-  const [loadingQuote, setLoadingQuote] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
@@ -296,8 +289,6 @@ export function WorkflowMediaComposer({
   const parsedOptions = parseOptionsJson(node.fields.options);
   const modeValue = parsedOptions.mode ?? "auto";
   const voiceValue = parsedOptions.voice ?? "auto";
-  const fieldsKey = JSON.stringify(node.fields);
-  const activeQuote = quote?.fieldsKey === fieldsKey ? quote.result : null;
 
   const referenceInputs = collectReferenceInputs(node, graph, takesByNode, messages);
   const refUrls = useAssetUrls(
@@ -340,16 +331,6 @@ export function WorkflowMediaComposer({
     if (result?._tag === "models") {
       setLocalModels(result);
       onModelsLoaded?.(result);
-    }
-  };
-
-  const handleEstimateCost = async () => {
-    if (loadingQuote || !selectedModelId) return;
-    setLoadingQuote(true);
-    const result = await runWorkflowAction({ _tag: "quote", fields: node.fields });
-    setLoadingQuote(false);
-    if (result?._tag === "quote") {
-      setQuote({ fieldsKey, result });
     }
   };
 
@@ -491,17 +472,6 @@ export function WorkflowMediaComposer({
             </Badge>
           ) : null}
         </div>
-        {activeQuote ? (
-          <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-            {activeQuote.credits != null ? (
-              <T>
-                <Var>{activeQuote.credits}</Var> credits
-              </T>
-            ) : (
-              <T>Credits unavailable</T>
-            )}
-          </span>
-        ) : null}
       </div>
 
       {referenceInputs.length > 0 ? (
@@ -852,19 +822,6 @@ export function WorkflowMediaComposer({
             </div>
           </PopoverPopup>
         </Popover>
-
-        {selectedModelId ? (
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            disabled={locked || loadingQuote}
-            aria-label={gt`Estimate cost`}
-            onClick={() => void handleEstimateCost()}
-          >
-            <CoinsIcon className="size-3.5" aria-hidden />
-          </Button>
-        ) : null}
 
         {onRunStep ? (
           <Button

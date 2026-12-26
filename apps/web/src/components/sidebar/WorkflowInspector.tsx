@@ -308,10 +308,6 @@ export function WorkflowInspector({
   const [rotated, setRotated] = useState<{ secret: string; urlToken?: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [models, setModels] = useState<Extract<OpenBotWorkflowResult, { _tag: "models" }>>();
-  const [estimate, setEstimate] = useState<{
-    fields: WorkflowNode["fields"];
-    quote: Extract<OpenBotWorkflowResult, { _tag: "quote" }>;
-  }>();
   const [githubCatalog, setGithubCatalog] = useState<Extract<
     OpenBotWorkflowResult,
     { _tag: "githubCatalog" }
@@ -477,16 +473,9 @@ export function WorkflowInspector({
     if (ok) setCopiedKey(key);
   }
   async function loadModels() {
-    setEstimate(undefined);
     const result = await act({ _tag: "models", media: node.kind == "image" });
     if (result?._tag == "models") setModels(result);
   }
-  async function quote() {
-    const result = await act({ _tag: "quote", fields: node.fields });
-    if (result?._tag == "quote") setEstimate({ fields: node.fields, quote: result });
-  }
-  const credits = (value: number | null) =>
-    value == null ? gt`Unavailable` : value.toLocaleString();
   const showModels =
     node.kind == "llm" || node.kind == "image" || (node.kind == "condition" && !node.fields.check);
   const links = graph.edges.filter((e) => e.from == node.id || e.to == node.id);
@@ -676,18 +665,6 @@ export function WorkflowInspector({
             <Button size="xs" variant="outline" onClick={() => void loadModels()}>
               <T>Load models</T>
             </Button>
-            {node.kind == "image" && node.fields.model ? (
-              <Button size="xs" variant="outline" onClick={() => void quote()}>
-                <T>Estimate cost</T>
-              </Button>
-            ) : null}
-            {estimate?.fields == node.fields ? (
-              <div className="w-full text-xs text-muted-foreground">
-                <T>Credits</T> · {credits(estimate.quote.credits)}
-                <br />
-                <T>Available credits</T> · {credits(estimate.quote.available)}
-              </div>
-            ) : null}
           </div>
         ) : null}
         {fields.map((f) => {

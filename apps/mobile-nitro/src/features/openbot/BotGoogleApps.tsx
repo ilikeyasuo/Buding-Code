@@ -80,7 +80,6 @@ export function BotGoogleAppsPanel({
   const [tokenRefresh, setTokenRefresh] = useState("");
 
   const [dailyLimitDraft, setDailyLimitDraft] = useState("");
-  const [creditLimitDraft, setCreditLimitDraft] = useState("");
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
 
   if (AsyncResult.isFailure(snapshotResult)) {
@@ -250,18 +249,13 @@ export function BotGoogleAppsPanel({
             </Text>
             <Text color={theme.secondary} fontSize={12}>
               {m(
-                msg`Month (${{ month: usage.month }}): ${{ total: totalMonthlyCalls }} calls (${{ free: usage.freeCalls }} free · ${{ paid: usage.paidCredits }} credits)`,
+                msg`Month (${{ month: usage.month }}): ${{ total: totalMonthlyCalls }} calls (Unlimited)`,
               )}
             </Text>
             <Text color={theme.secondary} fontSize={12} numberOfLines={0}>
               {OPENBOT_GOOGLE_APPS.map((app) => `${m(APP_LABELS[app])} ${usage.calls[app]}`).join(
                 " · ",
               )}
-            </Text>
-            <Text color={theme.secondary} fontSize={12}>
-              {usage.limitCredits === null
-                ? m(msg("Monthly credit limit: Unlimited"))
-                : m(msg`Monthly credit limit: ${{ limit: usage.limitCredits }}`)}
             </Text>
           </View>
 
@@ -297,45 +291,6 @@ export function BotGoogleAppsPanel({
                     void exec({ _tag: "setDailyLimit", dailyLimit }).then((ok) => {
                       if (ok) {
                         setDailyLimitDraft("");
-                        setInputRev((rev) => rev + 1);
-                      }
-                    });
-                  }}
-                />
-              </View>
-              <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <View
-                  layout={{
-                    flex: 1,
-                    paddingLeft: 10,
-                    paddingRight: 10,
-                    paddingTop: 4,
-                    paddingBottom: 4,
-                  }}
-                  style={{ background: theme.screen, cornerRadius: 8 }}
-                >
-                  <TextInput
-                    key={`ga-cap-${inputRev}`}
-                    defaultValue={creditLimitDraft}
-                    placeholder={m(msg("Monthly credit limit (blank = unlimited)"))}
-                    onTextChanged={(e) => setCreditLimitDraft(e.text)}
-                    layout={{ minHeight: 28 }}
-                  />
-                </View>
-                <Button
-                  compact
-                  tone="secondary"
-                  disabled={busy}
-                  label={m(msg("Set cap"))}
-                  onPress={() => {
-                    const limitCredits =
-                      creditLimitDraft.trim().length === 0
-                        ? null
-                        : parseIntInRange(creditLimitDraft, 0, 100_000);
-                    if (creditLimitDraft.trim().length > 0 && limitCredits === null) return;
-                    void exec({ _tag: "setLimit", limitCredits }).then((ok) => {
-                      if (ok) {
-                        setCreditLimitDraft("");
                         setInputRev((rev) => rev + 1);
                       }
                     });

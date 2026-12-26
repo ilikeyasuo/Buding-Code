@@ -1827,9 +1827,7 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Google Apps"),
     to: "/settings/channels",
     targetId: "google-apps",
-    searchTerms: [
-      msg("google apps gmail calendar drive oauth allowance credits limits permissions connector"),
-    ],
+    searchTerms: [msg("google apps gmail calendar drive oauth daily limits permissions connector")],
   },
   {
     id: "mobile-bridge",

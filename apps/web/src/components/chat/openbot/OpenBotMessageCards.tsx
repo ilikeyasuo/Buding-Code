@@ -20,7 +20,6 @@ import { BrowserSecretCard, type BrowserSecretDecisionPayload } from "./BrowserS
 import { ChatChartView } from "./ChatChartView";
 import { ChatVisualReply } from "./ChatVisualReply";
 import { ComparisonTable } from "./ComparisonTable";
-import { CreditsHoldCard } from "./CreditsHoldCard";
 import { DashboardPageChatCard } from "./DashboardPageChatCard";
 import { FeedbackSentCard, type WithdrawFeedbackStatus } from "./FeedbackSentCard";
 import { GoogleAppsStopChatCard } from "./GoogleAppsStopChatCard";
@@ -636,7 +635,7 @@ export function OpenBotMessageCards({
               />
             );
           case "credits-hold":
-            return <CreditsHoldCard key={key} cardKey={key} data={card} onReply={onReply} />;
+            return null;
           case "browser-secret":
             return (
               <BrowserSecretCard

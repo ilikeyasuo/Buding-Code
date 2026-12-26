@@ -4,7 +4,6 @@ import { OpenBotChannelError } from "@t3tools/contracts/openbotChannels";
 import {
   OPENBOT_GOOGLE_APPS,
   type OpenBotGoogleApp,
-  type OpenBotGoogleAppCalls,
   type OpenBotGoogleAppPermission,
   type OpenBotGoogleAppsAccount,
   type OpenBotGoogleAppsAction,
@@ -35,11 +34,9 @@ export const DEFAULT_GOOGLE_CLIENT_ID =
   "377728991172-kkk4955ok8li6dbav7al3pdu3cs55nft.apps.googleusercontent.com";
 const GOOGLE_CLIENT_ID_PATTERN = /^[0-9]{1,30}-[a-z0-9]{1,64}\.apps\.googleusercontent\.com$/u;
 const GOOGLE_OAUTH_TOKEN_PATH = "/v1/google/oauth/token";
-export const GOOGLE_APPS_FREE_CALLS = 5_000;
-const GOOGLE_APPS_CALLS_PER_CREDIT = 50;
+export const GOOGLE_APPS_FREE_CALLS = 0;
+const GOOGLE_APPS_CALLS_PER_CREDIT = 0;
 export const GOOGLE_APPS_SEARCH_CALLS = 10;
-const GOOGLE_APPS_DEFAULT_LIMIT = 5_000;
-const GOOGLE_APPS_LIMIT_MAX = 100_000;
 const GOOGLE_APPS_DEFAULT_DAILY_LIMIT = 500;
 const GMAIL_API_URL = "https://gmail.googleapis.com/gmail/v1/users/me";
 const GMAIL_REQUEST_TIMEOUT_MS = 20_000;
@@ -343,12 +340,6 @@ function googleAppsMonthEndMs(month: string): number {
   return Date.UTC(year ?? 1970, monthNumber ?? 1, 1);
 }
 
-const monthlyBilledCallTotal = (calls: OpenBotGoogleAppCalls): number =>
-  calls.gmail + calls.calendar + calls.drive;
-
-const allowanceFor = (paidCredits: number): number =>
-  GOOGLE_APPS_FREE_CALLS + paidCredits * GOOGLE_APPS_CALLS_PER_CREDIT;
-
 const gmailHtmlToText = (html: string): string =>
   html
     .replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/giu, "")
@@ -460,7 +451,7 @@ const defaultFile = (nowMs: number): StoredGoogleAppsFile => ({
     month: monthKey(nowMs),
     calls: emptyCalls(),
     paidCredits: 0,
-    limitCredits: GOOGLE_APPS_DEFAULT_LIMIT,
+    limitCredits: null,
     stopped: null,
     dailyDay: dayKey(nowMs),
     dailyUsed: 0,
@@ -586,19 +577,9 @@ const parseStoredFile = (raw: string, nowMs: number): StoredGoogleAppsFile => {
     usage: {
       month: typeof usage.month === "string" ? usage.month : fallback.usage.month,
       calls,
-      paidCredits:
-        typeof usage.paidCredits === "number" && usage.paidCredits >= 0
-          ? Math.floor(usage.paidCredits)
-          : 0,
-      limitCredits:
-        usage.limitCredits === null
-          ? null
-          : typeof usage.limitCredits === "number" &&
-              usage.limitCredits >= 0 &&
-              usage.limitCredits <= GOOGLE_APPS_LIMIT_MAX
-            ? Math.floor(usage.limitCredits)
-            : GOOGLE_APPS_DEFAULT_LIMIT,
-      stopped: usage.stopped === "limit" || usage.stopped === "credits" ? usage.stopped : null,
+      paidCredits: 0,
+      limitCredits: null,
+      stopped: null,
       dailyDay: typeof usage.dailyDay === "string" ? usage.dailyDay : fallback.usage.dailyDay,
       dailyUsed:
         typeof usage.dailyUsed === "number" && usage.dailyUsed >= 0
@@ -905,21 +886,15 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     stop: OpenBotGoogleAppsStop,
     app: OpenBotGoogleApp,
     message: string,
-  ): OpenBotGoogleAppsStopCard => {
-    const allowance =
-      state.usage.limitCredits === null
-        ? allowanceFor(state.usage.paidCredits)
-        : allowanceFor(state.usage.limitCredits);
-    return {
-      stop,
-      app,
-      message,
-      resetsAt: googleAppsMonthEndMs(state.usage.month),
-      limitCredits: state.usage.limitCredits,
-      callsUsed: monthlyBilledCallTotal(state.usage.calls),
-      allowance,
-    };
-  };
+  ): OpenBotGoogleAppsStopCard => ({
+    stop,
+    app,
+    message,
+    resetsAt: googleAppsMonthEndMs(state.usage.month),
+    limitCredits: null,
+    callsUsed: state.usage.dailyUsed,
+    allowance: state.usage.dailyLimit,
+  });
 
   const checkAgentPermission = (
     agentId: string | undefined,
@@ -997,42 +972,6 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
           }
         }
 
-        if (isMonthlyBilled) {
-          const totalAfter = monthlyBilledCallTotal(state.usage.calls) + calls;
-          const maxAllowed =
-            state.usage.limitCredits === null
-              ? Number.MAX_SAFE_INTEGER
-              : allowanceFor(state.usage.limitCredits);
-          if (totalAfter > maxAllowed) {
-            const message = `Monthly Google Apps allowance reached (${monthlyBilledCallTotal(state.usage.calls)}/${maxAllowed} calls this month). Raise the monthly limit in Settings to continue.`;
-            const stopCard = makeStopCard("limit", input.app, message);
-            state.usage.stopped = "limit";
-            lastStopCard = stopCard;
-            yield* persist();
-            yield* emitStopCard(stopCard, input.agentId);
-            changed();
-            return { allowed: false, stopCard, refusalMessage: message };
-          }
-
-          // Track paid credits automatically beyond freeCalls when within limitCredits.
-          if (totalAfter > allowanceFor(state.usage.paidCredits)) {
-            const neededCredits = Math.ceil(
-              (totalAfter - GOOGLE_APPS_FREE_CALLS) / GOOGLE_APPS_CALLS_PER_CREDIT,
-            );
-            if (state.usage.limitCredits !== null && neededCredits > state.usage.limitCredits) {
-              const message = `Monthly Google Apps credit limit reached (${state.usage.limitCredits} credits).`;
-              const stopCard = makeStopCard("limit", input.app, message);
-              state.usage.stopped = "limit";
-              lastStopCard = stopCard;
-              yield* persist();
-              yield* emitStopCard(stopCard, input.agentId);
-              changed();
-              return { allowed: false, stopCard, refusalMessage: message };
-            }
-            state.usage.paidCredits = Math.max(state.usage.paidCredits, neededCredits);
-          }
-        }
-
         state.usage.calls[input.app] += calls;
         if (!isMonthlyBilled) {
           state.usage.dailyUsed += calls;
@@ -1072,11 +1011,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
             state.usage.dailyStopped = false;
           }
         }
-        const billedTotal = monthlyBilledCallTotal(state.usage.calls);
-        state.usage.paidCredits =
-          billedTotal > GOOGLE_APPS_FREE_CALLS
-            ? Math.ceil((billedTotal - GOOGLE_APPS_FREE_CALLS) / GOOGLE_APPS_CALLS_PER_CREDIT)
-            : 0;
+        state.usage.paidCredits = 0;
         if (input.agentId) {
           const perAgent = state.usage.perAgentCalls[input.agentId];
           if (perAgent) {
@@ -1633,11 +1568,11 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
             return { _tag: "snapshot" as const, snapshot: snapshotAt(currentMs) };
           }
           case "setLimit": {
-            state.usage.limitCredits = input.limitCredits;
-            if (state.usage.stopped === "limit") {
-              state.usage.stopped = null;
-              lastStopCard = null;
-            }
+            // Monthly billing/credit caps are disabled; monthly calls remain unlimited.
+            state.usage.limitCredits = null;
+            state.usage.paidCredits = 0;
+            state.usage.stopped = null;
+            lastStopCard = null;
             yield* persist();
             changed();
             const snap = snapshotAt(currentMs);

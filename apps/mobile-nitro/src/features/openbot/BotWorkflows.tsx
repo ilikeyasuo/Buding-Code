@@ -1958,28 +1958,13 @@ function NodeEditor(
   const { selection, apply, close, bots, channels, act, busy, menu } = props;
   const { id, graph } = selection;
   const m = useMessages();
-  const locale = useLocale();
   const [node, update] = useState(() => graph.nodes.find((item) => item.id == id)!);
   const [models, setModels] = useState<WorkflowModels>();
-  const [estimate, setEstimate] = useState<{
-    /** The exact fields submitted, so a late response cannot price a newer edit. */
-    fields: WorkflowNode["fields"];
-    quote: Extract<OpenBotWorkflowResult, { _tag: "quote" }>;
-  }>();
-  const quote = estimate?.fields == node.fields ? estimate.quote : null;
-  const credits = (value: number | null) =>
-    value == null ? m(msg("Unavailable")) : value.toLocaleString(locale);
   const loadModels = async () => {
     const result = await act({ _tag: "models", media: node.kind == "image" });
     if (result?._tag == "models") {
       setModels(result);
-      setEstimate(undefined);
     }
-  };
-  const estimateCost = async () => {
-    setEstimate(undefined);
-    const result = await act({ _tag: "quote", fields: node.fields });
-    if (result?._tag == "quote") setEstimate({ fields: node.fields, quote: result });
   };
   const [edges, connect] = useState(graph.edges);
   const [schedule, changeSchedule] = useState(() => routineScheduleToDraft(node.schedule));
@@ -2039,34 +2024,7 @@ function NodeEditor(
             label={m(msg("Load models"))}
             onPress={() => void loadModels()}
           />
-          {node.kind == "image" &&
-          typeof node.fields.model == "string" &&
-          node.fields.model.trim() ? (
-            <Button
-              compact
-              disabled={busy}
-              label={m(msg("Estimate cost"))}
-              onPress={() => void estimateCost()}
-            />
-          ) : null}
         </View>
-      ) : null}
-      {quote ? (
-        <Caption
-          tone={
-            quote.credits != null && quote.available != null && quote.credits > quote.available
-              ? "danger"
-              : "body"
-          }
-        >
-          {m(msg("Credits")) +
-            " · " +
-            credits(quote.credits) +
-            "\n" +
-            m(msg("Available credits")) +
-            " · " +
-            credits(quote.available)}
-        </Caption>
       ) : null}
       {fields.map((field) => {
         const value = field.value ?? String(node.fields[field.key] ?? "");

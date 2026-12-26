@@ -106,7 +106,6 @@ import {
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { UsageAccessQuestion, type UsageAccessPrompt } from "./UsageAccessDialog";
-import { AccountCreditsBillingPanel } from "./AccountCreditsBillingPanel";
 import { AgentUsageReport } from "./AgentUsageReport";
 import { SharedLinkUsageReport } from "./SharedLinkUsageReport";
 import { ProfileActivity, type ProfileActivityPhase } from "./ProfileActivity";
@@ -1414,10 +1413,6 @@ function UsageOverview({
           selectedEnvironments.length === 1 ? (selectedEnvironments[0]?.label ?? null) : null
         }
         onRetry={() => setWrappedReloadNonce((nonce) => nonce + 1)}
-      />
-
-      <AccountCreditsBillingPanel
-        workspaceNames={selectedEnvironments.map((environment) => environment.label)}
       />
 
       <UsageMachineMeter machine={merged.machine} machines={merged.machines} />

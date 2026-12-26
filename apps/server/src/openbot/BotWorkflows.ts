@@ -43,7 +43,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { ServerConfig } from "../config.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
-import { makeWorkflowServices, type WorkflowCreditMediaBridge } from "./WorkflowServices.ts";
+import { makeWorkflowServices } from "./WorkflowServices.ts";
 import { toChatAttachment } from "./BotMessages.ts";
 import type { BotRegistry } from "./BotRegistry.ts";
 import type { BotRoutines } from "./BotRoutines.ts";
@@ -166,7 +166,6 @@ export interface BotWorkflowIntegrations {
   readonly watchGitHub?: (repositories: string[]) => void;
   readonly runEnded?: WorkflowsDependencies["runEnded"];
   readonly onMediaKept?: () => void;
-  readonly creditMedia?: WorkflowCreditMediaBridge;
   readonly githubApi?: WorkflowGitHubApi;
   readonly github?: {
     readonly catalog: () => Effect.Effect<{
@@ -221,7 +220,7 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const generation = yield* TextGeneration;
-  const media = yield* makeWorkflowServices(mailbox, servers, integrations?.creditMedia);
+  const media = yield* makeWorkflowServices(mailbox, servers);
   const timezone =
     integrations?.timezone ?? (() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const store = new WorkflowStore({ database, nextDueAt: workflowScheduleDueAt(timezone) });

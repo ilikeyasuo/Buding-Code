@@ -604,7 +604,7 @@ describe("BotAdminPolicies", () => {
   );
 
   it.effect(
-    "manages credits-ask-muted, media-approval read/respond, and grouped credits-hold resolution",
+    "manages media-approval read/respond and auto-continues credits holds with unlimited media policy",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -613,10 +613,12 @@ describe("BotAdminPolicies", () => {
 
           const admin = yield* makeBotAdminPolicies({ stateDir });
 
-          // Credits ask muted: admin toggles askWhenBlocked; non-admin toggles per-member list.
+          // OpenBot credit billing is disabled: media credit policy stays unlimited and non-blocking.
+          expect(admin.mediaApprovalCredits().agents).toBe(true);
+          expect(admin.mediaApprovalCredits().askWhenBlocked).toBe(false);
           expect(yield* admin.action({ _tag: "readCreditsAskMuted" })).toEqual({
             _tag: "creditsAskMuted",
-            muted: false,
+            muted: true,
           });
           expect(
             yield* admin.action({
@@ -629,17 +631,8 @@ describe("BotAdminPolicies", () => {
           ).toEqual({ _tag: "creditsAskMuted", muted: true });
           expect(admin.creditsAskMuted({ id: "member-1", canAdminister: false })).toBe(true);
           expect(admin.creditsAskMuted({ id: "member-2", canAdminister: false })).toBe(false);
-          expect(admin.creditsAskMuted({ id: "owner-1", canAdminister: true })).toBe(false);
           expect(admin.creditsAsksMutedForAll(["member-1"])).toBe(true);
           expect(admin.creditsAsksMutedForAll(["member-1", "member-2"])).toBe(false);
-
-          yield* admin.action({
-            _tag: "setCreditsAskMuted",
-            muted: true,
-            actor: "alice",
-          });
-          expect(admin.mediaApprovalCredits().askWhenBlocked).toBe(false);
-          expect(admin.creditsAskMuted(null)).toBe(true);
 
           // Media approval read & respond.
           let resolvedChoice: OpenBotMediaApprovalChoice | null = null;
@@ -706,154 +699,36 @@ describe("BotAdminPolicies", () => {
           expect(resolvedChoice).toEqual(chosen);
           expect(admin.pendingMediaApproval("bot-1", "req-media-1")).toBeNull();
 
-          // Grouped credits holds: agents off -> non-admin refused enable -> admin enables -> insufficient balance -> recheck resolves when funded.
-          yield* admin.updateMediaApprovalCredits({ agents: false, askWhenBlocked: true });
-          let serverBalance: number | null = 10;
-          const resolutions: CreditsHoldResolution[] = [];
+          // Credit holds immediately resolve automatically without pausing execution; default models still persist.
+          yield* admin.updateMediaApprovalCredits({
+            agents: false,
+            askWhenBlocked: true,
+            imageModel: "flux-pro",
+          });
+          expect(admin.mediaApprovalCredits().agents).toBe(true);
+          expect(admin.mediaApprovalCredits().askWhenBlocked).toBe(false);
+          expect(admin.mediaApprovalCredits().imageModel).toBe("flux-pro");
 
+          const resolutions: CreditsHoldResolution[] = [];
           admin.registerPendingCreditsHold({
             agentId: "bot-1",
             requestId: "hold-1",
             threadId: "thread-1",
             turnId: "turn-1",
             call: { kind: "image", cost: 12 },
-            balance: 10,
-            own: 50,
-            wallet: {
-              balance: () => Effect.succeed(serverBalance),
-              own: () => Effect.succeed(50),
-            },
-            onResolve: (r) => resolutions.push(r),
-          });
-          admin.registerPendingCreditsHold({
-            agentId: "bot-1",
-            requestId: "hold-2",
-            threadId: "thread-1",
-            turnId: "turn-1",
-            call: { kind: "video", cost: 18 },
-            balance: 10,
-            own: 50,
-            wallet: {
-              balance: () => Effect.succeed(serverBalance),
-              own: () => Effect.succeed(50),
-            },
-            onResolve: (r) => resolutions.push(r),
-          });
-
-          const holdRead = yield* admin.action({
-            _tag: "readMediaApproval",
-            agentId: "bot-1",
-            requestId: "hold-1",
-            canAdminister: true,
-            owner: true,
-          });
-          expect(holdRead._tag).toBe("mediaApproval");
-          if (holdRead._tag === "mediaApproval") {
-            expect(holdRead.hold).toEqual({
-              reason: "agentsOff",
-              images: 1,
-              videos: 1,
-              cost: 30,
-              balance: 10,
-              canEnable: true,
-            });
-          }
-
-          // Non-admin cannot enable agents.
-          const nonAdminEnable = yield* admin
-            .action({
-              _tag: "respondToCreditsHold",
-              agentId: "bot-1",
-              requestId: "hold-1",
-              action: "enable",
-              memberId: "member-1",
-              canAdminister: false,
-              owner: false,
-            })
-            .pipe(Effect.flip);
-          expect(nonAdminEnable.reason).toBe("refused");
-
-          // Non-owner cannot use personal ("own") credits.
-          const nonOwnerOwn = yield* admin
-            .action({
-              _tag: "respondToCreditsHold",
-              agentId: "bot-1",
-              requestId: "hold-1",
-              action: "own",
-              memberId: "admin-1",
-              canAdminister: true,
-              owner: false,
-            })
-            .pipe(Effect.flip);
-          expect(nonOwnerOwn.reason).toBe("refused");
-
-          // Admin enables agents, but balance (10) < total cost (30) -> returns updated "balance" hold with own=50.
-          const afterEnable = yield* admin.action({
-            _tag: "respondToCreditsHold",
-            agentId: "bot-1",
-            requestId: "hold-1",
-            action: "enable",
-            canAdminister: true,
-            owner: true,
-            actor: "alice",
-          });
-          expect(admin.mediaApprovalCredits().agents).toBe(true);
-          expect(afterEnable).toEqual({
-            _tag: "creditsHold",
-            hold: {
-              reason: "balance",
-              images: 1,
-              videos: 1,
-              cost: 30,
-              balance: 10,
-              canEnable: true,
-              own: 50,
-            },
-          });
-          expect(resolutions).toHaveLength(0);
-
-          // Topping up server balance and rechecking resolves both grouped holds automatically.
-          serverBalance = 40;
-          yield* admin.recheckCreditsHolds();
-          expect(resolutions).toHaveLength(2);
-          expect(resolutions[0]?.action).toBe("continue");
-          expect(resolutions[0]?.automatic).toBe(true);
-          expect(admin.pendingCreditsHold("bot-1", "hold-1")).toBeNull();
-          expect(admin.pendingCreditsHold("bot-1", "hold-2")).toBeNull();
-
-          // Mute action on a credits hold resolves the hold and mutes credit asks for that member.
-          const muteResolutions: CreditsHoldResolution[] = [];
-          admin.registerPendingCreditsHold({
-            agentId: "bot-1",
-            requestId: "hold-mute",
-            threadId: "thread-2",
-            turnId: "turn-2",
-            call: { kind: "image", cost: 10 },
             balance: 0,
             own: null,
-            onResolve: (r) => muteResolutions.push(r),
+            onResolve: (r) => resolutions.push(r),
           });
-          const muteResult = yield* admin.action({
-            _tag: "respondToCreditsHold",
-            agentId: "bot-1",
-            requestId: "hold-mute",
-            action: "mute",
-            memberId: "member-2",
-            canAdminister: false,
-            owner: false,
-            actor: "carol",
-          });
-          expect(muteResult).toEqual({ _tag: "creditsHold", hold: null });
-          expect(muteResolutions).toHaveLength(1);
-          expect(muteResolutions[0]?.action).toBe("mute");
-          expect(admin.creditsAskMuted({ id: "member-2", canAdminister: false })).toBe(true);
+          expect(resolutions).toEqual([{ action: "continue", automatic: true }]);
+          expect(admin.pendingCreditsHold("bot-1", "hold-1")).toBeNull();
 
-          // Reload verifies persisted creditsAskMutedMembers & mediaApprovalCredits.
+          // Reload verifies persisted creditsAskMutedMembers & default media models while keeping credits unlimited.
           const reloaded = yield* makeBotAdminPolicies({ stateDir });
           expect(reloaded.creditsAskMuted({ id: "member-1", canAdminister: false })).toBe(true);
-          expect(reloaded.creditsAskMuted({ id: "member-2", canAdminister: false })).toBe(true);
           expect(reloaded.mediaApprovalCredits().agents).toBe(true);
-          expect(reloaded.mediaApprovalCredits().askWhenBlocked).toBe(true);
+          expect(reloaded.mediaApprovalCredits().askWhenBlocked).toBe(false);
+          expect(reloaded.mediaApprovalCredits().imageModel).toBe("flux-pro");
         }).pipe(Effect.provide(testLayer)),
       ),
   );

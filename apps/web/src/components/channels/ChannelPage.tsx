@@ -83,14 +83,12 @@ import { BotVoiceButton } from "../chat/BotVoiceButton";
 import { resolveLocalFilePath } from "../chat/folderDrop";
 import { splitTransferredFiles } from "../chat/workspaceFileDrop";
 import { ChatVisualBackdropLayer } from "../chat/openbot/ChatVisualBackdropLayer";
-import { CreditsHoldCard, type OpenBotCreditsHoldCardData } from "../chat/openbot/CreditsHoldCard";
 import { OpenBotContextMenuButton } from "../chat/openbot/OpenBotContextMenuButton";
 import { OpenBotQueueBar, OpenBotQueueHeaderButton } from "../chat/openbot/OpenBotQueueBar";
 import { OpenBotSideQuestionSheet } from "../chat/openbot/OpenBotSideQuestionSheet";
 import { SendToChannelDialog } from "../chat/openbot/SendToChannelDialog";
 import { noteSocialFollowMessageSent } from "../chat/openbot/SocialFollowToast";
 import { noteAgentRequest } from "../chat/openbot/agentRequests";
-import { parseOpenBotMessageCards } from "../chat/openbot/parseOpenBotChatCards";
 import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
 import { ExternalBridgeBadges } from "../sidebar/ExternalBridgeBadges";
 import { OpenBotSafeModeBanner } from "../sidebar/OpenBotSafeModeBanner";
@@ -1496,62 +1494,6 @@ function ChannelView(props: {
     }
     return items;
   })();
-  const googleAppsResult = useAtomValue(
-    serverEnvironment.openbotGoogleApps({ environmentId, input: {} }),
-  );
-  const googleAppsSnapshot = AsyncResult.getOrElse(googleAppsResult, () => null);
-  const activeCreditsHold: {
-    readonly key: string;
-    readonly data: OpenBotCreditsHoldCardData;
-  } | null = (() => {
-    if (channel.archived) return null;
-    const stopCard = googleAppsSnapshot?.stopCard;
-    if (stopCard && stopCard.stop === "credits") {
-      return {
-        key: `channel:${channel.id}:google-apps:${stopCard.app}`,
-        data: {
-          kind: "credits-hold",
-          reason: "balance",
-          cost: Math.max(1, stopCard.limitCredits ?? 1),
-          balance: 0,
-          message: stopCard.message,
-        },
-      };
-    }
-    for (
-      let index = page.messages.length - 1;
-      index >= Math.max(0, page.messages.length - 6);
-      index -= 1
-    ) {
-      const entry = page.messages[index];
-      if (!entry || entry.author.kind !== "agent") continue;
-      const parsed = parseOpenBotMessageCards(entry.message.text);
-      const holdCard = parsed.cards.find(
-        (card): card is OpenBotCreditsHoldCardData => card.kind === "credits-hold",
-      );
-      if (holdCard) {
-        return { key: `channel:${channel.id}:msg:${entry.id}`, data: holdCard };
-      }
-    }
-    const creditStoppedTask = stopped.find(
-      (task) => task.error !== null && /\bcredits?\b/iu.test(task.error),
-    );
-    if (creditStoppedTask?.error) {
-      return {
-        key: `channel:${channel.id}:task:${creditStoppedTask.id}`,
-        data: {
-          kind: "credits-hold",
-          reason: /\bdisabled|turned off\b/iu.test(creditStoppedTask.error)
-            ? "agentsOff"
-            : "balance",
-          cost: 1,
-          canEnable: canAdmin,
-          message: creditStoppedTask.error,
-        },
-      };
-    }
-    return null;
-  })();
   const marksKey = channelMarksKey(environmentId, channel.id);
   const channelPinsRecord = useChannelMessageMarksStore(
     (state) => state.byChannelKey[marksKey]?.pins,
@@ -2141,13 +2083,6 @@ function ChannelView(props: {
                 ))}
               </div>
             </div>
-          ) : null}
-          {activeCreditsHold ? (
-            <CreditsHoldCard
-              cardKey={activeCreditsHold.key}
-              data={activeCreditsHold.data}
-              onReply={!channel.archived && canSend ? handleSendCardReplyStable : undefined}
-            />
           ) : null}
           {(canOperateTasks && continuableStopped.length > 1) || retryHistory.length > 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">

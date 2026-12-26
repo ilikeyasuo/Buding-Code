@@ -9,7 +9,6 @@ import type {
   OpenBotChartCardData,
   OpenBotChatCardPayload,
   OpenBotChatVisualCardData,
-  OpenBotCreditsHoldCardData,
   OpenBotDashboardPageCardData,
   OpenBotGoogleAppsStopCardData,
   OpenBotHealthRequestCardData,
@@ -42,7 +41,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import {
   describeNearPaymentRecord,
   displayMcpAddress,
-  resolveCreditsHoldPrimaryAction,
   resolveMcpSignInTarget,
 } from "./openbotChatCardsLogic";
 
@@ -646,10 +644,7 @@ function GoogleAppsStopCard({
   readonly onOpenLink?: ((url: string) => void) | undefined;
 }) {
   const m = useMessages();
-  const title =
-    card.stop === "credits"
-      ? m(msg("Google Apps credits exhausted"))
-      : m(msg("Google Apps limit reached"));
+  const title = m(msg("Google Apps limit reached"));
   const resetText = card.resetsAt ? new Date(card.resetsAt).toLocaleString() : null;
 
   return (
@@ -1212,7 +1207,6 @@ function MediaApprovalCard({
     card.resolution,
     card.duration ? `${card.duration}s` : null,
     card.sizeBytes ? formatCompactBytes(card.sizeBytes) : null,
-    card.costCredits !== undefined && card.costCredits !== null ? `${card.costCredits} cr` : null,
   ].filter(Boolean);
 
   const handleDecision = async (decision: "approved" | "declined") => {
@@ -1772,144 +1766,6 @@ function InlineMediaCard({
   );
 }
 
-function CreditsHoldCard({
-  environmentId,
-  card,
-  onOpenLink,
-  onReply,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly card: OpenBotCreditsHoldCardData;
-  readonly onOpenLink?: ((url: string) => void) | undefined;
-  readonly onReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
-}) {
-  const m = useMessages();
-  const [dismissed, setDismissed] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [resolvedText, setResolvedText] = useState<string | null>(null);
-
-  if (dismissed) return null;
-
-  const images = card.images ?? 0;
-  const videos = card.videos ?? 0;
-  const primaryAction = resolveCreditsHoldPrimaryAction(card);
-  const hasOwnCredits = primaryAction === "use-own";
-  const scheme = appScheme();
-
-  const title =
-    card.reason === "balance"
-      ? m(msg("More credits needed"))
-      : m(msg("Credits are turned off for bots"));
-
-  const summary =
-    card.message ??
-    (card.reason === "balance"
-      ? images > 0 && videos > 0
-        ? m(
-            msg`This media step costs ${{ cost: card.cost }} credits (balance: ${{ balance: card.balance ?? 0 }}).`,
-          )
-        : videos > 0
-          ? m(
-              msg`Generating ${{ count: videos }} video(s) costs ${{ cost: card.cost }} credits (balance: ${{ balance: card.balance ?? 0 }}).`,
-            )
-          : images > 0
-            ? m(
-                msg`Generating ${{ count: images }} image(s) costs ${{ cost: card.cost }} credits (balance: ${{ balance: card.balance ?? 0 }}).`,
-              )
-            : m(
-                msg`This step costs ${{ cost: card.cost }} credits (balance: ${{ balance: card.balance ?? 0 }}).`,
-              )
-      : card.canEnable
-        ? m(msg("Bot credit spending is currently disabled on this server."))
-        : m(msg("Ask a server admin to enable bot credit spending.")));
-
-  const handleUseOwnCredits = async () => {
-    if (busy || resolvedText) return;
-    if (!onReply) {
-      setDismissed(true);
-      return;
-    }
-    setBusy(true);
-    const ok = await sendReplyConfirmation(
-      onReply,
-      m(msg("Use my personal credits for this step and continue.")),
-    );
-    setBusy(false);
-    if (ok) {
-      setResolvedText(m(msg("Continuing with personal credits")));
-    }
-  };
-
-  return (
-    <CardShell
-      eyebrow={m(msg("Credits hold"))}
-      title={title}
-      badge={m(msg`${{ cost: card.cost }} credits`)}
-    >
-      {typeof card.balance === "number" ? (
-        <Text className="text-xs text-foreground-muted">
-          {m(msg`Balance: ${{ balance: card.balance }}`)}
-        </Text>
-      ) : null}
-      <Text className="text-xs text-foreground-secondary">{summary}</Text>
-      {hasOwnCredits ? (
-        <Text className="text-xs text-foreground-muted">
-          {m(
-            msg`Your personal balance has ${{ own: card.own ?? 0 }} credits available for this step.`,
-          )}
-        </Text>
-      ) : null}
-      {resolvedText ? (
-        <Text className="text-xs text-foreground-muted">{resolvedText}</Text>
-      ) : (
-        <View className="flex-row flex-wrap justify-end gap-2">
-          <Button
-            size="compact"
-            tone="text"
-            disabled={busy}
-            label={m(msg("Skip"))}
-            onPress={() => setDismissed(true)}
-          />
-          {primaryAction === "buy-credits" ? (
-            <Button
-              size="compact"
-              tone="primary"
-              disabled={busy}
-              label={m(msg("Buy credits"))}
-              onPress={() => openExternalUrl(`${scheme}://settings/provider-accounts`, onOpenLink)}
-            />
-          ) : null}
-          {primaryAction === "use-own" ? (
-            <Button
-              size="compact"
-              tone="primary"
-              disabled={busy}
-              label={m(msg("Use my credits"))}
-              onPress={() => {
-                void handleUseOwnCredits();
-              }}
-            />
-          ) : null}
-          {primaryAction === "turn-on" ? (
-            <Button
-              size="compact"
-              tone="primary"
-              disabled={busy}
-              label={m(msg("Turn on"))}
-              onPress={() =>
-                openExternalUrl(
-                  `openbot://sections/${encodeURIComponent(environmentId)}/policies`,
-                  onOpenLink,
-                )
-              }
-            />
-          ) : null}
-        </View>
-      )}
-    </CardShell>
-  );
-}
-
 function McpSignInCard({
   environmentId,
   card,
@@ -2174,15 +2030,7 @@ export function OpenBotChatCardList({
           case "inline-media":
             return <InlineMediaCard key={key} card={card} onOpenLink={onOpenLink} />;
           case "credits-hold":
-            return (
-              <CreditsHoldCard
-                key={key}
-                environmentId={environmentId}
-                card={card}
-                onOpenLink={onOpenLink}
-                onReply={onReply}
-              />
-            );
+            return null;
           case "mcp-sign-in":
             return (
               <McpSignInCard

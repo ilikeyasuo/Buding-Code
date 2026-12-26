@@ -144,6 +144,7 @@ Read the matching doc before changing code in that area; code review enforces th
 | Wire budgets, server metrics & perf        | [16_performance-regressions.md](docs/internals/16_performance-regressions.md)                                                                                                                     |
 | Repo & package scripts                     | [17_scripts.md](docs/internals/17_scripts.md)                                                                                                                                                     |
 | Client parity across web and mobile        | [18_client-parity.md](docs/internals/18_client-parity.md)                                                                                                                                         |
+| OpenBot port & migration exclusions        | [19_openbot-migration.md](docs/internals/19_openbot-migration.md)                                                                                                                                 |
 
 ## Taste
 
@@ -162,5 +163,5 @@ Read the matching doc before changing code in that area; code review enforces th
 
 Channels and bots are a 1:1 port of [OpenBot](https://github.com/nightly-labs/openbot), a mature product. Its source is checked out at `../openbot`; the channel layer is vendored unchanged in `packages/openbot-vendor`, with T3 adapters in `apps/server/src/openbot`.
 
-- Copy every OpenBot feature and its behavior as it is. Only the UI is restyled to match T3. Never cut scope or propose a reduced feature list.
+- Copy every OpenBot feature and its behavior as it is. Only the UI is restyled to match T3. Never cut scope or propose a reduced feature list, except for exclusions explicitly recorded in [19_openbot-migration.md](docs/internals/19_openbot-migration.md).
 - Where our behavior differs from OpenBot's, read OpenBot's source and change ours to match, without asking first.

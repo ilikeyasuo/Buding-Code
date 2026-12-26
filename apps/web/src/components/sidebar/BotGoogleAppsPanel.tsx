@@ -10,13 +10,11 @@ import {
   type OpenBotGoogleAppsUsage,
 } from "@t3tools/contracts/openbotGoogleApps";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
   CalendarIcon,
   CheckCircle2Icon,
-  CoinsIcon,
   ExternalLinkIcon,
   FileSpreadsheetIcon,
   FileTextIcon,
@@ -111,52 +109,27 @@ function GoogleAppsUsageMeter({
   usage,
   canManage,
   busy,
-  onSetLimit,
   onSetDailyLimit,
   onResetUsage,
 }: {
   readonly usage: OpenBotGoogleAppsUsage;
   readonly canManage: boolean;
   readonly busy: boolean;
-  readonly onSetLimit: (limitCredits: number | null) => Promise<void>;
   readonly onSetDailyLimit: (dailyLimit: number) => Promise<void>;
   readonly onResetUsage: () => Promise<void>;
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const [monthlyLimitDraft, setMonthlyLimitDraft] = useState<string | null>(null);
   const [dailyLimitDraft, setDailyLimitDraft] = useState<string | null>(null);
 
   const totalCalls = OPENBOT_GOOGLE_APPS.reduce((sum, app) => sum + usage.calls[app], 0);
-  const freeUsed = Math.min(totalCalls, usage.freeCalls);
-  const paidCalls = Math.max(0, totalCalls - usage.freeCalls);
-  const maxAllowanceCalls =
-    usage.limitCredits === null
-      ? Math.max(usage.freeCalls, totalCalls, 1)
-      : Math.max(usage.freeCalls + usage.limitCredits * usage.callsPerCredit, 1);
-  const monthlyPct = Math.min(100, Math.round((totalCalls / maxAllowanceCalls) * 100));
-  const freeSegmentPct = Math.min(100, Math.round((freeUsed / maxAllowanceCalls) * 100));
-  const paidSegmentPct = Math.min(
-    Math.max(0, 100 - freeSegmentPct),
-    Math.round((paidCalls / maxAllowanceCalls) * 100),
-  );
   const dailyPct = Math.min(
     100,
     Math.round((usage.dailyUsed / Math.max(usage.dailyLimit, 1)) * 100),
   );
   const maxAppCalls = Math.max(1, ...OPENBOT_GOOGLE_APPS.map((app) => usage.calls[app]));
-  const limitEnabled = usage.limitCredits !== null;
-  const monthlyInputValue = monthlyLimitDraft ?? String(usage.limitCredits ?? 100);
   const dailyInputValue = dailyLimitDraft ?? String(usage.dailyLimit);
   const resetDateLabel = formatResetDate(usage.resetsAt);
-
-  const commitMonthlyLimit = async () => {
-    const parsed = Number.parseInt(monthlyInputValue.trim(), 10);
-    setMonthlyLimitDraft(null);
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100_000) return;
-    if (parsed === usage.limitCredits) return;
-    await onSetLimit(parsed);
-  };
 
   const commitDailyLimit = async () => {
     const parsed = Number.parseInt(dailyInputValue.trim(), 10);
@@ -171,18 +144,17 @@ function GoogleAppsUsageMeter({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-xs font-medium text-foreground">
-            <T>Usage &amp; allowance limits</T>
+            <T>Usage &amp; daily limits</T>
           </div>
           <p className="text-2xs text-muted-foreground">
             {resetDateLabel ? (
               <T>
-                Month <Var>{usage.month}</Var> · <Var>{usage.freeCalls}</Var> free calls ·{" "}
-                <Var>{usage.callsPerCredit}</Var> calls/credit · Resets <Var>{resetDateLabel}</Var>
+                Month <Var>{usage.month}</Var> · Unlimited monthly calls · Resets{" "}
+                <Var>{resetDateLabel}</Var>
               </T>
             ) : (
               <T>
-                Month <Var>{usage.month}</Var> · <Var>{usage.freeCalls}</Var> free calls ·{" "}
-                <Var>{usage.callsPerCredit}</Var> calls/credit
+                Month <Var>{usage.month}</Var> · Unlimited monthly calls
               </T>
             )}
           </p>
@@ -202,57 +174,13 @@ function GoogleAppsUsageMeter({
               <T>Monthly calls</T>
             </span>
             <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-              {usage.limitCredits === null ? (
-                <T>
-                  <Var>{totalCalls}</Var> / <Var>{usage.freeCalls}</Var> free (unlimited cap)
-                </T>
-              ) : (
-                <T>
-                  <Var>{totalCalls}</Var> / <Var>{maxAllowanceCalls}</Var>
-                </T>
-              )}
+              <T>
+                <Var>{totalCalls}</Var> (Unlimited)
+              </T>
             </span>
           </div>
-          <div
-            className="flex h-2 w-full overflow-hidden rounded-full bg-muted"
-            role="progressbar"
-            aria-label={gt`Monthly Google Apps calls`}
-            aria-valuenow={monthlyPct}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
-            {freeSegmentPct > 0 ? (
-              <div
-                className="h-full bg-primary transition-all"
-                style={{ width: `${freeSegmentPct}%` }}
-              />
-            ) : null}
-            {paidSegmentPct > 0 ? (
-              <div
-                className="h-full bg-warning transition-all"
-                style={{ width: `${paidSegmentPct}%` }}
-              />
-            ) : null}
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
-            <span className="flex items-center gap-2">
-              <span>
-                <T>
-                  Free: <Var>{freeUsed}</Var> / <Var>{usage.freeCalls}</Var>
-                </T>
-              </span>
-              <span>·</span>
-              <span>
-                <T>
-                  Paid credits: <Var>{usage.paidCredits}</Var>
-                </T>
-              </span>
-            </span>
-            {usage.stopped ? (
-              <Badge size="sm" variant="warning">
-                {usage.stopped === "credits" ? <T>Out of credits</T> : <T>Limit reached</T>}
-              </Badge>
-            ) : null}
+          <div className="text-2xs text-muted-foreground">
+            <T>No monthly cap is enforced on Gmail, Calendar, or Drive calls.</T>
           </div>
         </div>
 
@@ -278,10 +206,17 @@ function GoogleAppsUsageMeter({
               style={{ width: `${dailyPct}%` }}
             />
           </div>
-          <div className="text-2xs text-muted-foreground">
-            <T>
-              UTC day: <Var>{usage.dailyDay}</Var>
-            </T>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
+            <span>
+              <T>
+                UTC day: <Var>{usage.dailyDay}</Var>
+              </T>
+            </span>
+            {usage.stopped === "limit" ? (
+              <Badge size="sm" variant="warning">
+                <T>Daily limit reached</T>
+              </Badge>
+            ) : null}
           </div>
         </div>
       </div>
@@ -309,74 +244,33 @@ function GoogleAppsUsageMeter({
         })}
       </div>
 
-      <div className="grid gap-3 border-t border-border/60 pt-2.5 sm:grid-cols-2">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-xs font-medium text-foreground">
-              <T>Monthly credit cap</T>
-            </div>
-            <div className="text-2xs text-muted-foreground">
-              <T>Stop Google Apps calls after this many paid credits.</T>
-            </div>
+      <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-2.5">
+        <div className="min-w-0">
+          <div className="text-xs font-medium text-foreground">
+            <T>Daily call limit</T>
           </div>
-          <div className="flex items-center gap-2">
-            <Switch
-              checked={limitEnabled}
-              disabled={!canManage || busy}
-              aria-label={gt`Enable monthly credit cap`}
-              onCheckedChange={(checked) => void onSetLimit(checked ? 100 : null)}
-            />
-            {limitEnabled ? (
-              <Input
-                size="sm"
-                type="number"
-                min={0}
-                max={100_000}
-                className="w-24"
-                disabled={!canManage || busy}
-                aria-label={gt`Monthly credit limit`}
-                value={monthlyInputValue}
-                onChange={(event) => setMonthlyLimitDraft(event.target.value)}
-                onBlur={() => void commitMonthlyLimit()}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void commitMonthlyLimit();
-                  }
-                }}
-              />
-            ) : null}
+          <div className="text-2xs text-muted-foreground">
+            <T>Maximum combined Google API calls per UTC day.</T>
           </div>
         </div>
-
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-xs font-medium text-foreground">
-              <T>Daily call limit</T>
-            </div>
-            <div className="text-2xs text-muted-foreground">
-              <T>Maximum combined Google API calls per UTC day.</T>
-            </div>
-          </div>
-          <Input
-            size="sm"
-            type="number"
-            min={1}
-            max={100_000}
-            className="w-24"
-            disabled={!canManage || busy}
-            aria-label={gt`Daily call limit`}
-            value={dailyInputValue}
-            onChange={(event) => setDailyLimitDraft(event.target.value)}
-            onBlur={() => void commitDailyLimit()}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void commitDailyLimit();
-              }
-            }}
-          />
-        </div>
+        <Input
+          size="sm"
+          type="number"
+          min={1}
+          max={100_000}
+          className="w-24"
+          disabled={!canManage || busy}
+          aria-label={gt`Daily call limit`}
+          value={dailyInputValue}
+          onChange={(event) => setDailyLimitDraft(event.target.value)}
+          onBlur={() => void commitDailyLimit()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void commitDailyLimit();
+            }
+          }}
+        />
       </div>
     </div>
   );
@@ -531,7 +425,6 @@ function AgentGoogleAppsPolicyRow({
 export function BotGoogleAppsPanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const messages = useMessages();
-  const navigate = useNavigate();
   const snapshotResult = useAtomValue(
     serverEnvironment.openbotGoogleApps({ environmentId, input: {} }),
   );
@@ -703,18 +596,6 @@ export function BotGoogleAppsPanel({ environmentId }: { readonly environmentId: 
     }
   };
 
-  const handleSetLimit = async (limitCredits: number | null) => {
-    setBusy(true);
-    const result = await runAction({
-      environmentId,
-      input: { _tag: "setLimit", limitCredits },
-    });
-    setBusy(false);
-    if (result._tag === "Success") {
-      toastManager.add({ type: "success", title: gt`Updated Google Apps monthly limit` });
-    }
-  };
-
   const handleSetDailyLimit = async (dailyLimit: number) => {
     setBusy(true);
     const result = await runAction({
@@ -816,29 +697,14 @@ export function BotGoogleAppsPanel({ environmentId }: { readonly environmentId: 
               </p>
             </div>
           </div>
-          {canManage && snapshot.stopCard.stop === "credits" ? (
-            <Button
-              size="xs"
-              variant="default"
-              disabled={busy}
-              onClick={() => void navigate({ to: "/usage" })}
-            >
-              <CoinsIcon className="size-3" aria-hidden />
-              <T>Buy credits</T>
-            </Button>
-          ) : null}
-          {canManage && snapshot.stopCard.stop === "limit" ? (
+          {canManage ? (
             <Button
               size="xs"
               variant="outline"
               disabled={busy}
-              onClick={() =>
-                void handleSetLimit(
-                  snapshot.usage.limitCredits === null ? 50 : snapshot.usage.limitCredits + 50,
-                )
-              }
+              onClick={() => void handleResetUsage()}
             >
-              <T>Raise limit (+50 credits)</T>
+              <T>Reset usage</T>
             </Button>
           ) : null}
         </div>
@@ -1103,7 +969,6 @@ export function BotGoogleAppsPanel({ environmentId }: { readonly environmentId: 
         usage={snapshot.usage}
         canManage={canManage}
         busy={busy}
-        onSetLimit={handleSetLimit}
         onSetDailyLimit={handleSetDailyLimit}
         onResetUsage={handleResetUsage}
       />

@@ -10,8 +10,6 @@ import {
   OPENBOT_DEFAULT_AGENT_DEFAULTS,
   OPENBOT_DEFAULT_BUSY_MESSAGE_MODE,
   OPENBOT_DEFAULT_MEDIA_APPROVAL_CREDITS,
-  OPENBOT_MEDIA_APPROVAL_CREDITS_MAX,
-  OPENBOT_MEDIA_APPROVAL_CREDITS_MIN,
   type OpenBotAgentDefaultChoice,
   type OpenBotAgentDefaultSetting,
   type OpenBotAgentDefaultsOverview,
@@ -28,8 +26,8 @@ import { T, useGT } from "gt-react";
 import {
   BotIcon,
   BrainIcon,
-  CoinsIcon,
   CpuIcon,
+  ImageIcon,
   LayersIcon,
   MonitorSmartphoneIcon,
 } from "lucide-react";
@@ -51,20 +49,6 @@ function formatCompactTokens(tokens: number | null, autoLabel: string): string {
   if (tokens >= 1_000_000)
     return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`;
   return `${Math.round(tokens / 1_000)}k`;
-}
-
-function parseCreditsNumber(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!/^\d+$/u.test(trimmed)) return null;
-  const parsed = Number.parseInt(trimmed, 10);
-  if (
-    !Number.isSafeInteger(parsed) ||
-    parsed < OPENBOT_MEDIA_APPROVAL_CREDITS_MIN ||
-    parsed > OPENBOT_MEDIA_APPROVAL_CREDITS_MAX
-  ) {
-    return null;
-  }
-  return parsed;
 }
 
 function resolveAgentChoice(
@@ -166,12 +150,6 @@ export function ServerMediaApprovalSection({
   const canManage = useAtomValue(
     serverEnvironment.openbotAdminPoliciesAction.permissionAtom(environmentId),
   );
-  const canToggleMute = useAtomValue(
-    serverEnvironment.openbotAdminPoliciesAction.permissionAtom(environmentId, {
-      _tag: "setCreditsAskMuted",
-      muted: true,
-    }),
-  );
   const runAction = useAtomCommand(serverEnvironment.openbotAdminPoliciesAction);
   const runRead = useAtomCommand(serverEnvironment.openbotAdminPoliciesAction, {
     reportFailure: false,
@@ -182,29 +160,23 @@ export function ServerMediaApprovalSection({
   const [settings, setSettings] = useState<OpenBotMediaApprovalCreditsSetting>(
     OPENBOT_DEFAULT_MEDIA_APPROVAL_CREDITS,
   );
-  const [askMuted, setAskMuted] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [creditsDraft, setCreditsDraft] = useState<string | null>(null);
   const [imageModelDraft, setImageModelDraft] = useState<string | null>(null);
   const [videoModelDraft, setVideoModelDraft] = useState<string | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads server media approval policy and credits mute preference from Wave 1 admin policies RPC.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads default server media models from admin policies RPC.
   useEffect(() => {
     let active = true;
-    void Promise.all([
-      fetchRead({ environmentId, input: { _tag: "getMediaApprovalCredits" } }),
-      fetchRead({ environmentId, input: { _tag: "readCreditsAskMuted" } }),
-    ]).then(([mediaResult, mutedResult]) => {
-      if (!active) return;
-      if (mediaResult._tag === "Success" && mediaResult.value._tag === "mediaApprovalCredits") {
-        setSettings(mediaResult.value.settings);
-      }
-      if (mutedResult._tag === "Success" && mutedResult.value._tag === "creditsAskMuted") {
-        setAskMuted(mutedResult.value.muted);
-      }
-      setLoaded(true);
-    });
+    void fetchRead({ environmentId, input: { _tag: "getMediaApprovalCredits" } }).then(
+      (mediaResult) => {
+        if (!active) return;
+        if (mediaResult._tag === "Success" && mediaResult.value._tag === "mediaApprovalCredits") {
+          setSettings(mediaResult.value.settings);
+        }
+        setLoaded(true);
+      },
+    );
     return () => {
       active = false;
     };
@@ -227,14 +199,6 @@ export function ServerMediaApprovalSection({
     }
   };
 
-  const commitCreditsThreshold = () => {
-    const raw = creditsDraft ?? String(settings.credits);
-    setCreditsDraft(null);
-    const parsed = parseCreditsNumber(raw);
-    if (parsed === null || parsed === settings.credits) return;
-    void updatePolicy({ credits: parsed }, gt`Updated media approval credit threshold`);
-  };
-
   const commitModel = (field: "imageModel" | "videoModel", raw: string) => {
     const trimmed = raw.trim();
     const nextValue = trimmed.length > 0 ? trimmed : null;
@@ -249,110 +213,18 @@ export function ServerMediaApprovalSection({
     }
   };
 
-  const handleToggleCreditsAskMuted = async (muted: boolean) => {
-    if (!canToggleMute || busy) return;
-    setBusy(true);
-    const result = await runAction({
-      environmentId,
-      input: { _tag: "setCreditsAskMuted", muted },
-    });
-    setBusy(false);
-    if (result._tag === "Success" && result.value._tag === "creditsAskMuted") {
-      setAskMuted(result.value.muted);
-      toastManager.add({ type: "success", title: gt`Updated credits prompt preference` });
-    }
-  };
-
-  const shownCredits = creditsDraft ?? String(settings.credits);
   const shownImageModel = imageModelDraft ?? settings.imageModel ?? "";
   const shownVideoModel = videoModelDraft ?? settings.videoModel ?? "";
 
   return (
     <SettingsSection
       id="server-media-approval"
-      title={gt`Media generation & credits policy`}
-      icon={<CoinsIcon className="size-4 text-muted-foreground" aria-hidden />}
+      title={gt`Media generation`}
+      icon={<ImageIcon className="size-4 text-muted-foreground" aria-hidden />}
       description={
-        <T>
-          Control whether bots can spend credits on generated images and videos, set the approval
-          threshold, and choose default media models.
-        </T>
+        <T>Choose optional default models preferred when bots generate images and videos.</T>
       }
     >
-      <SettingsRow
-        title={gt`Allow bots to spend credits on media`}
-        description={gt`When turned off, media tools hold and display a Credits Hold card until enabled.`}
-        control={
-          <Switch
-            checked={settings.agents}
-            disabled={!canManage || busy || !loaded}
-            aria-label={gt`Allow bots to spend credits on media`}
-            onCheckedChange={(checked) =>
-              void updatePolicy(
-                { agents: Boolean(checked) },
-                gt`Updated bot media credit permission`,
-              )
-            }
-          />
-        }
-      />
-      {settings.agents ? (
-        <SettingsRow
-          title={gt`Ask for approval above`}
-          description={gt`Media requests costing more than this credit amount pause for explicit approval (0 asks every time).`}
-          control={
-            <div className="flex items-center gap-2">
-              <div className="w-24">
-                <Input
-                  size="sm"
-                  type="text"
-                  inputMode="numeric"
-                  aria-label={gt`Media approval credit threshold`}
-                  disabled={!canManage || busy || !loaded}
-                  value={shownCredits}
-                  onChange={(event) => setCreditsDraft(event.target.value)}
-                  onBlur={commitCreditsThreshold}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") event.currentTarget.blur();
-                  }}
-                />
-              </div>
-              <span className="text-xs text-muted-foreground">
-                <T>credits</T>
-              </span>
-            </div>
-          }
-        />
-      ) : null}
-      <SettingsRow
-        title={gt`Ask when blocked on credits`}
-        description={gt`Show an interactive credits hold prompt in chat when balance or policy stops media generation.`}
-        control={
-          <Switch
-            checked={settings.askWhenBlocked}
-            disabled={!canManage || busy || !loaded}
-            aria-label={gt`Ask when blocked on credits`}
-            onCheckedChange={(checked) =>
-              void updatePolicy(
-                { askWhenBlocked: Boolean(checked) },
-                gt`Updated blocked credits prompt policy`,
-              )
-            }
-          />
-        }
-      />
-      <SettingsRow
-        title={gt`Mute personal credits prompts`}
-        description={gt`Stop asking to use your personal credits when workspace balance is low.`}
-        control={
-          <Switch
-            checked={askMuted}
-            disabled={!canToggleMute || busy || !loaded}
-            aria-label={gt`Mute personal credits prompts`}
-            onCheckedChange={(checked) => void handleToggleCreditsAskMuted(Boolean(checked))}
-          />
-        }
-      />
       <SettingsRow
         title={gt`Default image model`}
         description={gt`Optional model slug preferred when bots generate images (leave blank for automatic).`}

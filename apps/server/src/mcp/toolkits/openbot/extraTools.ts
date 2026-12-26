@@ -1365,10 +1365,10 @@ const CANONICAL_SETTING_LINKS: Readonly<Record<OpenBotSettingLinkId, CanonicalSe
   },
   "credits.explainer": {
     id: "credits.explainer",
-    title: "Credits & usage",
+    title: "Usage",
     route: OPENBOT_SETTING_LINK_ROUTES["credits.explainer"],
-    description: "Review provider usage limits and credit details.",
-    keywords: ["credits", "usage", "billing", "quota"],
+    description: "Review provider usage and limits.",
+    keywords: ["usage", "limits", "quota"],
   },
   "agent.model": {
     id: "agent.model",

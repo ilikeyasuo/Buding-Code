@@ -1,23 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { OPENBOT_GOOGLE_APPS, type OpenBotGoogleApp } from "@t3tools/contracts/openbotGoogleApps";
+import type { OpenBotGoogleApp } from "@t3tools/contracts/openbotGoogleApps";
 import { useNavigate } from "@tanstack/react-router";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import {
-  AlertTriangleIcon,
-  ArrowUpCircleIcon,
-  CoinsIcon,
-  RefreshCwIcon,
-  SettingsIcon,
-} from "lucide-react";
+import { AlertTriangleIcon, RefreshCwIcon, SettingsIcon } from "lucide-react";
 import { useState } from "react";
 
 import { serverEnvironment } from "../../../state/server";
-import { useAtomCommand } from "../../../state/use-atom-command";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
-import { toastManager } from "../../ui/toast";
 import { OpenBotChatCard, type OpenBotCardStatus, useSuggestionDismissed } from "./OpenBotChatCard";
 import type { OpenBotGoogleAppsStopCardData } from "./parseOpenBotChatCards";
 
@@ -62,33 +54,20 @@ export function GoogleAppsStopChatCard({
     serverEnvironment.openbotGoogleApps({ environmentId, input: {} }),
   );
   const liveSnapshot = AsyncResult.isSuccess(googleAppsResult) ? googleAppsResult.value : null;
-  const runGoogleApps = useAtomCommand(serverEnvironment.openbotGoogleAppsAction);
   const [dismissed, setDismissed] = useSuggestionDismissed(cardKey);
-  const [raisedLocally, setRaisedLocally] = useState(false);
   const [busy, setBusy] = useState(false);
 
   if (dismissed) return null;
 
   const liveUsage = liveSnapshot?.usage ?? null;
-  const liveCleared =
-    liveUsage !== null &&
-    (data.stop === "credits" ? liveUsage.stopped !== "credits" : liveUsage.stopped !== "limit");
-  const phase: "stopped" | "thanks" = raisedLocally || liveCleared ? "thanks" : "stopped";
+  const liveCleared = liveUsage !== null && liveUsage.stopped !== "limit";
+  const phase: "stopped" | "thanks" = liveCleared ? "thanks" : "stopped";
 
   const appName = messages(GOOGLE_APP_NAMES[data.app]);
   const effectiveResetsAt = liveUsage?.resetsAt ?? data.resetsAt;
   const resetDate = formatResetDate(effectiveResetsAt);
-  const effectiveLimitCredits = liveUsage !== null ? liveUsage.limitCredits : data.limitCredits;
-  const liveTotalCalls =
-    liveUsage !== null
-      ? OPENBOT_GOOGLE_APPS.reduce((sum, app) => sum + liveUsage.calls[app], 0)
-      : undefined;
-  const liveAllowance =
-    liveUsage !== null && liveUsage.limitCredits !== null
-      ? liveUsage.freeCalls + liveUsage.limitCredits * liveUsage.callsPerCredit
-      : undefined;
-  const effectiveCallsUsed = liveTotalCalls ?? data.callsUsed;
-  const effectiveAllowance = liveAllowance ?? data.allowance;
+  const effectiveCallsUsed = liveUsage?.dailyUsed ?? data.callsUsed;
+  const effectiveAllowance = liveUsage?.dailyLimit ?? data.allowance;
   const hasUsageNumbers =
     typeof effectiveCallsUsed === "number" &&
     typeof effectiveAllowance === "number" &&
@@ -96,30 +75,6 @@ export function GoogleAppsStopChatCard({
   const pct = hasUsageNumbers
     ? Math.min(100, Math.round((effectiveCallsUsed / effectiveAllowance) * 100))
     : null;
-
-  const handleRaiseLimit = async () => {
-    if (typeof effectiveLimitCredits !== "number") {
-      void navigate({ to: "/settings/channels", hash: "google-apps" });
-      return;
-    }
-    const nextLimit = Math.min(100_000, effectiveLimitCredits + 50);
-    setBusy(true);
-    const result = await runGoogleApps({
-      environmentId,
-      input: {
-        _tag: "setLimit",
-        limitCredits: nextLimit,
-      },
-    });
-    setBusy(false);
-    if (result._tag === "Success") {
-      setRaisedLocally(true);
-      toastManager.add({
-        type: "success",
-        title: gt`Google Apps limit raised`,
-      });
-    }
-  };
 
   const handleTryAgain = async () => {
     if (!onReply) {
@@ -138,32 +93,23 @@ export function GoogleAppsStopChatCard({
           kind: "done",
           text: gt`${{ app: appName }} is ready again.`,
         }
-      : data.stop === "credits"
-        ? {
-            kind: "error",
-            text: resetDate
-              ? gt`Out of Google Apps credits. Allowance resets on ${{ date: resetDate }}.`
-              : gt`Out of Google Apps credits.`,
-          }
-        : {
-            kind: "note",
-            text: resetDate
-              ? gt`Allowance resets on ${{ date: resetDate }}.`
-              : gt`Raise the monthly or daily allowance to continue.`,
-          };
+      : {
+          kind: "note",
+          text: resetDate
+            ? gt`Daily limit resets on ${{ date: resetDate }}.`
+            : gt`Raise the daily call limit in Settings to continue.`,
+        };
 
   return (
     <OpenBotChatCard
       icon={<AlertTriangleIcon className="size-4 text-warning" />}
-      eyebrow={<T>Google Apps allowance</T>}
+      eyebrow={<T>Google Apps limit</T>}
       title={
         phase === "thanks" ? (
-          <T>Allowance updated</T>
-        ) : data.stop === "credits" ? (
-          <T>Google Apps paused: out of credits</T>
+          <T>Limit updated</T>
         ) : (
           <T>
-            <Var>{appName}</Var> paused at allowance limit
+            <Var>{appName}</Var> paused at daily limit
           </T>
         )
       }
@@ -172,13 +118,6 @@ export function GoogleAppsStopChatCard({
           <Badge size="sm" variant={phase === "thanks" ? "success" : "warning"}>
             {appName}
           </Badge>
-          {typeof effectiveLimitCredits === "number" ? (
-            <Badge size="sm" variant="outline">
-              <T>
-                Cap: <Var>{effectiveLimitCredits}</Var> credits
-              </T>
-            </Badge>
-          ) : null}
         </div>
       }
       headerActions={
@@ -222,30 +161,6 @@ export function GoogleAppsStopChatCard({
         >
           {phase === "thanks" ? <T>Done</T> : canManage ? <T>Skip</T> : <T>OK</T>}
         </Button>
-        {phase === "stopped" && canManage && data.stop === "credits" ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="default"
-            disabled={busy}
-            onClick={() => void navigate({ to: "/usage" })}
-          >
-            <CoinsIcon className="size-3" aria-hidden />
-            <T>Buy credits</T>
-          </Button>
-        ) : null}
-        {phase === "stopped" && canManage && data.stop === "limit" ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="default"
-            disabled={busy}
-            onClick={() => void handleRaiseLimit()}
-          >
-            <ArrowUpCircleIcon className="size-3" aria-hidden />
-            <T>Raise limit</T>
-          </Button>
-        ) : null}
         {phase === "thanks" && onReply ? (
           <Button
             type="button"
