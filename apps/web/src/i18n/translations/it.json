@@ -17555,7 +17555,7 @@
   "a72ce29bf02f9771": "Open bot chat",
   "76ad7789499ae759": "Models:",
   "c777dcec7fc957e8": [["tokens"], " token"],
-  "555b6cd70adc9a09": [["count", "plural", { "one": [["count"], " messaggio"], "other": [["count"], " messaggi"] }]],
+  "5c0293074655b7d7": [["count", "plural", { "one": [["formatted"], " message"], "other": [["formatted"], " messages"] }]],
   "7b8cd686db0b862c": [["count", "plural", { "one": [["formatted"], " day"], "other": [["formatted"], " days"] }]],
   "6e8e8a35842ad242": [["start"], " – ", ["end"]],
   "bf26dd9fcca004e5": "None yet",

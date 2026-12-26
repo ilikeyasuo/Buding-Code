@@ -15511,7 +15511,7 @@
   "a72ce29bf02f9771": "打开机器人私聊",
   "76ad7789499ae759": "模型：",
   "c777dcec7fc957e8": [["tokens"], " token"],
-  "555b6cd70adc9a09": [["count", "plural", { "other": [["count"], " 封邮件"] }]],
+  "5c0293074655b7d7": [["count", "plural", { "one": [["formatted"], " 条消息"], "other": [["formatted"], " 条消息"] }]],
   "7b8cd686db0b862c": [["count", "plural", { "one": [["formatted"], " 天"], "other": [["formatted"], " 天"] }]],
   "6e8e8a35842ad242": [["start"], " – ", ["end"]],
   "bf26dd9fcca004e5": "暂无",

@@ -202,8 +202,8 @@ function ProfileHeatmap({
                   : gt`${plural(
                       { count: hover.day.messages },
                       {
-                        one: part`${{ count: formatCount(hover.day.messages, locale) }} message`,
-                        other: part`${{ count: formatCount(hover.day.messages, locale) }} messages`,
+                        one: part`${{ formatted: formatCount(hover.day.messages, locale) }} message`,
+                        other: part`${{ formatted: formatCount(hover.day.messages, locale) }} messages`,
                       },
                     )}`}
               </div>
